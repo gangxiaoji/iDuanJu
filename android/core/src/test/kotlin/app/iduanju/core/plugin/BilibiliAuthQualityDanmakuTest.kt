@@ -101,10 +101,11 @@ class BilibiliAuthQualityDanmakuTest {
         }
     }
 
-    @Test fun loggedInRegularAccountExplicitlyGets1080pEvenWhenNotInInitialQualityList() {
+    @Test fun loggedInRegularAccountGets1080pFromHtml5WbiDashTracksNotMp4QualityMetadata() {
         val requests = ArrayList<String>()
-        val accepted = listOf(64, 16)
-        val (instance, _) = candidate { _, url ->
+        val lowAccepted = listOf(64, 16)
+        val highAccepted = listOf(112, 80, 64, 16)
+        val (instance, logs) = candidate { _, url ->
             requests += url
             when {
                 url.contains("/x/web-interface/view?") -> json(JSONObject().put("code", 0).put("data", video()))
@@ -112,13 +113,18 @@ class BilibiliAuthQualityDanmakuTest {
                 url.contains("/x/player/playurl?") || url.contains("/x/player/wbi/playurl?") -> {
                     val request = url.toHttpUrlOrNull()!!
                     val requested = request.queryParameter("qn")!!.toInt()
-                    val quality = when {
-                        requested == 127 -> 64
-                        requested == 80 -> 80 // Explicitly granted by this synthetic regular-account response.
-                        requested in accepted -> requested
-                        else -> 64
+                    val fnval = request.queryParameter("fnval")!!.toInt()
+                    val html5HighQuality = request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
+                    if ((fnval and 16) != 0) {
+                        val accepted = if (html5HighQuality) highAccepted else lowAccepted
+                        val videoIds = if (html5HighQuality) listOf(80, 64) else listOf(64)
+                        json(JSONObject().put("code", 0).put("data", dashQuality(64, accepted, videoIds, "mp4720")))
+                    } else {
+                        val accepted = if (html5HighQuality) highAccepted else lowAccepted
+                        val quality = if (requested in lowAccepted) requested else 64
+                        val format = if (quality == 64) "mp4720" else "mp4"
+                        json(JSONObject().put("code", 0).put("data", mp4Quality(quality, accepted, format)))
                     }
-                    json(JSONObject().put("code", 0).put("data", mp4Quality(quality, accepted)))
                 }
                 else -> error("Unexpected playback fixture request: ${url.substringBefore('?')}")
             }
@@ -127,7 +133,60 @@ class BilibiliAuthQualityDanmakuTest {
             val result = instance.call("play", JSONObject().put("id", "BV1234567890").put("episodeId", "24680")) as JSONObject
             val streams = result.getJSONArray("streams")
             assertEquals(listOf("1080P 高清", "720P 高清", "360P 流畅"), streamNames(streams))
-            assertTrue("play() should explicitly probe qn=80", requests.any { it.contains("qn=80") })
+            val html5Request = requests.mapNotNull { it.toHttpUrlOrNull() }.firstOrNull {
+                it.queryParameter("qn") == "80" && it.queryParameter("platform") == "html5" && it.queryParameter("high_quality") == "1"
+            }
+            assertTrue("play() must probe logged-in qn=80 through HTML5 WBI", html5Request != null)
+            assertEquals("16", html5Request?.queryParameter("fnval"))
+            assertTrue("a real qn=80 DASH representation must be retained despite quality=64/format=mp4720", logs.any {
+                it.contains("endpoint=wbi") && it.contains("qn=80, fnval=16") && it.contains("platform=html5, high_quality=1") &&
+                    it.contains("quality=64, accept_quality=112,80,64,16, format=mp4720, compatible=true")
+            })
+        } finally {
+            instance.close()
+        }
+    }
+
+    @Test fun mp4720OnlyResponseDoesNotInvent1080pFromAcceptQuality() {
+        val requests = ArrayList<String>()
+        val lowAccepted = listOf(64, 16)
+        val highAccepted = listOf(112, 80, 64, 16)
+        val (instance, logs) = candidate { _, url ->
+            requests += url
+            when {
+                url.contains("/x/web-interface/view?") -> json(JSONObject().put("code", 0).put("data", video()))
+                url.contains("/x/web-interface/nav") -> json(JSONObject().put("code", 0).put("data", nav(true)))
+                url.contains("/x/player/playurl?") || url.contains("/x/player/wbi/playurl?") -> {
+                    val request = url.toHttpUrlOrNull()!!
+                    val requested = request.queryParameter("qn")!!.toInt()
+                    val fnval = request.queryParameter("fnval")!!.toInt()
+                    val html5HighQuality = request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
+                    val accepted = if (html5HighQuality) highAccepted else lowAccepted
+                    if ((fnval and 16) != 0) {
+                        json(JSONObject().put("code", 0).put("data", JSONObject()
+                            .put("quality", 64).put("accept_quality", JSONArray().put(112).put(80).put(64).put(16)).put("format", "mp4720")))
+                    } else {
+                        val quality = if (requested in lowAccepted) requested else 64
+                        val format = if (quality == 64) "mp4720" else "mp4"
+                        json(JSONObject().put("code", 0).put("data", mp4Quality(quality, accepted, format)))
+                    }
+                }
+                else -> error("Unexpected playback fixture request: ${url.substringBefore('?')}")
+            }
+        }
+        try {
+            val result = instance.call("play", JSONObject().put("id", "BV1234567890").put("episodeId", "24680")) as JSONObject
+            assertEquals(listOf("720P 高清", "360P 流畅"), streamNames(result.getJSONArray("streams")))
+            assertFalse(streamNames(result.getJSONArray("streams")).any { it.startsWith("1080P") })
+            assertTrue("the DASH probe must precede a separate HTML5 MP4 fallback", requests.any { raw ->
+                val request = raw.toHttpUrlOrNull() ?: return@any false
+                request.queryParameter("qn") == "80" && request.queryParameter("fnval") == "16" &&
+                    request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
+            })
+            assertTrue("the MP4 fallback must use fnval=1 and honor returned quality=64", logs.any {
+                it.contains("endpoint=wbi") && it.contains("qn=80, fnval=1") && it.contains("platform=html5, high_quality=1") &&
+                    it.contains("quality=64, accept_quality=112,80,64,16, format=mp4720, compatible=true")
+            })
         } finally {
             instance.close()
         }
@@ -338,16 +397,52 @@ class BilibiliAuthQualityDanmakuTest {
         .put("duration", 360)
         .put("pages", JSONArray().put(JSONObject().put("cid", 24680).put("page", 1).put("from", "vupload").put("duration", 360)))
 
-    private fun mp4Quality(quality: Int, accepted: List<Int>): JSONObject {
+    private fun mp4Quality(quality: Int, accepted: List<Int>, format: String = "mp4"): JSONObject {
         val rows = JSONArray()
         accepted.forEach(rows::put)
         return JSONObject()
             .put("quality", quality)
             .put("accept_quality", rows)
-            .put("format", "mp4")
+            .put("format", format)
             .put("durl", JSONArray().put(JSONObject()
                 .put("url", "https://upos-sz-mirrorhw.bilivideo.com/synthetic-$quality.mp4?sig=fixture")
                 .put("backup_url", JSONArray())))
+    }
+
+    private fun dashQuality(quality: Int, accepted: List<Int>, videoIds: List<Int>, format: String): JSONObject {
+        val acceptedRows = JSONArray()
+        accepted.forEach(acceptedRows::put)
+        val videos = JSONArray()
+        videoIds.forEach { id ->
+            val height = if (id == 80) 1080 else 720
+            val width = if (height == 1080) 1920 else 1280
+            videos.put(JSONObject()
+                .put("id", id)
+                .put("baseUrl", "https://upos-sz-mirrorhw.bilivideo.com/dash-video-$id.m4s?sig=fixture")
+                .put("backupUrl", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/dash-video-mirror-$id.m4s?sig=fixture"))
+                .put("mimeType", "video/mp4")
+                .put("codecs", "avc1.640028")
+                .put("bandwidth", if (height == 1080) 5_000_000 else 2_000_000)
+                .put("width", width)
+                .put("height", height)
+                .put("frameRate", "29.970")
+                .put("SegmentBase", JSONObject().put("Initialization", "0-821").put("indexRange", "822-1500")))
+        }
+        val audio = JSONObject()
+            .put("id", 30280)
+            .put("baseUrl", "https://upos-sz-mirrorhw.bilivideo.com/dash-audio.m4s?sig=fixture")
+            .put("backupUrl", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/dash-audio-mirror.m4s?sig=fixture"))
+            .put("mimeType", "audio/mp4")
+            .put("codecs", "mp4a.40.2")
+            .put("bandwidth", 192_000)
+            .put("SegmentBase", JSONObject().put("Initialization", "0-800").put("indexRange", "801-1400"))
+        return JSONObject()
+            .put("quality", quality)
+            .put("accept_quality", acceptedRows)
+            .put("accept_description", JSONArray().put("1080P 高清").put("720P 高清").put("360P 流畅"))
+            .put("format", format)
+            .put("dash", JSONObject().put("duration", 360.0).put("minBufferTime", 1.5)
+                .put("video", videos).put("audio", JSONArray().put(audio)))
     }
 
     private fun streamNames(streams: JSONArray): List<String> =

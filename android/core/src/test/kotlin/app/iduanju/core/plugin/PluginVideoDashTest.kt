@@ -66,6 +66,10 @@ class PluginVideoDashTest {
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
         assertTrue(result.streams.none { it.quality == "32P invalid" })
         assertTrue("candidate logs must omit signed media URLs", logs.none { it.contains("signed-test-value") })
+        assertTrue("the initial request must explicitly ask for DASH", logs.any {
+            it.contains("play() api: endpoint=legacy") && it.contains("qn=127, fnval=16")
+        })
+        assertTrue("the old MP4/4K mask is not a DASH request", logs.none { it.contains("fnval=129") })
     }
 
     @Test fun realLocalCandidateDropsDashWithoutAudioAndKeepsMp4Fallback() {
@@ -218,7 +222,7 @@ class PluginVideoDashTest {
         val qn = query.queryParameter("qn")!!.toInt()
         val fnval = query.queryParameter("fnval")!!.toInt()
         val accepted = JSONArray().put(80).put(64).put(32)
-        if (qn == 127 && fnval == 129) {
+        if ((fnval and 16) != 0) {
             val video80 = dashVideo(80, 1920, 1080, "29.970")
             val video64 = dashVideo(64, 1280, 720, "30000/1001")
             val invalidVideo32 = dashVideo(32, 852, 480, "0").put("id", 32)
@@ -235,9 +239,11 @@ class PluginVideoDashTest {
         }
         val mp4 = JSONObject().put("url", "https://upos-sz-mirrorhw.bilivideo.com/fallback-$qn.mp4?sig=signed-test-value")
             .put("backup_url", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/fallback-mirror-$qn.mp4?sig=signed-test-value"))
-        return JSONObject().put("code", 0).put("data", JSONObject().put("quality", qn).put("accept_quality", accepted)
+        val returnedQuality = if (qn == 80) 64 else qn
+        val format = if (returnedQuality == 64) "mp4720" else "mp4"
+        return JSONObject().put("code", 0).put("data", JSONObject().put("quality", returnedQuality).put("accept_quality", accepted)
             .put("accept_description", JSONArray().put("1080P 高清").put("720P 高清").put("480P 清晰"))
-            .put("format", "mp4").put("durl", JSONArray().put(mp4)))
+            .put("format", format).put("durl", JSONArray().put(mp4)))
     }
 
     private fun dashVideo(id: Int, width: Int, height: Int, frameRate: String) = JSONObject()

@@ -11,6 +11,9 @@ const MAX_DANMAKU_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_DANMAKU_OUTPUT_BYTES = 8 * 1024 * 1024;
 const DANMAKU_OUTPUT_SLACK_BYTES = 128 * 1024;
 const MAX_DANMAKU_ITEMS = 12000;
+// fnval is a format bitmask: 1=MP4 and 16=DASH; these format requests are mutually exclusive.
+const FNVAL_MP4 = 1;
+const FNVAL_DASH = 16;
 const QUALITY_NAMES = {
   6: '240P 极速',
   16: '360P 流畅',
@@ -750,7 +753,7 @@ export default {
     const wbiKeys = context.wbiKeys;
     const cidMatch = !pages.length || Boolean(current);
     const firstQn = 127;
-    const firstFnval = 129;
+    const firstFnval = FNVAL_DASH;
     const firstFourk = 1;
     const firstParams = {};
     firstParams[parsed.key] = parsed.value;
@@ -760,15 +763,14 @@ export default {
     firstParams.fourk = firstFourk;
     let firstData;
     try {
-      firstData = await api('/x/player/playurl?' + queryString(firstParams), 'playurl legacy qn=127 fnval=129 platform=web');
+      firstData = await api('/x/player/playurl?' + queryString(firstParams), 'playurl legacy qn=127 fnval=' + firstFnval + ' platform=web');
     } catch (e) {
       logPlayQuality(isLogin, cidMatch, 'legacy', firstQn, firstFnval, firstFourk, 'web', 0, null, false);
       throw e;
     }
     let acceptedQualities = qualityList(firstData);
     const firstDashSelections = compatibleDash(firstData, acceptedQualities, firstQn, Number(video.duration || 0));
-    const firstSelection = compatibleMp4(firstData, acceptedQualities, firstQn);
-    logPlayQuality(isLogin, cidMatch, 'legacy', firstQn, firstFnval, firstFourk, 'web', 0, firstData, Boolean(firstSelection) || firstDashSelections.length > 0);
+    logPlayQuality(isLogin, cidMatch, 'legacy', firstQn, firstFnval, firstFourk, 'web', 0, firstData, firstDashSelections.length > 0);
 
     const groups = [];
     const groupsByQuality = Object.create(null);
@@ -812,7 +814,6 @@ export default {
     }
 
     includeDashSelections(firstDashSelections);
-    includeQuality(firstSelection);
     function mergeAcceptedQualities(data) {
       const rows = qualityList(data);
       for (let i = 0; i < rows.length; i++) {
@@ -848,20 +849,30 @@ export default {
       }
     }
 
-    const legacy80 = await probe('legacy', 80, 1, 1, {});
+    const legacy80 = await probe('legacy', 80, FNVAL_DASH, 1, {});
     includeDashSelections(legacy80.dashSelections);
-    includeQuality(legacy80.selection);
     if (!groupsByQuality['80'] && wbiKeys) {
       const wbiTop = await probe('wbi', firstQn, firstFnval, firstFourk, {});
       includeDashSelections(wbiTop.dashSelections);
-      includeQuality(wbiTop.selection);
-      const wbi80 = await probe('wbi', 80, 1, 1, {});
+      const wbi80 = await probe('wbi', 80, FNVAL_DASH, 1, {});
       includeDashSelections(wbi80.dashSelections);
-      includeQuality(wbi80.selection);
       if (!groupsByQuality['80']) {
-        const html5_80 = await probe('wbi', 80, 1, 1, { platform: 'html5', high_quality: 1 });
+        const html5_80 = await probe('wbi', 80, FNVAL_DASH, 1, { platform: 'html5', high_quality: 1 });
         includeDashSelections(html5_80.dashSelections);
-        includeQuality(html5_80.selection);
+      }
+    }
+
+    // Keep the old progressive 1080P attempt only after DASH has been requested at every supported endpoint.
+    if (!groupsByQuality['80']) {
+      const legacy80Mp4 = await probe('legacy', 80, FNVAL_MP4, 1, {});
+      includeQuality(legacy80Mp4.selection);
+      if (!groupsByQuality['80'] && wbiKeys) {
+        const wbi80Mp4 = await probe('wbi', 80, FNVAL_MP4, 1, {});
+        includeQuality(wbi80Mp4.selection);
+        if (!groupsByQuality['80']) {
+          const html5_80Mp4 = await probe('wbi', 80, FNVAL_MP4, 1, { platform: 'html5', high_quality: 1 });
+          includeQuality(html5_80Mp4.selection);
+        }
       }
     }
 
@@ -871,15 +882,14 @@ export default {
       const requestedQuality = candidateQualities[i];
       if (requestedQuality === 80) continue;
       const endpoint = wbiKeys ? 'wbi' : 'legacy';
-      const result = await probe(endpoint, requestedQuality, 1, 1, {});
-      includeDashSelections(result.dashSelections);
+      const result = await probe(endpoint, requestedQuality, FNVAL_MP4, 1, {});
       includeQuality(result.selection);
     }
 
     if (!groups.length) {
       fail('E_UNSUPPORTED', 'Bilibili 返回的清晰度中没有通过校验的 DASH 双轨或单段 MP4。', true);
     }
-    groups.sort(function (a, b) { return a.rank - b.rank; });
+    groups.sort(function (a, b) { return Number(b.quality) - Number(a.quality); });
     const streams = groups.map(function (group) {
       logDiagnostic('play() stream: name=' + group.name + ', quality=' + group.quality);
       const stream = {

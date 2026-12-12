@@ -52,11 +52,13 @@ class AppReleaseTest {
             rel("v1.0.24-release", repo = "my-name-is-alan/iDuanJu"),
             rel("v1.0.24-release-android", repo = "my-name-is-alan/iDuanJu"),
             rel("v1.0.25-android", repo = "my-name-is-alan/iDuanJu"),
-            rel("v1.0.26-android", assetName = "iDuanJu-1.0.26-release-android.apk"),
+            rel("v1.0.26-android", assetName = "iDuanJu-1.0.26-android.apk"),
+            rel("v1.0.27-android", assetName = "iDuanJu-1.0.27-release-android.apk"),
             rel("v1.0.23-android"),
         ).joinToString(",") + "]"
         val all = AppRelease.allAndroid(json)
-        assertEquals(listOf("v1.0.23-android"), all.map { it.tag })
+        assertEquals(listOf("v1.0.26-android", "v1.0.23-android"), all.map { it.tag })
+        assertEquals("https://github.com/gangxiaoji/iDuanJu/releases/download/v1.0.26-android/iDuanJu-1.0.26-android.apk", all.first().apkUrl)
         assertEquals("gangxiaoji/iDuanJu", AppRelease.REPO)
     }
 
