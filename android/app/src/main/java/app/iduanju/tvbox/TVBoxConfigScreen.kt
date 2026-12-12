@@ -229,8 +229,8 @@ fun TVBoxConfigScreen(onBack: () -> Unit) {
                     }
                 }
                 item(key = "net") {
-                    TvGroup("网络", "默认只允许访问公网地址；配置本身来自局域网时，它也可以访问局域网里的资源。本机端口始终只开放给应用自己的代理。", Section) {
-                        TvRow("允许访问局域网", "家里的 NAS、局域网播放源需要打开") { TvSwitch(store.state.allowLan, "允许访问局域网") { store.setAllowLan(it) } }
+                    TvGroup("网络", "出站请求不按目标 host/IP 的公网或内网类别拦截；此开关只影响局域网路由选择。本机端口始终只开放给应用自己的代理。", Section) {
+                        TvRow("局域网路由", "影响局域网目标的路由选择；局域网配置会自动启用") { TvSwitch(store.state.allowLan, "局域网路由") { store.setAllowLan(it) } }
                         TvDivider()
                         TvRow("安全 DNS", store.state.doh.ifEmpty { "系统默认" }, onClick = { choosing = "doh" })
                     }

@@ -1,6 +1,8 @@
 package app.iduanju.ui.player
 
 import app.iduanju.tvbox.TVBoxDashMediaGuard
+import app.iduanju.tvbox.TVBoxMediaGuard
+import app.iduanju.core.hongguo.HGNet
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -29,6 +31,7 @@ class PlayerDashNetworkIntegrationTest {
     @After fun resetTestHooks() {
         PlayerHttp.dashBaseClientForTests = null
         TVBoxDashMediaGuard.resolverOverrideForTests = null
+        TVBoxMediaGuard.resolverOverrideForTests = null
     }
 
     @Test fun playerSourcesStrictDashKeepsProtocolPortChecksAndAllowsPrivateDnsAnswers() {
@@ -55,6 +58,34 @@ class PlayerDashNetworkIntegrationTest {
 
         TVBoxDashMediaGuard.resolverOverrideForTests = dns { emptyList() }
         assertThrows(IOException::class.java) { client.newCall(Request.Builder().url(url).build()).execute() }
+    }
+
+    @Test fun ordinaryPlayerClientFetchesUnlistedHostResolvedToMockWebServer() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("ordinary media response"))
+        server.start()
+        val wasUsingSystemProxy = HGNet.playerUsesSystemProxy
+        try {
+            HGNet.playerUsesSystemProxy = false
+            TVBoxMediaGuard.resolverOverrideForTests = dns { host ->
+                if (host == "unlisted-tvbox-host.invalid") listOf(InetAddress.getByName("127.0.0.1"))
+                else Dns.SYSTEM.lookup(host)
+            }
+            val url = "http://unlisted-tvbox-host.invalid:${server.port}/ordinary.ts"
+            val client = PlayerHttp.client(lan = false, targetUrl = url)
+            assertSame("ordinary TVBox playback uses the address-agnostic DNS guard", TVBoxMediaGuard, client.dns)
+            assertTrue("ordinary TVBox playback runs the guard as a network interceptor", client.networkInterceptors.any { it === TVBoxMediaGuard })
+            client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                assertEquals(200, response.code)
+                assertEquals("ordinary media response", response.body!!.string())
+            }
+            assertEquals("the actual request reached MockWebServer", 1, server.requestCount)
+            assertEquals("/ordinary.ts", server.takeRequest().path)
+        } finally {
+            HGNet.playerUsesSystemProxy = wasUsingSystemProxy
+            TVBoxMediaGuard.resolverOverrideForTests = null
+            server.shutdown()
+        }
     }
 
     @Test fun strictDashFollowsPrivateDnsRedirectWithoutAddressPreflight() {
