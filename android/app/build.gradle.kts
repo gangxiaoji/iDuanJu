@@ -7,6 +7,8 @@ plugins {
 val withPython = providers.gradleProperty("idj.python").orNull == "true"
 // Telegram TDLib native engine (precompiled Maven Central AAR, BSL-1.0, NDK android-21 + 16KB aligned). Enabled by default; opt out with -Pidj.tdlib=false.
 val withTdlib = providers.gradleProperty("idj.tdlib").orNull != "false"
+// Build a parallel install identity without changing the existing production app.
+val independentApp = providers.gradleProperty("idj.independentApp").orNull == "true"
 if (withPython) apply(plugin = "com.chaquo.python")
 // Android 5.0 (API 21): every bundled library and native .so declares minSdk 21 or lower.
 val MIN_SDK_VERSION = 21
@@ -24,8 +26,8 @@ android {
         applicationId = "app.iduanju"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        versionCode = 122
-        versionName = "1.0.22-android"
+        versionCode = if (independentApp) 123 else 122
+        versionName = if (independentApp) "1.0.23-android" else "1.0.22-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
@@ -33,6 +35,7 @@ android {
     }
     val localKeystore = rootProject.file("../local-plugins/iduanju-local.jks")
     val envKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
+    val independentKeystore = System.getenv("IDUANJU_INDEPENDENT_KEYSTORE_PATH")
     val hasDistributionKeystore = !envKeystore.isNullOrBlank() || localKeystore.isFile
     signingConfigs {
         create("distribution") {
@@ -48,11 +51,26 @@ android {
                 keyPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "iduanju-local-sign"
             }
         }
+        create("independentDistribution") {
+            if (!independentKeystore.isNullOrBlank()) {
+                storeFile = file(independentKeystore)
+                storePassword = System.getenv("IDUANJU_INDEPENDENT_KEYSTORE_PASSWORD")
+                keyAlias = "iduanju"
+                keyPassword = System.getenv("IDUANJU_INDEPENDENT_KEYSTORE_PASSWORD")
+            }
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName(if (hasDistributionKeystore) "distribution" else "debug")
+            if (independentApp) {
+                // Separate install identity; the original app and signing flow stay unchanged.
+                applicationIdSuffix = ".legadoport"
+                // Never silently ship a Debug-signed independent Release. Missing credentials fail during packaging.
+                signingConfig = signingConfigs.getByName("independentDistribution")
+            } else {
+                signingConfig = signingConfigs.getByName(if (hasDistributionKeystore) "distribution" else "debug")
+            }
         }
         debug {
             // Opt-in parallel QA install; never re-sign/uninstall or overwrite the owner's existing app.
