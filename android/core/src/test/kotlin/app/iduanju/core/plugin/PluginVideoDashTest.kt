@@ -30,7 +30,7 @@ class PluginVideoDashTest {
         NetGuard.resolverOverride = null
     }
 
-    @Test fun playOutputUsesStrictDashOnlyFor1080pAndRetainsLegacyLowerResolutionStreams() {
+    @Test fun playOutputUsesStructuredDualTrackDashForAllValidResolutionsAndRetainsMp4Fallback() {
         val fixture = fixture()
         val inst = instance(fixture)
         try {
@@ -39,11 +39,12 @@ class PluginVideoDashTest {
             )
             assertEquals(3, result.streams.size)
             val dashStreams = result.streams.filter { it.kind == HGStreamKind.dash }
-            assertEquals(1, dashStreams.size)
+            assertEquals(2, dashStreams.size)
             assertTrue(dashStreams.all { it.dash?.video != null && it.dash?.audio != null })
-            assertEquals(1080, dashStreams.single().dash!!.video.height)
-            assertEquals("29.970", dashStreams.single().dash!!.video.frameRate)
-            assertTrue(result.streams.any {
+            assertEquals(setOf(720, 1080), dashStreams.map { it.dash!!.video.height }.toSet())
+            assertEquals("29.970", dashStreams.single { it.dash!!.video.height == 1080 }.dash!!.video.frameRate)
+            assertTrue(dashStreams.single { it.dash!!.video.height == 720 }.quality!!.contains("720P HEVC"))
+            assertTrue(result.streams.none {
                 it.kind == HGStreamKind.mp4Clear && it.quality!!.contains("720P HEVC") && it.dash == null
             })
             assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P MP4 fallback" })
@@ -56,12 +57,12 @@ class PluginVideoDashTest {
     @Test fun realLocalCandidateExecutesAndItsDashesPassThroughHostAdapter() {
         val (result, logs) = runLocalCandidate(missingAudio = false)
         val dashes = result.streams.filter { it.kind == HGStreamKind.dash }
-        assertEquals("only the exact 1080p representation uses strict DASH adaptation", 1, dashes.size)
-        assertEquals(setOf(80), dashes.map { it.dash!!.video.id }.toSet())
-        assertEquals(1080, dashes.single().dash!!.video.height)
+        assertEquals("every valid advertised representation keeps its audio track", 2, dashes.size)
+        assertEquals(setOf(80, 64), dashes.map { it.dash!!.video.id }.toSet())
+        assertEquals(setOf(720, 1080), dashes.map { it.dash!!.video.height }.toSet())
         assertTrue(dashes.all { it.dash!!.audio.id == 30280 })
-        assertTrue(dashes.any { it.dash!!.video.frameRate == "29.970" })
-        assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P 高清" && it.dash == null })
+        assertTrue(dashes.any { it.dash!!.video.height == 1080 && it.dash!!.video.frameRate == "29.970" })
+        assertTrue(result.streams.none { it.kind == HGStreamKind.mp4Clear && it.quality == "720P 高清" })
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
         assertTrue(result.streams.none { it.quality == "32P invalid" })
         assertTrue("candidate logs must omit signed media URLs", logs.none { it.contains("signed-test-value") })
@@ -127,55 +128,35 @@ class PluginVideoDashTest {
         }
     }
 
-    @Test fun strictDashNetworkPolicyIsLimitedToBilibili1080p() {
-        val legacyCases = listOf(
-            "com.cue.bilibili" to 720,
-            "com.cue.bilibili" to 1440,
-            "com.example.generic-dash" to 1080,
-        )
-        for ((pluginId, height) in legacyCases) {
+    @Test fun everyBilibiliResolutionUsesStructuredDashAndStrictDnsValidation() {
+        for (height in listOf(720, 1080, 1440)) {
             val instance = productionInstance(
-                pluginId,
+                "com.cue.bilibili",
                 JSONObject().put("streams", JSONArray().put(bilibiliDashStream(height))),
             )
             try {
-                NetGuard.resolverOverride = { listOf("198.18.3.175") }
+                NetGuard.resolverOverride = { listOf("8.8.8.8") }
                 val result = PluginVideo(instance).resolve(
-                    HGEpisode(1, PluginVideo.epVid(pluginId, "series", "episode")),
+                    HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
                 )
-                assertEquals("$pluginId $height should retain its ordinary URL route", 1, result.streams.size)
-                assertEquals(HGStreamKind.mp4Clear, result.streams.single().kind)
-                assertNull(result.streams.single().dash)
+                assertEquals("$height must stay on structured DASH with its audio track", HGStreamKind.dash, result.streams.single().kind)
+                assertEquals(height, result.streams.single().dash!!.video.height)
+                assertNotNull(result.streams.single().dash!!.audio)
             } finally {
                 instance.close()
             }
         }
 
-        val strict1080 = productionInstance(
+        val fakeIp720 = productionInstance(
             "com.cue.bilibili",
-            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
-        )
-        try {
-            NetGuard.resolverOverride = { listOf("8.8.8.8") }
-            val result = PluginVideo(strict1080).resolve(
-                HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
-            )
-            assertEquals(HGStreamKind.dash, result.streams.single().kind)
-            assertEquals(1080, result.streams.single().dash!!.video.height)
-        } finally {
-            strict1080.close()
-        }
-
-        val fakeIp1080 = productionInstance(
-            "com.cue.bilibili",
-            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
+            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(720))),
         )
         try {
             NetGuard.resolverOverride = { listOf("198.18.3.175") }
-            val error = resolveError(fakeIp1080, "com.cue.bilibili")
+            val error = resolveError(fakeIp720, "com.cue.bilibili")
             assertTrue(error, error.contains("流地址被宿主校验拒绝"))
         } finally {
-            fakeIp1080.close()
+            fakeIp720.close()
         }
     }
 

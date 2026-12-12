@@ -37,22 +37,22 @@ class EpisodeCacheDashRoutingTest {
         dash = HGDashInfo(duration = 60.0, minBufferTime = 1.5, video = videoTrack, audio = audioTrack),
     )
 
-    @Test fun onlyBilibiliStructuredDashUsesTheStrictDashPipeline() {
+    @Test fun everyBilibiliStructuredDashUsesTheDualTrackPipeline() {
         assertTrue(
             EpisodeCache.usesBilibiliDashPipeline(
                 "plugin:com.cue.bilibili:series:episode",
                 structuredDash,
             ),
         )
-        assertFalse(
-            "Bilibili 720p retains the v1.0.22 player route",
+        assertTrue(
+            "Bilibili 720p must not fall through to a video-only MP4 route",
             EpisodeCache.usesBilibiliDashPipeline(
                 "plugin:com.cue.bilibili:series:episode",
                 structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
             ),
         )
-        assertFalse(
-            "Bilibili 1440p retains the v1.0.22 player route",
+        assertTrue(
+            "Bilibili 1440p must use the structured dual-track route",
             EpisodeCache.usesBilibiliDashPipeline(
                 "plugin:com.cue.bilibili:series:episode",
                 structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),

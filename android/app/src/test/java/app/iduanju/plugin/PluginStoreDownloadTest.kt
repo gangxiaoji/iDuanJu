@@ -212,6 +212,57 @@ class PluginStoreDownloadTest {
         assertEquals(listOf("bilibili-public-idj1.peppered-page.workers.dev"), requestedHosts)
     }
 
+    @Test fun publicRelativeAndCrossHostRedirectsAreFetchedOneHopAtATime() {
+        val requested = mutableListOf<String>()
+        NetGuard.resolverOverride = { host -> when (host) {
+            "bilibili-public-idj1.peppered-page.workers.dev" -> listOf("104.21.27.42", "172.67.168.228")
+            "cdn.example.com" -> listOf("8.8.8.8")
+            else -> error("unexpected host $host")
+        } }
+        val testClient = client { request ->
+            requested += request.url.toString()
+            when (request.url.host to request.url.encodedPath) {
+                "bilibili-public-idj1.peppered-page.workers.dev" to "/subscription.json" ->
+                    response(request, 302, headers = mapOf("Location" to "/releases/current.json"))
+                "bilibili-public-idj1.peppered-page.workers.dev" to "/releases/current.json" ->
+                    response(request, 307, headers = mapOf("Location" to "https://cdn.example.com/bilibili-public.idjplugin"))
+                "cdn.example.com" to "/bilibili-public.idjplugin" -> response(request, 200, "{}")
+                else -> error("unexpected request ${request.url}")
+            }
+        }
+
+        val downloaded = PluginStore.download(FIXED_SUBSCRIPTION_URL, testClient) { requestClient, _ ->
+            assertFalse("every redirect must be followed manually", requestClient.followRedirects)
+            assertFalse("HTTPS redirects must be checked manually", requestClient.followSslRedirects)
+        }
+
+        assertEquals("{}", downloaded)
+        assertEquals(
+            listOf(
+                FIXED_SUBSCRIPTION_URL,
+                "https://bilibili-public-idj1.peppered-page.workers.dev/releases/current.json",
+                "https://cdn.example.com/bilibili-public.idjplugin",
+            ),
+            requested,
+        )
+    }
+
+    @Test fun httpsRedirectCannotDowngradeToHttp() {
+        NetGuard.resolverOverride = { listOf("104.21.27.42") }
+        var requests = 0
+        try {
+            PluginStore.download(FIXED_SUBSCRIPTION_URL, client { request ->
+                requests++
+                response(request, 302, headers = mapOf("Location" to "http://cdn.example.com/plugin.idjplugin"))
+            })
+            throw AssertionError("HTTPS-to-HTTP redirect must be rejected")
+        } catch (e: PluginException) {
+            assertEquals("E_INSTALL", e.code)
+            assertTrue(e.message.orEmpty().contains("只支持无凭证的 HTTPS"))
+        }
+        assertEquals("downgrade target must never reach the downloader", 1, requests)
+    }
+
     @Test fun livePublicPluginFeedsUseProductionDownloaderAndKeepFixedWorkerVersion() {
         assumeTrue("run with -Plive=true to access public plugin feeds", System.getProperty("idj.live") == "true")
         NetGuard.resolverOverride = null
@@ -224,10 +275,15 @@ class PluginStoreDownloadTest {
             assertTrue("$source must be an idj1 plugin subscription", json.has("plugins"))
             assertTrue("$source must contain plugins", json.getJSONArray("plugins").length() > 0)
             if (source == FIXED_SUBSCRIPTION_URL) {
-                val versions = (0 until json.getJSONArray("plugins").length()).mapNotNull {
-                    json.getJSONArray("plugins").getJSONObject(it).optString("version").takeIf(String::isNotBlank)
-                }
-                assertTrue("fixed Worker must remain at plugin version 0.1.15", "0.1.15" in versions)
+                val entry = (0 until json.getJSONArray("plugins").length())
+                    .map { json.getJSONArray("plugins").getJSONObject(it) }
+                    .single { it.optString("id") == "com.cue.bilibili" }
+                assertEquals("0.1.15", entry.getString("version"))
+                assertEquals("bilibili-public.idjplugin", entry.getString("manifest"))
+                val bundleUrl = java.net.URI(source).resolve(entry.getString("manifest")).toString()
+                val manifest = JSONObject(PluginStore.download(bundleUrl)).getJSONObject("manifest")
+                assertEquals("com.cue.bilibili", manifest.getString("id"))
+                assertEquals("0.1.15", manifest.getString("version"))
             }
         }
     }
