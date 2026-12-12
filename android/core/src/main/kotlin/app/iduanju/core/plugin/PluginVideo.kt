@@ -320,7 +320,11 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val rawUrl = PluginOut.url(st.opt("url"))
             val rawFormat = PluginOut.s(st.opt("format"), 20)
             val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
-            if (fmt == "dash" && pid == "com.cue.bilibili") {
+            // Keep the stricter structured-DASH exception scoped to Bilibili 1080p.
+            val isBilibili1080pDash = fmt == "dash" &&
+                pid == "com.cue.bilibili" &&
+                st.optJSONObject("dash")?.optJSONObject("video")?.optInt("height", -1) == 1080
+            if (isBilibili1080pDash) {
                 val dash = parseDashInfo(st.optJSONObject("dash"), skipDns = inst.host.fixture != null)
                 if (dash == null) {
                     inst.host.log("✕ 丢弃无效 DASH 轨道")
@@ -339,8 +343,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             }
             val u = PluginOut.url(st.opt("url"))
             val url = runCatching { java.net.URI(u) }.getOrNull(); val host = url?.host
-            // Session-authorized playback URLs: allow any public HTTPS-443 CDN host returned by play()
-            // while enforcing strict scheme/port/credential/non-IP/public-DNS SSRF guards.
+            // Ordinary streams retain the v1.0.22 URL policy; strict structured DASH is limited to Bilibili 1080p above.
             if (url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port!=-1 && url.port!=443) || NetGuard.isIPLiteral(host) || (inst.host.fixture==null && NetGuard.resolvesToBlocked(host))) {
                 inst.host.log("✕ 丢弃非公网 HTTPS 的流地址"); return@mapIndexedNotNull null
             }

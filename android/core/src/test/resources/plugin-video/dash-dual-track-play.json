@@ -32,6 +32,7 @@
     {
       "name": "720P HEVC DASH 30000/1001",
       "format": "dash",
+      "url": "https://video.cdn.example.net/hevc/720.m4s",
       "dash": {
         "duration": 7200,
         "minBufferTime": 2,

@@ -15,6 +15,8 @@ class EpisodeCacheDashRoutingTest {
         mimeType = "video/mp4",
         codecs = "avc1.640028",
         bandwidth = 4_000_000,
+        width = 1920,
+        height = 1080,
         initializationRange = "0-999",
         indexRange = "1000-1999",
     )
@@ -40,6 +42,20 @@ class EpisodeCacheDashRoutingTest {
             EpisodeCache.usesBilibiliDashPipeline(
                 "plugin:com.cue.bilibili:series:episode",
                 structuredDash,
+            ),
+        )
+        assertFalse(
+            "Bilibili 720p retains the v1.0.22 player route",
+            EpisodeCache.usesBilibiliDashPipeline(
+                "plugin:com.cue.bilibili:series:episode",
+                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
+            ),
+        )
+        assertFalse(
+            "Bilibili 1440p retains the v1.0.22 player route",
+            EpisodeCache.usesBilibiliDashPipeline(
+                "plugin:com.cue.bilibili:series:episode",
+                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),
             ),
         )
         assertFalse(

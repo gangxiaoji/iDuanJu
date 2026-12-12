@@ -30,7 +30,7 @@ class PluginVideoDashTest {
         NetGuard.resolverOverride = null
     }
 
-    @Test fun playOutputAdaptsTwoDashTracksAndRetainsMp4Fallback() {
+    @Test fun playOutputUsesStrictDashOnlyFor1080pAndRetainsLegacyLowerResolutionStreams() {
         val fixture = fixture()
         val inst = instance(fixture)
         try {
@@ -39,10 +39,13 @@ class PluginVideoDashTest {
             )
             assertEquals(3, result.streams.size)
             val dashStreams = result.streams.filter { it.kind == HGStreamKind.dash }
-            assertEquals(2, dashStreams.size)
+            assertEquals(1, dashStreams.size)
             assertTrue(dashStreams.all { it.dash?.video != null && it.dash?.audio != null })
-            assertEquals("29.970", dashStreams.first { it.quality!!.contains("29.970") }.dash!!.video.frameRate)
-            assertEquals("30000/1001", dashStreams.first { it.quality!!.contains("30000/1001") }.dash!!.video.frameRate)
+            assertEquals(1080, dashStreams.single().dash!!.video.height)
+            assertEquals("29.970", dashStreams.single().dash!!.video.frameRate)
+            assertTrue(result.streams.any {
+                it.kind == HGStreamKind.mp4Clear && it.quality!!.contains("720P HEVC") && it.dash == null
+            })
             assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P MP4 fallback" })
             assertTrue(result.streams.none { it.quality == "Missing audio track" || it.quality == "Invalid frame rate" })
         } finally {
@@ -53,11 +56,12 @@ class PluginVideoDashTest {
     @Test fun realLocalCandidateExecutesAndItsDashesPassThroughHostAdapter() {
         val (result, logs) = runLocalCandidate(missingAudio = false)
         val dashes = result.streams.filter { it.kind == HGStreamKind.dash }
-        assertEquals("actual candidate must map each valid dash.video representation", 2, dashes.size)
-        assertEquals(setOf(80, 64), dashes.map { it.dash!!.video.id }.toSet())
+        assertEquals("only the exact 1080p representation uses strict DASH adaptation", 1, dashes.size)
+        assertEquals(setOf(80), dashes.map { it.dash!!.video.id }.toSet())
+        assertEquals(1080, dashes.single().dash!!.video.height)
         assertTrue(dashes.all { it.dash!!.audio.id == 30280 })
         assertTrue(dashes.any { it.dash!!.video.frameRate == "29.970" })
-        assertTrue(dashes.any { it.dash!!.video.frameRate == "30000/1001" })
+        assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P 高清" && it.dash == null })
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
         assertTrue(result.streams.none { it.quality == "32P invalid" })
         assertTrue("candidate logs must omit signed media URLs", logs.none { it.contains("signed-test-value") })
@@ -66,6 +70,7 @@ class PluginVideoDashTest {
     @Test fun realLocalCandidateDropsDashWithoutAudioAndKeepsMp4Fallback() {
         val (result, _) = runLocalCandidate(missingAudio = true)
         assertTrue(result.streams.none { it.kind == HGStreamKind.dash })
+        assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P 高清" && it.dash == null })
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
     }
 
@@ -119,6 +124,58 @@ class PluginVideoDashTest {
             assertTrue(error, error.contains("流地址被宿主校验拒绝"))
         } finally {
             generic.close()
+        }
+    }
+
+    @Test fun strictDashNetworkPolicyIsLimitedToBilibili1080p() {
+        val legacyCases = listOf(
+            "com.cue.bilibili" to 720,
+            "com.cue.bilibili" to 1440,
+            "com.example.generic-dash" to 1080,
+        )
+        for ((pluginId, height) in legacyCases) {
+            val instance = productionInstance(
+                pluginId,
+                JSONObject().put("streams", JSONArray().put(bilibiliDashStream(height))),
+            )
+            try {
+                NetGuard.resolverOverride = { listOf("198.18.3.175") }
+                val result = PluginVideo(instance).resolve(
+                    HGEpisode(1, PluginVideo.epVid(pluginId, "series", "episode")),
+                )
+                assertEquals("$pluginId $height should retain its ordinary URL route", 1, result.streams.size)
+                assertEquals(HGStreamKind.mp4Clear, result.streams.single().kind)
+                assertNull(result.streams.single().dash)
+            } finally {
+                instance.close()
+            }
+        }
+
+        val strict1080 = productionInstance(
+            "com.cue.bilibili",
+            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
+        )
+        try {
+            NetGuard.resolverOverride = { listOf("8.8.8.8") }
+            val result = PluginVideo(strict1080).resolve(
+                HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
+            )
+            assertEquals(HGStreamKind.dash, result.streams.single().kind)
+            assertEquals(1080, result.streams.single().dash!!.video.height)
+        } finally {
+            strict1080.close()
+        }
+
+        val fakeIp1080 = productionInstance(
+            "com.cue.bilibili",
+            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
+        )
+        try {
+            NetGuard.resolverOverride = { listOf("198.18.3.175") }
+            val error = resolveError(fakeIp1080, "com.cue.bilibili")
+            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
+        } finally {
+            fakeIp1080.close()
         }
     }
 
@@ -195,6 +252,25 @@ class PluginVideoDashTest {
         .put("backupUrl", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/audio-mirror.m4s?sig=signed-test-value"))
         .put("mimeType", "audio/mp4").put("codecs", "mp4a.40.2").put("bandwidth", 192_000)
         .put("SegmentBase", JSONObject().put("Initialization", "0-800").put("indexRange", "801-1400"))
+
+    private fun bilibiliDashStream(height: Int): JSONObject {
+        val width = when (height) {
+            720 -> 1280
+            1080 -> 1920
+            1440 -> 2560
+            else -> 1920
+        }
+        val id = if (height == 1080) 80 else 64
+        return JSONObject()
+            .put("name", "${height}P DASH")
+            .put("url", "https://upos-sz-mirrorhw.bilivideo.com/direct-$height.m4s?sig=signed-test-value")
+            .put("format", "dash")
+            .put("dash", JSONObject()
+                .put("duration", 180.0)
+                .put("minBufferTime", 1.5)
+                .put("video", dashVideo(id, width, height, "30"))
+                .put("audio", dashAudio()))
+    }
 
     private fun fixture(): JSONObject = JSONObject(
         javaClass.getResourceAsStream("/plugin-video/dash-dual-track-play.json")!!.bufferedReader().use { it.readText() },

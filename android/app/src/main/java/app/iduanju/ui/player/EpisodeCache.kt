@@ -85,7 +85,7 @@ object EpisodeCache {
     private fun key(ep: HGEpisode) = ep.vid + "|" + (ep.media?.hashCode() ?: 0)
 
     internal fun usesBilibiliDashPipeline(vid: String, stream: HGStream): Boolean =
-        stream.dash != null && PluginVideo.pluginId(vid) == "com.cue.bilibili"
+        PluginVideo.pluginId(vid) == "com.cue.bilibili" && stream.dash?.video?.height == 1080
 
     // ── lookup ──────────────────────────────────────────────────────────────────────────────────────────
 
