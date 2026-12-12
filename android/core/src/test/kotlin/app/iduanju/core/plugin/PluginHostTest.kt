@@ -151,10 +151,11 @@ class PluginHostTest {
 
         // Invalid cases
         assertTrue(PluginManifest.decode(validJson.replace("\"login\":true", "\"login\":false")).problems().isNotEmpty())
-        assertTrue(PluginManifest.decode(validJson.replace("\"api.example.com\"],\"names\"", "\"evil.net\"],\"names\"")).problems().isNotEmpty())
+        assertTrue("cookieShare.to must remain declared", PluginManifest.decode(validJson.replace("\"api.example.com\"],\"names\"", "\"evil.net\"],\"names\"")).problems().isNotEmpty())
+        assertTrue("cookieShare.from must remain declared", PluginManifest.decode(validJson.replace("\"auth.example.com\",\"api.example.com\"", "\"evil.net\",\"api.example.com\"")).problems().isNotEmpty())
         assertTrue(PluginManifest.decode(validJson.replace("\"sessionid\",\"uid_tt\"", "\"*\"")).problems().isNotEmpty())
         assertTrue(PluginManifest.decode(validJson.replace("https://auth.example.com/login", "http://auth.example.com/login")).problems().isNotEmpty())
-        assertTrue(PluginManifest.decode(validJson.replace("https://auth.example.com/login", "https://evil.net/login")).problems().isNotEmpty())
+        assertEquals(emptyList<String>(), PluginManifest.decode(validJson.replace("https://auth.example.com/login", "https://evil.net/login")).problems())
 
         // Runtime host: host.has + cookieShare forwarding + session persistence across reloads + clearCookies
         val dir = Files.createTempDirectory("plg-login").toFile()
@@ -173,6 +174,11 @@ class PluginHostTest {
         val apiCookies = h1.cookiesForUrl("https://api.example.com/v1/user").associate { it.name to it.value }
         assertEquals(mapOf("sessionid" to "S1", "uid_tt" to "U1", "os" to "pc"), apiCookies)
         assertTrue("other.example.com must not receive shared cookies", h1.cookiesForUrl("https://other.example.com/v1").isEmpty())
+        h1.importCookies("https://other.example.com/", "sessionid=OTHER; uid_tt=OTHER_UID; private_only=OTHER")
+        val afterUnauthorizedSource = h1.cookiesForUrl("https://api.example.com/v1/user").associate { it.name to it.value }
+        assertEquals("cookies from an undeclared share source must not replace the authorized source", "S1", afterUnauthorizedSource["sessionid"])
+        assertEquals("U1", afterUnauthorizedSource["uid_tt"])
+        assertFalse("private_only" in afterUnauthorizedSource)
 
         // Non-login plugin cannot call cookie.get or cookie.set
         try {
@@ -293,6 +299,57 @@ class PluginHostTest {
         h.beginCall()
         repeat(PluginHost.MAX_REQUESTS_PER_CALL) { runCatching { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()) } }
         try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()); fail() } catch (e: PluginException) { assertEquals("E_RATE_LIMIT", e.code) }
+    }
+
+    @Test fun crossOriginRedirectStripsCredentialsButSameOriginPreservesThem() {
+        data class Seen(val host: String, val authorization: String?, val apiKey: String?, val trace: String?, val cookie: String?)
+        val h = host()
+        val seen = mutableListOf<Seen>()
+        h.guardedRequestFixture = { client, request ->
+            val cookies = client.cookieJar.loadForRequest(request.url).associate { it.name to it.value }
+            seen += Seen(request.url.host, request.header("Authorization"), request.header("X-Api-Key"), request.header("X-Trace-Id"), cookies["session"])
+            val location = when (request.url.encodedPath) {
+                "/cross" -> "https://outsider.invalid/final"
+                "/downgrade" -> "http://www.example.com/final"
+                "/same" -> "https://www.example.com/final"
+                else -> null
+            }
+            if (location != null) Triple(302, mapOf("location" to location), ByteArray(0))
+            else Triple(200, emptyMap(), "ok".toByteArray())
+        }
+        fun request(path: String): Int {
+            val args = JSONObject().put("url", "https://www.example.com$path")
+                .put("headers", JSONObject().put("Authorization", "Bearer secret").put("X-Api-Key", "api-secret").put("X-Trace-Id", "trace"))
+                .put("cookies", JSONObject().put("session", "cookie-secret"))
+            return JSONObject(h.handle("http.request", args.toString())!!).getInt("status")
+        }
+
+        var start = seen.size
+        assertEquals(200, request("/cross"))
+        var hops = seen.subList(start, seen.size)
+        assertEquals(listOf("www.example.com", "outsider.invalid"), hops.map { it.host })
+        assertEquals("Bearer secret", hops[0].authorization)
+        assertEquals("api-secret", hops[0].apiKey)
+        assertEquals("cookie-secret", hops[0].cookie)
+        assertNull(hops[1].authorization)
+        assertNull(hops[1].apiKey)
+        assertEquals("trace", hops[1].trace)
+        assertNull(hops[1].cookie)
+
+        start = seen.size
+        assertEquals(200, request("/downgrade"))
+        hops = seen.subList(start, seen.size)
+        assertEquals(listOf("www.example.com", "www.example.com"), hops.map { it.host })
+        assertNull(hops[1].authorization)
+        assertNull(hops[1].apiKey)
+        assertNull(hops[1].cookie)
+
+        start = seen.size
+        assertEquals(200, request("/same"))
+        hops = seen.subList(start, seen.size)
+        assertEquals("Bearer secret", hops[1].authorization)
+        assertEquals("api-secret", hops[1].apiKey)
+        assertEquals("cookie-secret", hops[1].cookie)
     }
 
     @Test fun httpRedirectCapRemainsTenManualHops() {

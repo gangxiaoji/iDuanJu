@@ -74,7 +74,6 @@ data class PluginManifest(
             val u = runCatching { java.net.URI(lu) }.getOrNull()
             val h = u?.host?.lowercase()
             if (u == null || u.scheme != "https" || h.isNullOrEmpty()) p += "loginUrl 必须是合法的 https 地址"
-            else if (!httpPolicy.allows(h)) p += "loginUrl 域名未在 permissions.http 中声明：$h"
         }
         if (cookieShare.isNotEmpty()) {
             if (!login) p += "声明 cookieShare 时必须同时声明 permissions.login: true"

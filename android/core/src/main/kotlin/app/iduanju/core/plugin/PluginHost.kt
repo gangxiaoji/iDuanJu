@@ -298,6 +298,17 @@ class PluginHost(
     }
     fun allowed(u: String) = try { check(u, promptIfBlocked = false); true } catch (_: Exception) { false }
 
+    private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
+        a.scheme == b.scheme && a.host == b.host && a.port == b.port
+
+    private fun stripRedirectCredentialHeaders(headers: MutableMap<String, String>) {
+        val credentialMarkers = listOf("authorization", "auth", "cookie", "token", "secret", "credential", "apikey", "password", "signature", "session")
+        headers.keys.filter { key ->
+            val normalized = key.lowercase().filter(Char::isLetterOrDigit)
+            credentialMarkers.any { marker -> normalized.contains(marker) }
+        }.forEach(headers::remove)
+    }
+
     private fun rateLimit() {
         val deadline = System.currentTimeMillis() + if (fixture == null) 15_000L else 0L
         while (true) {
@@ -513,10 +524,15 @@ class PluginHost(
             val loc = hdrs["location"]
             if (follow && status in 300..399 && loc != null && hops < 10) {
                 val next = url.resolve(loc) ?: throw PluginException("E_NETWORK", "跳转地址无效")
-                try { url = check(next.toString()) } catch (e: PluginException) {
+                val checkedNext = try { check(next.toString()) } catch (e: PluginException) {
                     log("✕ 跳转被拦截 ${url.host} → ${next.host} · ${e.message}")
                     throw e
                 }
+                if (!sameOrigin(url, checkedNext)) {
+                    stripRedirectCredentialHeaders(headers)
+                    pendingExtraCookies.remove()
+                }
+                url = checkedNext
                 hops++
                 if (status == 303 || ((status == 301 || status == 302) && m == "POST")) { m = "GET"; bd = null }
                 continue
