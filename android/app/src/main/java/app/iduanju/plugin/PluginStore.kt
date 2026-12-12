@@ -576,8 +576,7 @@ class PluginStore(private val ctx: Context,
         var existing: PluginSubscription? = null
         onMainSync { existing = subscriptions.firstOrNull { it.url == u } }
         val base = existing ?: return null
-        val updated = runCatching { PluginSubscription.apply(subscriptionLoader(u), u) }
-            .getOrElse { base.copy(error = (it as? PluginException)?.friendly ?: it.message) }
+        val updated = PluginSubscription.refreshPreservingLastGood(base) { subscriptionLoader(u) }
         onMainSync {
             val idx = subscriptions.indexOfFirst { it.url == u }
             if (idx >= 0) subscriptions[idx] = updated else subscriptions.add(updated)
@@ -595,8 +594,7 @@ class PluginStore(private val ctx: Context,
         val updated = try {
             val futures = snap.map { s ->
                 pool.submit<PluginSubscription> {
-                    runCatching { PluginSubscription.apply(subscriptionLoader(s.url), s.url) }
-                        .getOrElse { s.copy(error = (it as? PluginException)?.friendly ?: it.message) }
+                    PluginSubscription.refreshPreservingLastGood(s) { subscriptionLoader(s.url) }
                 }
             }
             futures.mapIndexed { idx, f ->
@@ -712,22 +710,28 @@ class PluginStore(private val ctx: Context,
         fun download(url:String):String = download(url, http)
 
         /** Testable request path; the supplied client never bypasses the production DNS checks below. */
-        internal fun download(url:String, client:okhttp3.OkHttpClient):String {
+        internal fun download(
+            url: String,
+            client: okhttp3.OkHttpClient,
+            requestObserver: ((okhttp3.OkHttpClient, okhttp3.Request) -> Unit)? = null,
+        ): String {
             var next=url
             for(hop in 0..5){
                 val u=checkedDownloadURL(next)
                 val resolution = if (!allowInsecureURLs) {
-                    val result = app.iduanju.core.util.NetGuard.inspectResolution(u.host)
-                    if (result.blocked) {
-                        val code = if (result.lookupFailed) "E_NETWORK" else "E_PERMISSION"
-                        throw PluginException(code, "下载第 ${hop + 1} 跳（${u.host}）已拦截：${result.diagnostic}")
-                    }
+                    val result = app.iduanju.core.util.LegacyNetGuard.inspectResolution(u.host)
+                    if (result.lookupFailed) throw PluginException("E_NETWORK", "下载第 ${hop + 1} 跳（${u.host}）DNS 解析失败：${result.diagnostic}")
+                    if (result.blocked) throw PluginException("E_PERMISSION", "下载第 ${hop + 1} 跳（${u.host}）已拦截：${result.diagnostic}")
                     result
                 } else null
-                val requestClient = if (resolution != null) {
-                    client.newBuilder().dns(app.iduanju.core.util.NetGuard.pinnedDns(u.host, resolution)).build()
-                } else client
-                requestClient.newCall(okhttp3.Request.Builder().url(u).build()).execute().use{r->
+                val requestClient = client.newBuilder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .apply { if (resolution != null) dns(app.iduanju.core.util.LegacyNetGuard.pinnedDns(u.host, resolution)) }
+                    .build()
+                val request = okhttp3.Request.Builder().url(u).build()
+                requestObserver?.invoke(requestClient, request)
+                requestClient.newCall(request).execute().use{r->
                     val location=r.header("Location")
                     if(r.code in listOf(301,302,303,307,308)&&location!=null){
                         if(hop==5)throw PluginException("E_INSTALL","插件跳转过多")

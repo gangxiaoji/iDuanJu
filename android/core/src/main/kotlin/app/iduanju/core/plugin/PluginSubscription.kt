@@ -56,6 +56,11 @@ data class PluginSubscription(
             return PluginSubscription(url, o.optStr("name") ?: host, entries, cms, now, null)
         }
 
+        /** A failed refresh records the error but keeps the previous valid entries and timestamp intact. */
+        fun refreshPreservingLastGood(previous: PluginSubscription, loadText: () -> String): PluginSubscription =
+            runCatching { apply(loadText(), previous.url) }
+                .getOrElse { previous.copy(error = (it as? PluginException)?.friendly ?: it.message) }
+
         fun fromJSON(o: JSONObject): PluginSubscription {
             val ps = o.optJSONArray("plugins") ?: JSONArray(); val cs = o.optJSONArray("cms") ?: JSONArray()
             return PluginSubscription(o.optString("url"), o.optString("name"),

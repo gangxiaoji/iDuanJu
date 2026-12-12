@@ -20,7 +20,9 @@ class PluginHostTest {
         return PluginHost(m, Files.createTempDirectory("plg").toFile(), secrets = { if (it == "token") "S3CRET" else null }, log = log)
     }
 
-    @After fun clearDnsTestOverride() { NetGuard.resolverOverride = null }
+    @After fun clearDnsTestOverride() {
+        NetGuard.resolverOverride = null
+    }
 
     @Test fun credentialURLsAndHeaderInjectionAreRejected() {
         val h=host();h.fixture={_,_->Triple(200,emptyMap(),ByteArray(0))}
@@ -224,6 +226,68 @@ class PluginHostTest {
         assertTrue(rejected("https://private.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 返回非公网地址").contains("private.example.com"))
         assertTrue(rejected("https://mixed.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 混合返回").contains("mixed.example.com"))
         assertEquals("https://public.example.com/ok", h.check("https://public.example.com/ok").toString())
+    }
+
+    @Test fun readingSnssdkFakeIpPassesLegacyGuardWithoutVpnGateAndKeepsOtherGuards() {
+        NetGuard.resolverOverride = { host -> when (host) {
+            "reading.snssdk.com" -> listOf("198.18.3.175")
+            "mixed.example.com" -> listOf("198.18.3.175", "10.0.0.7")
+            "public-mixed.example.com" -> listOf("198.18.3.175", "8.8.8.8")
+            "private.example.com" -> listOf("192.168.1.12")
+            else -> listOf("8.8.8.8")
+        } }
+        val manifest = PluginManifest.decode(
+            manifestJSON.replace("\"*.example.com\"", "\"*.example.com\",\"reading.snssdk.com\""),
+        )
+        val h = PluginHost(manifest, Files.createTempDirectory("plg-fake-dns").toFile())
+        val requestedHosts = mutableListOf<String>()
+        h.guardedRequestFixture = { client, request ->
+            requestedHosts += request.url.host
+            val expected = if (request.url.host == "public-mixed.example.com") {
+                listOf("198.18.3.175", "8.8.8.8")
+            } else {
+                listOf("198.18.3.175")
+            }
+            assertEquals(expected, client.dns.lookup(request.url.host).map { it.hostAddress.substringBefore('%') })
+            Triple(200, emptyMap(), "ok".toByteArray())
+        }
+
+        val page = JSONObject(h.handle("http.request", JSONObject().put("url", "https://reading.snssdk.com/video/page").toString())!!)
+        assertEquals(200, page.getInt("status"))
+        assertEquals(listOf("reading.snssdk.com"), requestedHosts)
+        assertFalse("v1.0.22 plugin guard does not block 198.18/15 DNS answers", app.iduanju.core.util.LegacyNetGuard.isBlockedIP("198.18.3.175"))
+
+        val publicMixed = JSONObject(h.handle("http.request", JSONObject().put("url", "https://public-mixed.example.com/page").toString())!!)
+        assertEquals(200, publicMixed.getInt("status"))
+        assertEquals(listOf("reading.snssdk.com", "public-mixed.example.com"), requestedHosts)
+
+        try {
+            h.check("https://198.18.3.175/video/page")
+            fail("literal Fake-IP targets must remain prohibited")
+        } catch (e: PluginException) {
+            assertEquals("E_PERMISSION", e.code)
+        }
+        try {
+            h.check("https://mixed.example.com/page")
+            fail("a Fake-IP answer mixed with a legacy-blocked private target must remain blocked")
+        } catch (e: PluginException) {
+            assertEquals("E_PERMISSION", e.code)
+            assertTrue(e.message.orEmpty().contains("10.0.0.7"))
+        }
+
+        h.guardedRequestFixture = { client, request ->
+            requestedHosts += request.url.host
+            assertEquals("198.18.3.175", client.dns.lookup(request.url.host).single().hostAddress.substringBefore('%'))
+            Triple(302, mapOf("location" to "https://private.example.com/secret"), ByteArray(0))
+        }
+        try {
+            h.handle("http.request", JSONObject().put("url", "https://reading.snssdk.com/redirect").toString())
+            fail("private redirect DNS must remain blocked")
+        } catch (e: PluginException) {
+            assertEquals("E_PERMISSION", e.code)
+            assertTrue(e.message.orEmpty().contains("192.168.1.12"))
+        }
+        assertFalse("private redirect destination must never reach the HTTP boundary", requestedHosts.contains("private.example.com"))
     }
 
     @Test fun cryptoCodecHtmlM3u8() {

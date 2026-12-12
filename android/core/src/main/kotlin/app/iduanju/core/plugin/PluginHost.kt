@@ -299,18 +299,21 @@ class PluginHost(
 
     private fun perm(m: String) = PluginException("E_PERMISSION", m)
 
-    private fun checkedResolution(host: String, networkHop: Int? = null): NetGuard.DnsResolution {
-        val result = NetGuard.inspectResolution(host)
+    private fun checkedResolution(host: String, networkHop: Int? = null): app.iduanju.core.util.LegacyNetGuard.DnsResolution {
+        val result = app.iduanju.core.util.LegacyNetGuard.inspectResolution(host)
+        val hopLabel = networkHop?.let { "第 ${it} 跳（$host）" } ?: host
+        if (result.lookupFailed) {
+            log("✕ DNS 解析失败 $hopLabel · ${result.diagnostic}")
+            throw PluginException("E_NETWORK", "$hopLabel：${result.diagnostic}")
+        }
         if (result.blocked) {
-            val code = if (result.lookupFailed) "E_NETWORK" else "E_PERMISSION"
-            val hopLabel = networkHop?.let { "第 ${it} 跳（$host）" } ?: host
             log("✕ DNS 拦截 $hopLabel · ${result.diagnostic}")
-            throw PluginException(code, "$hopLabel：${result.diagnostic}；为保护连接已拦截")
+            throw PluginException("E_PERMISSION", "$hopLabel：${result.diagnostic}；为保护连接已拦截")
         }
         return result
     }
 
-    private data class CheckedTarget(val url: HttpUrl, val resolution: NetGuard.DnsResolution?)
+    private data class CheckedTarget(val url: HttpUrl, val resolution: app.iduanju.core.util.LegacyNetGuard.DnsResolution?)
 
     /** Keep the accepted DNS answer attached to the URL until the exact request client is built. */
     private fun checkedTarget(u: String, promptIfBlocked: Boolean = true, networkHop: Int? = null): CheckedTarget {
@@ -537,7 +540,7 @@ class PluginHost(
                 try {
                     val client = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
                     val requestClient = if (checked.resolution != null) {
-                        client.newBuilder().dns(NetGuard.pinnedDns(url.host, checked.resolution)).build()
+                        client.newBuilder().dns(app.iduanju.core.util.LegacyNetGuard.pinnedDns(url.host, checked.resolution)).build()
                     } else client
                     val request = rb.build()
                     guardedRequestFixture?.invoke(requestClient, request) ?: requestClient.newCall(request).execute().use { r ->
