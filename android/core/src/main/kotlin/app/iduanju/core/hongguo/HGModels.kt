@@ -87,7 +87,39 @@ data class HGStreamAudio(
     val channels: Int = 0, val sampleRate: Int = 0, val bitrate: Int = 0,
 )
 
-enum class HGStreamKind { mp4Clear, mp4Cenc, hls }
+/** A single validated DASH representation. Video-only fields are null for audio representations. */
+data class HGDashTrack(
+    val id: Int,
+    val url: String,
+    val backupUrls: List<String> = emptyList(),
+    val mimeType: String,
+    val codecs: String,
+    val bandwidth: Long,
+    val width: Int? = null,
+    val height: Int? = null,
+    val frameRate: String? = null,
+    val initializationRange: String,
+    val indexRange: String,
+)
+
+/** One DASH quality with the mandatory video and audio representations. */
+data class HGDashInfo(
+    val duration: Double,
+    val minBufferTime: Double,
+    val video: HGDashTrack,
+    val audio: HGDashTrack,
+)
+
+/** Shared plugin/host validation limits so a parsed DASH item can always be rendered by the host. */
+object HGDashLimits {
+    const val MAX_DURATION_SECONDS = 86_400.0
+    const val MAX_MIN_BUFFER_SECONDS = 120.0
+    const val MAX_BANDWIDTH = 100_000_000L
+    const val MAX_RANGE = 1_000_000_000_000L
+    const val MAX_DIMENSION = 16_384
+}
+
+enum class HGStreamKind { mp4Clear, mp4Cenc, hls, dash }
 
 data class HGStream(
     val streamId: String,
@@ -110,6 +142,8 @@ data class HGStream(
     val lan: Boolean = true,
     /** Optional pre-resolved/rewritten HLS playlist text (e.g. plugins decrypting out-of-band AES-128 keys). */
     val hlsManifest: String? = null,
+    /** Optional validated DASH video+audio pair; appended with a default to preserve existing constructors. */
+    val dash: HGDashInfo? = null,
 ) {
     val id: String get() = streamId
 }

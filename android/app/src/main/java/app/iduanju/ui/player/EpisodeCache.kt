@@ -49,6 +49,8 @@ data class Playable(
  */
 object EpisodeCache {
     private const val RESOLVE_TTL_MS = 3 * 60_000L
+    /** CDN signature lifetimes are about two hours; never keep a local MPD longer than that. */
+    internal const val DASH_MPD_TTL_MS = 120 * 60_000L
     private const val WARM_BYTES = 1_500_000L
     private const val CENC_WARM_BYTES = 2_000_000L
 
@@ -91,6 +93,7 @@ object EpisodeCache {
                 f.name.endsWith(".part") && now - f.lastModified() > 10 * 60_000L -> f.delete()
                 f.name.endsWith(".mp4") && f.length() > 0 -> disk[f.name.substringBefore('.')] = f
                 f.name.endsWith(".m3u8") && now - f.lastModified() > 24 * 3600_000L -> f.delete()
+                f.name.endsWith(".mpd") && now - f.lastModified() > DASH_MPD_TTL_MS -> f.delete()
             }
         }
     }
@@ -100,7 +103,9 @@ object EpisodeCache {
         ready[vid]?.let { hit ->
             val p = hit.value
             if (p.uri.startsWith("/") && !p.hls) {
-                if (File(p.uri).length() > 0) return p
+                val file = File(p.uri)
+                if (file.length() > 0 && (p.kind != MediaKind.Dash || System.currentTimeMillis() - file.lastModified() < DASH_MPD_TTL_MS)) return p
+                if (p.kind == MediaKind.Dash) file.delete()
                 ready.remove(vid)
             } else if (p.uri.startsWith("$CENC_SCHEME://")) {
                 val id = p.uri.removePrefix("$CENC_SCHEME://")
@@ -175,6 +180,9 @@ object EpisodeCache {
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
     suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
+        if (s.kind == HGStreamKind.dash || s.format.equals("dash", true) || s.format.equals("application/dash+xml", true)) {
+            return@withContext openDash(vid, s)
+        }
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
         val sniffed = kind == null
         if (kind == null) kind = try { runInterruptible { MediaKinds.sniff(s.url, s.headers, s.lan, if (live) 3_000 else 4_000) } } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -185,6 +193,32 @@ object EpisodeCache {
             localPlaylist(vid, s)?.let { return@withContext it.copy(sniffed = sniffed) }
         }
         Playable(s.url, s.quality, s.codec, false, hls = kind == MediaKind.Hls, headers = s.headers, kind = kind, subtitles = s.subtitles, live = live, sniffed = sniffed, lan = s.lan)
+    }
+
+    /** DASH is exposed to Media3 only as a generated local MPD; signed track URLs are never logged. */
+    private fun openDash(vid: String, s: HGStream): Playable {
+        val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
+        fun map(track: app.iduanju.core.hongguo.HGDashTrack) = DashMpdTrack(
+            id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
+            mimeType = track.mimeType, codecs = track.codecs, bandwidth = track.bandwidth.toLong(),
+            width = track.width ?: 0, height = track.height ?: 0, frameRate = track.frameRate,
+            initializationRange = track.initializationRange, indexRange = track.indexRange,
+        )
+        val manifest = DashMpdInfo(dash.duration, dash.minBufferTime, map(dash.video), map(dash.audio))
+        val stem = safeName(vid) + "-" + md5(dash.video.url + "|" + dash.audio.url).take(12)
+        val target = File(dir(), "$stem.mpd")
+        val temporary = File(dir(), "$stem.mpd.part")
+        temporary.delete()
+        try {
+            temporary.writeText(DashMpd.render(manifest), Charsets.UTF_8)
+            if (!temporary.renameTo(target)) throw java.io.IOException("无法保存 DASH 播放清单")
+            target.setLastModified(System.currentTimeMillis())
+        } catch (e: Exception) {
+            temporary.delete()
+            target.delete()
+            throw e
+        }
+        return Playable(target.absolutePath, s.quality, s.codec, false, headers = s.headers, kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = false)
     }
 
     private fun hexToBytes(hex: String): ByteArray? {

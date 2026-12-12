@@ -39,6 +39,8 @@ import app.iduanju.core.hongguo.HGSubtitle
 import app.iduanju.core.tvbox.TVBoxNet
 import app.iduanju.core.tvbox.TVBoxUrl
 import app.iduanju.tvbox.LanNetworkBinding
+import app.iduanju.tvbox.TVBoxAddressGuard
+import app.iduanju.tvbox.TVBoxDashMediaGuard
 import app.iduanju.tvbox.TVBoxMediaGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -57,23 +59,39 @@ internal object PlayerHttp {
         .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+    @Volatile internal var dashBaseClientForTests: OkHttpClient? = null
     private val system = direct.newBuilder().proxySelector(TVBoxNet.LAN_DIRECT_PROXY_SELECTOR).build()
-    private fun guarded(c: OkHttpClient) = c.newBuilder().dns(TVBoxMediaGuard).addNetworkInterceptor(TVBoxMediaGuard).build()
+    private fun guarded(c: OkHttpClient, guard: TVBoxAddressGuard = TVBoxMediaGuard) = c.newBuilder()
+        .dns(guard)
+        .apply { if (guard === TVBoxDashMediaGuard) addInterceptor(guard) }
+        .addNetworkInterceptor(guard)
+        .build()
     private val guardedDirect by lazy { guarded(direct) }
     private val guardedSystem by lazy { guarded(system) }
+    // A proxy resolves its own destination, so the app cannot verify the address it actually connects to.
+    // DASH therefore uses a direct, per-hop guarded connection even when the player normally uses a system proxy.
+    private val guardedDashDirect by lazy { guarded(direct, TVBoxDashMediaGuard) }
+    private fun dashClient(): OkHttpClient = dashBaseClientForTests?.let { base ->
+        guarded(base.newBuilder().proxy(Proxy.NO_PROXY).build(), TVBoxDashMediaGuard)
+    } ?: guardedDashDirect
     val client: OkHttpClient get() = if (HGNet.playerUsesSystemProxy) system else direct
     /** [lan] = false: never into the local network (TVBox configs without that permission). */
-    fun client(lan: Boolean, targetUrl: String? = null): OkHttpClient {
-        val baseClient = if (lan) client else if (HGNet.playerUsesSystemProxy) guardedSystem else guardedDirect
-        if (lan && !targetUrl.isNullOrBlank() && TVBoxNet.isPrivateAddress(targetUrl) && !TVBoxNet.isLoopback(TVBoxUrl.host(targetUrl))) {
+    fun client(lan: Boolean, targetUrl: String? = null, strictDash: Boolean = false): OkHttpClient {
+        val baseClient = when {
+            strictDash -> dashClient()
+            lan -> client
+            HGNet.playerUsesSystemProxy -> guardedSystem
+            else -> guardedDirect
+        }
+        if (!strictDash && lan && !targetUrl.isNullOrBlank() && TVBoxNet.isPrivateAddress(targetUrl) && !TVBoxNet.isLoopback(TVBoxUrl.host(targetUrl))) {
             val sf = runCatching { LanNetworkBinding.socketFactory(IdjApp.instance, preferPhysical = false) }.getOrNull()
             if (sf != null) return direct.newBuilder().socketFactory(sf).build()
         }
         return baseClient
     }
     /** Same pool with a short overall limit (sniffing). */
-    fun quick(lan: Boolean, ms: Long, targetUrl: String? = null): OkHttpClient =
-        client(lan, targetUrl).newBuilder().callTimeout(ms, TimeUnit.MILLISECONDS).build()
+    fun quick(lan: Boolean, ms: Long, targetUrl: String? = null, strictDash: Boolean = false): OkHttpClient =
+        client(lan, targetUrl, strictDash).newBuilder().callTimeout(ms, TimeUnit.MILLISECONDS).build()
 
     /**
      * A playlist and nothing else: many addresses only mention `m3u8`, and what answers may be the whole film or a stream that
@@ -232,16 +250,20 @@ internal object MediaHeadCache {
 }
 
 internal object PlayerSources {
-    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null): DataSource.Factory {
+    /** Shared request path used by the DataSource factory and strict-DASH integration tests. */
+    internal fun requestClient(lan: Boolean, targetUrl: String? = null, strictDash: Boolean = false): OkHttpClient =
+        PlayerHttp.client(lan, targetUrl, strictDash)
+
+    fun http(headers: Map<String, String>, lan: Boolean = true, targetUrl: String? = null, strictDash: Boolean = false): DataSource.Factory {
         val safe = PlayerHttp.safe(headers)
         // OkHttp (HTTP/2) like iOS URLSession: some CDNs behind Cloudflare 403 HttpURLConnection (HTTP/1.1 only).
-        return OkHttpDataSource.Factory(PlayerHttp.client(lan, targetUrl))
+        return OkHttpDataSource.Factory(requestClient(lan, targetUrl, strictDash))
             .setUserAgent(safe.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: MacCMS.UA)
             .setDefaultRequestProperties(safe.filterKeys { !it.equals("user-agent", true) })
     }
 
-    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null): DataSource.Factory {
-        val http = http(headers, lan, targetUrl)
+    private fun data(context: Context, headers: Map<String, String>, live: Boolean, lan: Boolean, targetUrl: String? = null, strictDash: Boolean = false): DataSource.Factory {
+        val http = http(headers, lan, targetUrl, strictDash)
         val local = DefaultDataSource.Factory(context, http)
         return DataSource.Factory {
             RoutingDataSource(
@@ -270,13 +292,16 @@ internal object PlayerSources {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
         val item = MediaItem.Builder().setUri(uri)
-            .apply { kind?.mime?.let { setMimeType(it) } }
+            .apply {
+                if (kind == MediaKind.Dash) setMimeType(MimeTypes.APPLICATION_MPD)
+                else kind?.mime?.let { setMimeType(it) }
+            }
             .setSubtitleConfigurations(p.subtitles.mapNotNull(::subtitle).mapIndexed { i, s -> if (i == 0) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s })
             .build()
         val extractors = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
-        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri), extractors)
+        return DefaultMediaSourceFactory(data(context, p.headers, p.live, p.lan, p.uri, strictDash = kind == MediaKind.Dash), extractors)
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
 

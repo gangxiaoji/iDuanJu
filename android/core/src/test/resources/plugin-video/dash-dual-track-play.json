@@ -1,0 +1,116 @@
+{
+  "streams": [
+    {
+      "name": "1080P AVC DASH 29.970",
+      "format": "dash",
+      "dash": {
+        "duration": 86400,
+        "minBufferTime": 120,
+        "video": {
+          "id": 101,
+          "url": "https://video.cdn.example.net/avc/1080.m4s?token=a&part=video",
+          "mimeType": "video/mp4",
+          "codecs": "avc1.640028",
+          "bandwidth": 3500000,
+          "width": 1920,
+          "height": 1080,
+          "frameRate": "29.970",
+          "initializationRange": "0-799",
+          "indexRange": "800-1599"
+        },
+        "audio": {
+          "id": 201,
+          "url": "https://audio.cdn.example.net/avc/1080.m4s",
+          "mimeType": "audio/mp4",
+          "codecs": "mp4a.40.2",
+          "bandwidth": 128000,
+          "initializationRange": "0-199",
+          "indexRange": "200-399"
+        }
+      }
+    },
+    {
+      "name": "720P HEVC DASH 30000/1001",
+      "format": "dash",
+      "dash": {
+        "duration": 7200,
+        "minBufferTime": 2,
+        "video": {
+          "id": 102,
+          "url": "https://video.cdn.example.net/hevc/720.m4s",
+          "mimeType": "video/mp4",
+          "codecs": "hev1.1.6.L120.90",
+          "bandwidth": 1800000,
+          "width": 1280,
+          "height": 720,
+          "frameRate": "30000/1001",
+          "initializationRange": "0-799",
+          "indexRange": "800-1599"
+        },
+        "audio": {
+          "id": 202,
+          "url": "https://audio.cdn.example.net/hevc/720.m4s",
+          "mimeType": "audio/mp4",
+          "codecs": "mp4a.40.2",
+          "bandwidth": 96000,
+          "initializationRange": "0-199",
+          "indexRange": "200-399"
+        }
+      }
+    },
+    {
+      "name": "720P MP4 fallback",
+      "format": "mp4",
+      "url": "https://cdn.example.net/fallback/720.mp4"
+    },
+    {
+      "name": "Missing audio track",
+      "format": "dash",
+      "dash": {
+        "duration": 3600,
+        "minBufferTime": 2,
+        "video": {
+          "id": 103,
+          "url": "https://video.cdn.example.net/invalid/no-audio.m4s",
+          "mimeType": "video/mp4",
+          "codecs": "avc1.640028",
+          "bandwidth": 1000000,
+          "width": 1280,
+          "height": 720,
+          "frameRate": "30",
+          "initializationRange": "0-199",
+          "indexRange": "200-399"
+        }
+      }
+    },
+    {
+      "name": "Invalid frame rate",
+      "format": "dash",
+      "dash": {
+        "duration": 3600,
+        "minBufferTime": 2,
+        "video": {
+          "id": 104,
+          "url": "https://video.cdn.example.net/invalid/rate.m4s",
+          "mimeType": "video/mp4",
+          "codecs": "avc1.640028",
+          "bandwidth": 1000000,
+          "width": 1280,
+          "height": 720,
+          "frameRate": "241",
+          "initializationRange": "0-199",
+          "indexRange": "200-399"
+        },
+        "audio": {
+          "id": 204,
+          "url": "https://audio.cdn.example.net/invalid/rate.m4s",
+          "mimeType": "audio/mp4",
+          "codecs": "mp4a.40.2",
+          "bandwidth": 96000,
+          "initializationRange": "0-99",
+          "indexRange": "100-199"
+        }
+      }
+    }
+  ]
+}

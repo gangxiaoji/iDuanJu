@@ -1,6 +1,7 @@
 package app.iduanju.core
 
 import app.iduanju.core.novel.*
+import app.iduanju.core.util.NetGuard
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
@@ -22,6 +23,7 @@ class LegadoFullParityTest {
         LegadoCookies.clearForTest()
         LegadoReplaceStore.clearForTest()
         LegadoRateLimit.resetForTest()
+        NetGuard.resolverOverride = null
     }
 
     @Test fun regexAllInOneAndJsonPathFiltersAndGetVars() {
@@ -82,6 +84,8 @@ class LegadoFullParityTest {
     }
 
     @Test fun fullPipelineWebViewAndUrlJsBodyJs() {
+        // .example is reserved test data; model its DNS as a public test endpoint, not ambient resolver state.
+        NetGuard.resolverOverride = { listOf("8.8.8.8") }
         val src = NovelSource(JSONObject("""{
             "bookSourceUrl":"https://wv.example",
             "bookSourceName":"WV",

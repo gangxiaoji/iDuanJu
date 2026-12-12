@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "com.cue.bilibili",
+  "name": "Bilibili 公开视频（DASH 本地候选）",
+  "version": "0.1.15",
+  "author": {
+    "name": "Cue 试作",
+    "contact": "本地原型"
+  },
+  "description": "本地 QA 候选：映射 Bilibili DASH 视频/音频 representation，并保留 MP4 清晰度回退。",
+  "type": "video",
+  "adult": false,
+  "minAppVersion": "1.5",
+  "entry": "main.js",
+  "permissions": {
+    "http": [
+      "api.bilibili.com",
+      "www.bilibili.com",
+      "passport.bilibili.com",
+      "comment.bilibili.com"
+    ],
+    "media": [
+      "*.bilivideo.com",
+      "*.bilivideo.cn",
+      "*.bilivideo.net",
+      "upos-hz-mirrorakam.akamaized.net",
+      "*.biliapi.net",
+      "*.hdslb.com",
+      "*.biliimg.com",
+      "*.edge.mountaintoys.cn"
+    ],
+    "login": true
+  },
+  "capabilities": [
+    "home",
+    "category",
+    "search",
+    "detail",
+    "play",
+    "danmaku",
+    "authQrStart",
+    "authQrPoll",
+    "accountProfile",
+    "accountLogout"
+  ],
+  "integrity": {
+    "files": {
+      "main.js": "sha256-A2ykvHCgX3ZHqGq9VSHsPrnLCVBO25lfP/gaK3KPWDQ="
+    }
+  }
+}

@@ -1,0 +1,194 @@
+package app.iduanju.core.plugin
+
+import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGStreamKind
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.graalvm.polyglot.Context
+import org.graalvm.polyglot.HostAccess
+import org.graalvm.polyglot.proxy.ProxyExecutable
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class PluginVideoDashTest {
+    private val manifest = """{
+        "schema":1,"id":"com.example.dashfixture","name":"DASH fixture","version":"1.0.0",
+        "author":{"name":"local test"},"type":"video","adult":false,"minAppVersion":"1.0","entry":"main.js",
+        "permissions":{"http":["*.example.net"],"media":["*.example.net"]},
+        "capabilities":["home","detail","play"]
+    }"""
+
+    @Test fun playOutputAdaptsTwoDashTracksAndRetainsMp4Fallback() {
+        val fixture = fixture()
+        val inst = instance(fixture)
+        try {
+            val result = PluginVideo(inst).resolve(
+                HGEpisode(1, PluginVideo.epVid(inst.bundle.manifest.id, "series", "episode"), page = "default"),
+            )
+            assertEquals(3, result.streams.size)
+            val dashStreams = result.streams.filter { it.kind == HGStreamKind.dash }
+            assertEquals(2, dashStreams.size)
+            assertTrue(dashStreams.all { it.dash?.video != null && it.dash?.audio != null })
+            assertEquals("29.970", dashStreams.first { it.quality!!.contains("29.970") }.dash!!.video.frameRate)
+            assertEquals("30000/1001", dashStreams.first { it.quality!!.contains("30000/1001") }.dash!!.video.frameRate)
+            assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "720P MP4 fallback" })
+            assertTrue(result.streams.none { it.quality == "Missing audio track" || it.quality == "Invalid frame rate" })
+        } finally {
+            inst.close()
+        }
+    }
+
+    @Test fun realLocalCandidateExecutesAndItsDashesPassThroughHostAdapter() {
+        val (result, logs) = runLocalCandidate(missingAudio = false)
+        val dashes = result.streams.filter { it.kind == HGStreamKind.dash }
+        assertEquals("actual candidate must map each valid dash.video representation", 2, dashes.size)
+        assertEquals(setOf(80, 64), dashes.map { it.dash!!.video.id }.toSet())
+        assertTrue(dashes.all { it.dash!!.audio.id == 30280 })
+        assertTrue(dashes.any { it.dash!!.video.frameRate == "29.970" })
+        assertTrue(dashes.any { it.dash!!.video.frameRate == "30000/1001" })
+        assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
+        assertTrue(result.streams.none { it.quality == "32P invalid" })
+        assertTrue("candidate logs must omit signed media URLs", logs.none { it.contains("signed-test-value") })
+    }
+
+    @Test fun realLocalCandidateDropsDashWithoutAudioAndKeepsMp4Fallback() {
+        val (result, _) = runLocalCandidate(missingAudio = true)
+        assertTrue(result.streams.none { it.kind == HGStreamKind.dash })
+        assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
+    }
+
+    @Test fun sharedPluginDurationLimitAcceptsTwoHoursAndTwentyFourHoursOnly() {
+        val dashTemplate = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).getJSONObject("dash").toString())
+        assertNotNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 7_200.0), skipDns = true))
+        assertNotNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 86_400.0), skipDns = true))
+        assertNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 86_400.001), skipDns = true))
+    }
+
+    private fun runLocalCandidate(missingAudio: Boolean): Pair<app.iduanju.core.hongguo.HGResolvedVideo, List<String>> {
+        val source = javaClass.getResourceAsStream("/bilibili-public-dash/main.js")!!.bufferedReader().use { it.readText() }
+        val manifestObject = JSONObject(javaClass.getResourceAsStream("/bilibili-public-dash/manifest.json")!!.bufferedReader().use { it.readText() })
+        val bundle = PluginBundle.parse(JSONObject().put("manifest", manifestObject).put("files", JSONObject().put("main.js", source)).toString())
+        assertEquals(emptyList<String>(), bundle.manifest.problems())
+        val logs = ArrayList<String>()
+        val host = PluginHost(bundle.manifest, Files.createTempDirectory("bili-dash-candidate").toFile(), log = { logs += it })
+        host.fixture = { _, url ->
+            val response = when {
+                url.contains("/x/web-interface/view?") -> JSONObject().put("code", 0).put("data", JSONObject()
+                    .put("bvid", "BV1234567890").put("title", "synthetic DASH test").put("rights", JSONObject())
+                    .put("pages", JSONArray().put(JSONObject().put("cid", 24680).put("from", "vupload"))).put("duration", 180))
+                url.contains("/x/web-interface/nav") -> JSONObject().put("code", 0).put("data", JSONObject().put("isLogin", false))
+                url.contains("/x/player/playurl?") || url.contains("/x/player/wbi/playurl?") -> playbackResponse(url, missingAudio)
+                else -> error("Unexpected candidate API request: ${url.substringBefore('?')}")
+            }
+            Triple(200, mapOf("content-type" to "application/json"), response.toString().toByteArray())
+        }
+        val instance = PluginInstance(bundle, host, ::GraalPluginEngine)
+        try {
+            val episode = HGEpisode(1, PluginVideo.epVid(bundle.manifest.id, "BV1234567890", "24680"), page = "Bilibili")
+            return PluginVideo(instance).resolve(episode) to logs.toList()
+        } finally {
+            instance.close()
+        }
+    }
+
+    private fun playbackResponse(url: String, missingAudio: Boolean): JSONObject {
+        val query = url.toHttpUrlOrNull()!!
+        val qn = query.queryParameter("qn")!!.toInt()
+        val fnval = query.queryParameter("fnval")!!.toInt()
+        val accepted = JSONArray().put(80).put(64).put(32)
+        if (qn == 127 && fnval == 129) {
+            val video80 = dashVideo(80, 1920, 1080, "29.970")
+            val video64 = dashVideo(64, 1280, 720, "30000/1001")
+            val invalidVideo32 = dashVideo(32, 852, 480, "0").put("id", 32)
+            val audio = if (missingAudio) JSONArray() else JSONArray()
+                .put(JSONObject().put("id", 30279).put("baseUrl", "https://upos-sz-mirrorhw.bilivideo.com/unsupported.m4s")
+                    .put("mimeType", "text/plain").put("codecs", "unknown").put("bandwidth", 64000)
+                    .put("SegmentBase", JSONObject().put("Initialization", "0-800").put("indexRange", "801-1400")))
+                .put(dashAudio())
+            val dash = JSONObject().put("duration", 180.0).put("minBufferTime", 1.5)
+                .put("video", JSONArray().put(video80).put(video64).put(invalidVideo32)).put("audio", audio)
+            return JSONObject().put("code", 0).put("data", JSONObject().put("quality", 80).put("accept_quality", accepted)
+                .put("accept_description", JSONArray().put("1080P 高清").put("720P 高清").put("480P 清晰"))
+                .put("format", "dash").put("dash", dash))
+        }
+        val mp4 = JSONObject().put("url", "https://upos-sz-mirrorhw.bilivideo.com/fallback-$qn.mp4?sig=signed-test-value")
+            .put("backup_url", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/fallback-mirror-$qn.mp4?sig=signed-test-value"))
+        return JSONObject().put("code", 0).put("data", JSONObject().put("quality", qn).put("accept_quality", accepted)
+            .put("accept_description", JSONArray().put("1080P 高清").put("720P 高清").put("480P 清晰"))
+            .put("format", "mp4").put("durl", JSONArray().put(mp4)))
+    }
+
+    private fun dashVideo(id: Int, width: Int, height: Int, frameRate: String) = JSONObject()
+        .put("id", id).put("baseUrl", "https://upos-sz-mirrorhw.bilivideo.com/video-$id.m4s?sig=signed-test-value")
+        .put("backupUrl", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/video-mirror-$id.m4s?sig=signed-test-value"))
+        .put("mimeType", "video/mp4").put("codecs", "avc1.640028").put("bandwidth", 1_800_000)
+        .put("width", width).put("height", height).put("frameRate", frameRate)
+        .put("SegmentBase", JSONObject().put("Initialization", "0-821").put("indexRange", "822-1500"))
+
+    private fun dashAudio() = JSONObject()
+        .put("id", 30280).put("baseUrl", "https://upos-sz-mirrorhw.bilivideo.com/audio.m4s?sig=signed-test-value")
+        .put("backupUrl", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/audio-mirror.m4s?sig=signed-test-value"))
+        .put("mimeType", "audio/mp4").put("codecs", "mp4a.40.2").put("bandwidth", 192_000)
+        .put("SegmentBase", JSONObject().put("Initialization", "0-800").put("indexRange", "801-1400"))
+
+    private fun fixture(): JSONObject = JSONObject(
+        javaClass.getResourceAsStream("/plugin-video/dash-dual-track-play.json")!!.bufferedReader().use { it.readText() },
+    )
+
+    private fun instance(output: JSONObject): PluginInstance {
+        val bundle = PluginBundle.parse(
+            JSONObject()
+                .put("manifest", JSONObject(manifest))
+                .put("files", JSONObject().put("main.js", "export default { play() {} }"))
+                .toString(),
+        )
+        val host = PluginHost(bundle.manifest, Files.createTempDirectory("dash-plugin-test").toFile())
+        // The fixture is local and has no external DNS dependency; production resolve paths remain strict.
+        host.fixture = { _, _ -> Triple(200, emptyMap(), ByteArray(0)) }
+        return PluginInstance(bundle, host) { FixedOutputEngine(output.toString()) }
+    }
+
+    private class GraalPluginEngine : PluginEngine {
+        private val context = Context.newBuilder("js")
+            .option("engine.WarnInterpreterOnly", "false")
+            .allowHostAccess(HostAccess.ALL)
+            .allowHostClassLookup { false }
+            .build()
+
+        override fun install(hostRaw: (String, String) -> String?) {
+            context.getBindings("js").putMember("__hostRaw", ProxyExecutable { args ->
+                hostRaw(args[0].asString(), args[1].asString())
+            })
+        }
+
+        override fun eval(src: String, name: String): Any? {
+            val value = context.eval("js", src)
+            return when {
+                value.isNull -> null
+                value.isString -> value.asString()
+                value.isBoolean -> value.asBoolean()
+                value.fitsInInt() -> value.asInt()
+                value.fitsInLong() -> value.asLong()
+                value.fitsInDouble() -> value.asDouble()
+                else -> value.toString()
+            }
+        }
+
+        override fun close() = context.close()
+    }
+
+    private class FixedOutputEngine(private val output: String) : PluginEngine {
+        override fun install(hostRaw: (String, String) -> String?) = Unit
+        override fun eval(src: String, name: String): Any? = when (name) {
+            "st.js" -> "ok"
+            "r.js" -> output
+            else -> null
+        }
+        override fun close() = Unit
+    }
+}

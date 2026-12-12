@@ -311,14 +311,33 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         val (_, sidRaw, eid) = parseEp(ep.vid) ?: throw ProviderException.invalid("插件剧集 id 无效")
         val o = inst.call("play", JSONObject().put("line", ep.page ?: "").put("episodeId", eid).put("id", sidRaw)) as? JSONObject ?: JSONObject()
         val streams = PluginOut.objs(o.opt("streams"), 12).mapIndexedNotNull { i, st ->
+            val rawUrl = PluginOut.url(st.opt("url"))
+            val rawFormat = PluginOut.s(st.opt("format"), 20).lowercase()
+            val fmt = rawFormat.ifEmpty { if (rawUrl.lowercase().contains(".m3u8")) "hls" else "mp4" }
+            if (fmt == "dash") {
+                val dash = parseDashInfo(st.optJSONObject("dash"), skipDns = inst.host.fixture != null)
+                if (dash == null) {
+                    inst.host.log("✕ 丢弃无效 DASH 轨道")
+                    return@mapIndexedNotNull null
+                }
+                val video = dash.video
+                val h = PluginOut.headers(st.opt("headers")).toMutableMap()
+                if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
+                val name = PluginOut.s(st.opt("name"), 40).ifEmpty { "${video.height}P DASH" }
+                return@mapIndexedNotNull HGStream(
+                    streamId = "p$i", quality = name, url = video.url,
+                    width = video.width ?: 0, height = video.height ?: 0, codec = video.codecs,
+                    bitrate = video.bandwidth.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash,
+                )
+            }
             val u = PluginOut.url(st.opt("url"))
             val url = runCatching { java.net.URI(u) }.getOrNull(); val host = url?.host
             // Session-authorized playback URLs: allow any public HTTPS-443 CDN host returned by play()
             // while enforcing strict scheme/port/credential/non-IP/public-DNS SSRF guards.
             if (url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port!=-1 && url.port!=443) || NetGuard.isIPLiteral(host) || (inst.host.fixture==null && NetGuard.resolvesToBlocked(host))) {
-                inst.host.log("✕ 丢弃非公网 HTTPS 的流地址 ${host ?: u.take(40)}"); return@mapIndexedNotNull null
+                inst.host.log("✕ 丢弃非公网 HTTPS 的流地址"); return@mapIndexedNotNull null
             }
-            val fmt = st.optString("format").ifEmpty { if (u.contains(".m3u8")) "hls" else "mp4" }
             var key = PluginOut.s(st.opt("key"), 64)
             var inlineManifest: String? = null
             val rawM = st.optString("hlsManifest")
@@ -471,6 +490,109 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     }
 
     companion object {
+        /** Strictly map plugin DASH data into the host contract. No URL is returned unless independently checked. */
+        internal fun parseDashInfo(raw: JSONObject?, skipDns: Boolean = false): HGDashInfo? {
+            if (raw == null) return null
+            val duration = raw.opt("duration").finiteNumber() ?: return null
+            val minBufferTime = raw.opt("minBufferTime").finiteNumber() ?: return null
+            if (duration <= 0.0 || duration > HGDashLimits.MAX_DURATION_SECONDS || minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) return null
+            val video = parseDashTrack(raw.optJSONObject("video"), video = true, skipDns = skipDns) ?: return null
+            val audio = parseDashTrack(raw.optJSONObject("audio"), video = false, skipDns = skipDns) ?: return null
+            return HGDashInfo(duration, minBufferTime, video, audio)
+        }
+
+        private fun parseDashTrack(raw: JSONObject?, video: Boolean, skipDns: Boolean): HGDashTrack? {
+            if (raw == null) return null
+            val id = raw.opt("id").positiveInt() ?: return null
+            val mimeType = PluginOut.s(raw.opt("mimeType") ?: raw.opt("mime_type"), 80).lowercase()
+            val codecs = PluginOut.s(raw.opt("codecs") ?: raw.opt("codec"), 100)
+            val codecSupported = if (video) {
+                mimeType == "video/mp4" && Regex("^(?:avc1(?:\\.[0-9A-Fa-f]{6})?|avc3(?:\\.[0-9A-Fa-f]{6})?|hev1\\.[A-Za-z0-9.]{1,40}|hvc1\\.[A-Za-z0-9.]{1,40}|av01\\.[A-Za-z0-9.]{1,40}|vp09\\.[A-Za-z0-9.]{1,40})$").matches(codecs)
+            } else {
+                mimeType == "audio/mp4" && Regex("^(?:mp4a\\.40\\.(?:2|5|29)|ac-3|ec-3)$").matches(codecs)
+            }
+            if (!codecSupported) return null
+
+            val bandwidth = raw.opt("bandwidth").positiveLong() ?: return null
+            if (bandwidth > HGDashLimits.MAX_BANDWIDTH) return null
+            val width: Int?
+            val height: Int?
+            val frameRate: String?
+            if (video) {
+                width = raw.opt("width").positiveInt() ?: return null
+                height = raw.opt("height").positiveInt() ?: return null
+                if (width > HGDashLimits.MAX_DIMENSION || height > HGDashLimits.MAX_DIMENSION) return null
+                frameRate = PluginOut.s(raw.opt("frameRate") ?: raw.opt("frame_rate"), 20).takeIf(::validFrameRate) ?: return null
+            } else {
+                width = null
+                height = null
+                frameRate = null
+            }
+
+            val segmentBase = raw.optJSONObject("SegmentBase") ?: raw.optJSONObject("segment_base")
+            val initialization = raw.opt("initializationRange") ?: raw.opt("initialization_range") ?: raw.opt("initRange") ?: raw.opt("init_range")
+                ?: segmentBase?.opt("Initialization")?.let { init ->
+                    if (init is JSONObject) init.opt("range") ?: init.opt("Range") else init
+                }
+            val index = raw.opt("indexRange") ?: raw.opt("index_range") ?: segmentBase?.opt("indexRange") ?: segmentBase?.opt("index_range")
+            val initializationRange = PluginOut.s(initialization, 40).takeIf(::validByteRange) ?: return null
+            val indexRange = PluginOut.s(index, 40).takeIf(::validByteRange) ?: return null
+
+            val primary = PluginOut.s(raw.opt("url") ?: raw.opt("baseUrl") ?: raw.opt("base_url"), 2000)
+            val rawBackups = ArrayList<String>()
+            for (key in listOf("backupUrls", "backup_urls", "backupUrl", "backup_url")) {
+                when (val value = raw.opt(key)) {
+                    is JSONArray -> for (i in 0 until minOf(value.length(), 20)) rawBackups += PluginOut.s(value.opt(i), 2000)
+                    is String -> rawBackups += PluginOut.s(value, 2000)
+                }
+            }
+            val safeUrls = (listOf(primary) + rawBackups).asSequence()
+                .filter(String::isNotBlank)
+                .distinct()
+                .filter { isSafeDashUrl(it, skipDns) }
+                .take(21)
+                .toList()
+            if (safeUrls.isEmpty()) return null
+            return HGDashTrack(
+                id = id, url = safeUrls.first(), backupUrls = safeUrls.drop(1), mimeType = mimeType,
+                codecs = codecs, bandwidth = bandwidth, width = width, height = height, frameRate = frameRate,
+                initializationRange = initializationRange, indexRange = indexRange,
+            )
+        }
+
+        private fun isSafeDashUrl(raw: String, skipDns: Boolean): Boolean {
+            if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return false
+            val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
+            val host = uri.host ?: return false
+            return uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null &&
+                (uri.port == -1 || uri.port == 443) && !NetGuard.isIPLiteral(host) &&
+                (skipDns || !NetGuard.resolvesToBlocked(host))
+        }
+
+        private fun validByteRange(value: String): Boolean {
+            val match = Regex("^(0|[1-9][0-9]{0,12})-(0|[1-9][0-9]{0,12})$").matchEntire(value) ?: return false
+            val start = match.groupValues[1].toLongOrNull() ?: return false
+            val end = match.groupValues[2].toLongOrNull() ?: return false
+            return start <= end && end <= HGDashLimits.MAX_RANGE
+        }
+
+        private fun validFrameRate(value: String): Boolean {
+            if (value.length > 20 || !Regex("^[0-9]{1,5}(?:\\.[0-9]{1,6})?(?:/[1-9][0-9]{0,4})?$").matches(value)) return false
+            val parts = value.split('/')
+            val numerator = parts[0].toDoubleOrNull() ?: return false
+            val denominator = parts.getOrNull(1)?.toDoubleOrNull() ?: 1.0
+            val rate = numerator / denominator
+            return rate.isFinite() && rate in 0.1..240.0
+        }
+
+        private fun Any?.finiteNumber(): Double? = (this as? Number)?.toDouble()?.takeIf(Double::isFinite)
+        private fun Any?.positiveLong(): Long? {
+            val value = (this as? Number)?.toDouble() ?: return null
+            if (!value.isFinite() || value < 1.0 || value > Long.MAX_VALUE.toDouble() || value % 1.0 != 0.0) return null
+            return value.toLong().takeIf { it > 0 }
+        }
+        private fun Any?.positiveInt(): Int? = positiveLong()?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+
         internal fun parseBlocks(
             raw: Any?,
             media: DomainPolicy,
