@@ -247,12 +247,12 @@ class PluginStoreDownloadTest {
                 val entry = (0 until json.getJSONArray("plugins").length())
                     .map { json.getJSONArray("plugins").getJSONObject(it) }
                     .single { it.optString("id") == "com.cue.bilibili" }
-                assertEquals("0.1.15", entry.getString("version"))
+                assertEquals("0.1.16", entry.getString("version"))
                 assertEquals("bilibili-public.idjplugin", entry.getString("manifest"))
                 val bundleUrl = java.net.URI(source).resolve(entry.getString("manifest")).toString()
                 val manifest = JSONObject(PluginStore.download(bundleUrl)).getJSONObject("manifest")
                 assertEquals("com.cue.bilibili", manifest.getString("id"))
-                assertEquals("0.1.15", manifest.getString("version"))
+                assertEquals("0.1.16", manifest.getString("version"))
             }
         }
     }
