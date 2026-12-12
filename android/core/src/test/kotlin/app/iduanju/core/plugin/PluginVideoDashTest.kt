@@ -128,7 +128,7 @@ class PluginVideoDashTest {
         }
     }
 
-    @Test fun everyBilibiliResolutionUsesStructuredDashAndStrictDnsValidation() {
+    @Test fun everyBilibiliResolutionUsesStructuredDash() {
         for (height in listOf(720, 1080, 1440)) {
             val instance = productionInstance(
                 "com.cue.bilibili",
@@ -146,17 +146,36 @@ class PluginVideoDashTest {
                 instance.close()
             }
         }
+    }
 
-        val fakeIp720 = productionInstance(
+    @Test fun strictBilibiliDnsGuardIsLimitedTo1080pWhileOtherQualitiesKeepLegacyFakeIpBehavior() {
+        for (height in listOf(720, 1440)) {
+            val instance = productionInstance(
+                "com.cue.bilibili",
+                JSONObject().put("streams", JSONArray().put(bilibiliDashStream(height))),
+            )
+            try {
+                NetGuard.resolverOverride = { listOf("198.18.3.175") }
+                val result = PluginVideo(instance).resolve(
+                    HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
+                )
+                assertEquals("$height keeps legacy NetGuard behavior and its audio track", HGStreamKind.dash, result.streams.single().kind)
+                assertEquals(height, result.streams.single().dash!!.video.height)
+            } finally {
+                instance.close()
+            }
+        }
+
+        val strict1080 = productionInstance(
             "com.cue.bilibili",
-            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(720))),
+            JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
         )
         try {
             NetGuard.resolverOverride = { listOf("198.18.3.175") }
-            val error = resolveError(fakeIp720, "com.cue.bilibili")
-            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
+            val error = resolveError(strict1080, "com.cue.bilibili")
+            assertTrue("1080p must remain fail-closed under the strict guard", error.isNotBlank())
         } finally {
-            fakeIp720.close()
+            strict1080.close()
         }
     }
 

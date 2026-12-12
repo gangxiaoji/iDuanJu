@@ -44,6 +44,10 @@ class EpisodeCacheDashRoutingTest {
                 structuredDash,
             ),
         )
+        assertTrue("Bilibili 1080p must use strict DASH networking", EpisodeCache.usesStrictBilibiliDashNetwork(
+            "plugin:com.cue.bilibili:series:episode",
+            structuredDash,
+        ))
         assertTrue(
             "Bilibili 720p must not fall through to a video-only MP4 route",
             EpisodeCache.usesBilibiliDashPipeline(
@@ -51,9 +55,23 @@ class EpisodeCacheDashRoutingTest {
                 structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
             ),
         )
+        assertFalse(
+            "Bilibili 720p must preserve the v1.0.22 network policy",
+            EpisodeCache.usesStrictBilibiliDashNetwork(
+                "plugin:com.cue.bilibili:series:episode",
+                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
+            ),
+        )
         assertTrue(
             "Bilibili 1440p must use the structured dual-track route",
             EpisodeCache.usesBilibiliDashPipeline(
+                "plugin:com.cue.bilibili:series:episode",
+                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),
+            ),
+        )
+        assertFalse(
+            "Bilibili 1440p must preserve the v1.0.22 network policy",
+            EpisodeCache.usesStrictBilibiliDashNetwork(
                 "plugin:com.cue.bilibili:series:episode",
                 structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),
             ),

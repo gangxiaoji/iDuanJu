@@ -320,10 +320,15 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val rawUrl = PluginOut.url(st.opt("url"))
             val rawFormat = PluginOut.s(st.opt("format"), 20)
             val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
-            // Keep structured dual-track DASH scoped to Bilibili; accept every validated representation, not only 1080p.
-            val isBilibiliStructuredDash = fmt == "dash" && pid == "com.cue.bilibili" && st.optJSONObject("dash") != null
-            if (isBilibiliStructuredDash) {
-                val dash = parseDashInfo(st.optJSONObject("dash"), skipDns = inst.host.fixture != null)
+            // Keep structured dual-track DASH scoped to Bilibili; the stricter DNS policy remains 1080p-only.
+            val rawDash = st.optJSONObject("dash")
+            if (fmt == "dash" && pid == "com.cue.bilibili" && rawDash != null) {
+                val strictBilibiliNetwork = rawDash.optJSONObject("video")?.optInt("height", -1) == 1080
+                val dash = parseDashInfo(
+                    rawDash,
+                    skipDns = inst.host.fixture != null,
+                    strictBilibiliNetwork = strictBilibiliNetwork,
+                )
                 if (dash == null) {
                     inst.host.log("✕ 丢弃无效 DASH 轨道")
                     return@mapIndexedNotNull null
@@ -501,17 +506,21 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
 
     companion object {
         /** Strictly map plugin DASH data into the host contract. No URL is returned unless independently checked. */
-        internal fun parseDashInfo(raw: JSONObject?, skipDns: Boolean = false): HGDashInfo? {
+        internal fun parseDashInfo(
+            raw: JSONObject?,
+            skipDns: Boolean = false,
+            strictBilibiliNetwork: Boolean = false,
+        ): HGDashInfo? {
             if (raw == null) return null
             val duration = raw.opt("duration").finiteNumber() ?: return null
             val minBufferTime = raw.opt("minBufferTime").finiteNumber() ?: return null
             if (duration <= 0.0 || duration > HGDashLimits.MAX_DURATION_SECONDS || minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) return null
-            val video = parseDashTrack(raw.optJSONObject("video"), video = true, skipDns = skipDns) ?: return null
-            val audio = parseDashTrack(raw.optJSONObject("audio"), video = false, skipDns = skipDns) ?: return null
+            val video = parseDashTrack(raw.optJSONObject("video"), video = true, skipDns = skipDns, strictBilibiliNetwork = strictBilibiliNetwork) ?: return null
+            val audio = parseDashTrack(raw.optJSONObject("audio"), video = false, skipDns = skipDns, strictBilibiliNetwork = strictBilibiliNetwork) ?: return null
             return HGDashInfo(duration, minBufferTime, video, audio)
         }
 
-        private fun parseDashTrack(raw: JSONObject?, video: Boolean, skipDns: Boolean): HGDashTrack? {
+        private fun parseDashTrack(raw: JSONObject?, video: Boolean, skipDns: Boolean, strictBilibiliNetwork: Boolean): HGDashTrack? {
             if (raw == null) return null
             val id = raw.opt("id").positiveInt() ?: return null
             val mimeType = PluginOut.s(raw.opt("mimeType") ?: raw.opt("mime_type"), 80).lowercase()
@@ -559,7 +568,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val safeUrls = (listOf(primary) + rawBackups).asSequence()
                 .filter(String::isNotBlank)
                 .distinct()
-                .filter { isSafeDashUrl(it, skipDns) }
+                .filter { isSafeDashUrl(it, skipDns, strictBilibiliNetwork) }
                 .take(21)
                 .toList()
             if (safeUrls.isEmpty()) return null
@@ -570,13 +579,18 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             )
         }
 
-        private fun isSafeDashUrl(raw: String, skipDns: Boolean): Boolean {
+        private fun isSafeDashUrl(raw: String, skipDns: Boolean, strictBilibiliNetwork: Boolean): Boolean {
             if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return false
             val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
             val host = uri.host ?: return false
-            return uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null &&
-                (uri.port == -1 || uri.port == 443) && !NetGuard.isIPLiteral(host) &&
-                (skipDns || !BilibiliDashNetGuard.resolvesToBlocked(host))
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
+                (uri.port != -1 && uri.port != 443) || NetGuard.isIPLiteral(host)
+            ) return false
+            return skipDns || if (strictBilibiliNetwork) {
+                !BilibiliDashNetGuard.resolvesToBlocked(host)
+            } else {
+                !NetGuard.resolvesToBlocked(host)
+            }
         }
 
         private fun validByteRange(value: String): Boolean {

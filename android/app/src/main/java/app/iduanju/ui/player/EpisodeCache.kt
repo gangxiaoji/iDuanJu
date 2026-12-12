@@ -87,6 +87,9 @@ object EpisodeCache {
     internal fun usesBilibiliDashPipeline(vid: String, stream: HGStream): Boolean =
         PluginVideo.pluginId(vid) == "com.cue.bilibili" && stream.kind == HGStreamKind.dash && stream.dash != null
 
+    internal fun usesStrictBilibiliDashNetwork(vid: String, stream: HGStream): Boolean =
+        usesBilibiliDashPipeline(vid, stream) && stream.dash?.video?.height == 1080
+
     // ── lookup ──────────────────────────────────────────────────────────────────────────────────────────
 
     /** Off the main thread, once: what earlier sessions left on disk. */
@@ -224,7 +227,11 @@ object EpisodeCache {
             target.delete()
             throw e
         }
-        return Playable(target.absolutePath, s.quality, s.codec, false, headers = s.headers, kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = false, strictDash = true)
+        return Playable(
+            target.absolutePath, s.quality, s.codec, false, headers = s.headers,
+            kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = s.lan,
+            strictDash = usesStrictBilibiliDashNetwork(vid, s),
+        )
     }
 
     private fun hexToBytes(hex: String): ByteArray? {
