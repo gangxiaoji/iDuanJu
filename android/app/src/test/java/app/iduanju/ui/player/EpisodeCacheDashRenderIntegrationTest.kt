@@ -52,15 +52,17 @@ class EpisodeCacheDashRenderIntegrationTest {
     }
 
     @Test fun preparedDashStreamKeepsCandidateIndexThroughPlayableAndDiagnostics() {
-        val candidates = listOf(stream(480), stream(720, resolveId = 77L))
-        val selected = candidates[1]
+        // Host rejected original candidate 0, so only candidate 1 remains in the compacted stream list.
+        val selected = stream(720, resolveId = 77L, candidateIndex = 1)
+        val candidates = listOf(selected)
         val index = EpisodeCache.candidateIndexOf(candidates, selected)
+        assertEquals(1, index)
         val playable = EpisodeCache.openDash(
             "plugin:com.cue.bilibili:series:prepared",
             selected,
             temporaryFolder.newFolder("prepared-index"),
             fakeIpDns,
-            candidateIndex = index,
+            candidateIndex = 0, // The canonical original index on HGStream must override this compact position.
         )
 
         assertEquals(1, playable.dashStreamIndex)
@@ -90,7 +92,7 @@ class EpisodeCacheDashRenderIntegrationTest {
         assertTrue(java.io.File(result.uri).readText().contains("<AdaptationSet contentType=\"audio\""))
     }
 
-    private fun stream(height: Int, resolveId: Long? = null): HGStream {
+    private fun stream(height: Int, resolveId: Long? = null, candidateIndex: Int? = null): HGStream {
         val video = HGDashTrack(
             id = 1,
             url = "https://video.fakeip.example/video.m4s",
@@ -117,6 +119,7 @@ class EpisodeCacheDashRenderIntegrationTest {
             url = video.url,
             kind = HGStreamKind.dash,
             dashResolveId = resolveId,
+            dashCandidateIndex = candidateIndex,
             dash = HGDashInfo(duration = 60.0, minBufferTime = 1.5, video = video, audio = audio),
         )
     }

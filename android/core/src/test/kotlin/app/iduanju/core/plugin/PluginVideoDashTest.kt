@@ -256,6 +256,29 @@ class PluginVideoDashTest {
         }
     }
 
+    @Test fun acceptedDashStreamKeepsOriginalCandidateIndexAfterEarlierHostRejection() {
+        val rejected = bilibiliDashStream(1080).apply {
+            getJSONObject("dash").getJSONObject("video").put("baseUrl", "http://video.example.net/rejected.m4s?sig=private-test-value")
+            getJSONObject("dash").getJSONObject("video").remove("backupUrl")
+        }
+        val accepted = bilibiliDashStream(720)
+        val logs = ArrayList<String>()
+        val inst = instance(JSONObject().put("streams", JSONArray().put(rejected).put(accepted)), logs)
+        try {
+            NetGuard.resolverOverride = { listOf("8.8.8.8") }
+            val result = PluginVideo(inst).resolve(HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")))
+            val stream = result.streams.single()
+
+            assertEquals(HGStreamKind.dash, stream.kind)
+            assertEquals(1, stream.dashCandidateIndex)
+            assertTrue(logs.any { it.contains("host_candidate rejected") && it.contains("index=0") && it.contains("stage=video.url") })
+            assertTrue(logs.any { it.contains("host_candidate accepted") && it.contains("index=1") && it.contains("video_rep_id=64") })
+            assertTrue(logs.none { it.contains("private-test-value") || it.contains("http://") || it.contains("https://") })
+        } finally {
+            inst.close()
+        }
+    }
+
     private fun runLocalCandidate(missingAudio: Boolean): Pair<app.iduanju.core.hongguo.HGResolvedVideo, List<String>> {
         val source = javaClass.getResourceAsStream("/bilibili-public-dash/main.js")!!.bufferedReader().use { it.readText() }
         val manifestObject = JSONObject(javaClass.getResourceAsStream("/bilibili-public-dash/manifest.json")!!.bufferedReader().use { it.readText() })

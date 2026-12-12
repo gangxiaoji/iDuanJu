@@ -662,7 +662,7 @@ class PlayerSession internal constructor(
                     val dash = attempted?.dash
                     val candidate = dash?.let {
                         PlayerDashDiagnostics.candidate(
-                            streams.indexOfFirst { candidateStream -> candidateStream.streamId == attempted.streamId },
+                            EpisodeCache.candidateIndexOf(streams, attempted),
                             it.video.id, it.audio.id, it.video.width ?: 0, it.video.height ?: 0,
                         )
                     }

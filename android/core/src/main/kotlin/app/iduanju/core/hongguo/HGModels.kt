@@ -146,6 +146,8 @@ data class HGStream(
     val dash: HGDashInfo? = null,
     /** Ephemeral in-process trace for relating DASH host, MPD and renderer events; contains no media address. */
     val dashResolveId: Long? = null,
+    /** Original plugin candidate position before host filtering compacts the stream list. */
+    val dashCandidateIndex: Int? = null,
 ) {
     val id: String get() = streamId
 }

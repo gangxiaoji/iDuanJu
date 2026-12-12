@@ -319,6 +319,16 @@ function logDashRepresentation(qn, role, raw, status, reason) {
     ', status=' + status + ', reason=' + reason);
 }
 
+function logRejectedDashRepresentations(qn, videos, audios, reason) {
+  const groups = [{ role: 'video', rows: videos }, { role: 'audio', rows: audios }];
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+    const group = groups[groupIndex];
+    for (let i = 0; i < group.rows.length; i++) {
+      logDashRepresentation(qn, group.role, group.rows[i], 'rejected', reason);
+    }
+  }
+}
+
 function dashTrack(raw, video, onReject) {
   function reject(reason) {
     if (onReject) onReject(reason);
@@ -399,25 +409,35 @@ function compatibleDash(data, allowedQualities, requestedQuality, fallbackDurati
   const videos = dash && Array.isArray(dash.video) ? dash.video : [];
   const audios = dash && Array.isArray(dash.audio) ? dash.audio : [];
   if (!videos.length || !audios.length) {
-    logDiagnostic('dash_filter: qn=' + dashDiagnosticNumber(requestedQuality, 2147483647) +
-      ', reason=' + (!videos.length ? 'missing_video' : 'missing_audio'));
+    const reason = !videos.length ? 'missing_video' : 'missing_audio';
+    logRejectedDashRepresentations(requestedQuality, videos, audios, reason);
+    logDiagnostic('dash_filter: qn=' + dashDiagnosticNumber(requestedQuality, 2147483647) + ', reason=' + reason);
     return [];
   }
 
   const acceptedQualities = qualityList(data);
   const quality = Number(data && data.quality || 0);
   if (!isFinite(quality) || quality <= 0 || acceptedQualities.indexOf(quality) === -1 && Number(requestedQuality) !== quality &&
-    !videos.some(function (row) { return Number(row && row.id) === quality; })) return [];
+    !videos.some(function (row) { return Number(row && row.id) === quality; })) {
+    logRejectedDashRepresentations(requestedQuality, videos, audios, 'candidate_quality_not_allowed');
+    return [];
+  }
 
   let duration = Number(dash.duration);
   if (!isFinite(duration) || duration <= 0) {
     const milliseconds = Number(data && data.timelength || 0);
     duration = isFinite(milliseconds) && milliseconds > 0 ? milliseconds / 1000 : Number(fallbackDuration || 0);
   }
-  if (!isFinite(duration) || duration <= 0 || duration > DASH_LIMITS.duration) return [];
+  if (!isFinite(duration) || duration <= 0 || duration > DASH_LIMITS.duration) {
+    logRejectedDashRepresentations(requestedQuality, videos, audios, 'invalid_duration');
+    return [];
+  }
   let minBufferTime = Number(dash.minBufferTime);
   if (!isFinite(minBufferTime) || minBufferTime <= 0) minBufferTime = 1.5;
-  if (minBufferTime > DASH_LIMITS.minBufferTime) return [];
+  if (minBufferTime > DASH_LIMITS.minBufferTime) {
+    logRejectedDashRepresentations(requestedQuality, videos, audios, 'min_buffer_time_above_limit');
+    return [];
+  }
 
   const audioTracks = audios.map(function (row) {
     return dashTrack(row, false, function (reason) { logDashRepresentation(requestedQuality, 'audio', row, 'rejected', reason); });

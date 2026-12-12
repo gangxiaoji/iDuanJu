@@ -100,7 +100,7 @@ object EpisodeCache {
 
     /** Candidate provenance shared by direct playback and prepared/cache opens. */
     internal fun candidateIndexOf(streams: List<HGStream>, selected: HGStream): Int =
-        streams.indexOfFirst { it.streamId == selected.streamId }
+        selected.dashCandidateIndex?.takeIf { it >= 0 } ?: streams.indexOfFirst { it.streamId == selected.streamId }
 
     // ── lookup ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -226,6 +226,7 @@ object EpisodeCache {
     ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
         val bilibiliDash = usesBilibiliDashPipeline(vid, s)
+        val resolvedCandidateIndex = s.dashCandidateIndex?.takeIf { it >= 0 } ?: candidateIndex.takeIf { it >= 0 } ?: -1
         fun map(track: app.iduanju.core.hongguo.HGDashTrack) = DashMpdTrack(
             id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
             mimeType = track.mimeType, codecs = track.codecs, bandwidth = track.bandwidth.toLong(),
@@ -249,7 +250,7 @@ object EpisodeCache {
             target.setLastModified(System.currentTimeMillis())
             if (bilibiliDash) {
                 val candidate = PlayerDashDiagnostics.candidate(
-                    streamIndex = candidateIndex,
+                    streamIndex = resolvedCandidateIndex,
                     videoRepresentationId = dash.video.id,
                     audioRepresentationId = dash.audio.id,
                     videoWidth = dash.video.width ?: 0,
@@ -262,7 +263,7 @@ object EpisodeCache {
             target.delete()
             if (bilibiliDash) {
                 val candidate = PlayerDashDiagnostics.candidate(
-                    streamIndex = candidateIndex,
+                    streamIndex = resolvedCandidateIndex,
                     videoRepresentationId = dash.video.id,
                     audioRepresentationId = dash.audio.id,
                     videoWidth = dash.video.width ?: 0,
@@ -280,7 +281,7 @@ object EpisodeCache {
             kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = s.lan,
             strictDash = strictDash,
             dashResolveId = s.dashResolveId.takeIf { bilibiliDash },
-            dashStreamIndex = candidateIndex.takeIf { bilibiliDash && it >= 0 },
+            dashStreamIndex = resolvedCandidateIndex.takeIf { bilibiliDash && it >= 0 },
             dashVideoRepresentationId = dash.video.id.takeIf { bilibiliDash },
             dashAudioRepresentationId = dash.audio.id.takeIf { bilibiliDash },
             dashVideoWidth = dash.video.width.takeIf { bilibiliDash },

@@ -397,7 +397,8 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     streamId = "p$i", quality = name, url = video.url,
                     width = video.width ?: 0, height = video.height ?: 0, codec = video.codecs,
                     bitrate = video.bandwidth.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                    kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash, dashResolveId = resolveAttempt,
+                    kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash,
+                    dashResolveId = resolveAttempt, dashCandidateIndex = i,
                 )
             }
             val u = PluginOut.url(st.opt("url"))
