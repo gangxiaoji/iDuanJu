@@ -7,8 +7,43 @@ import app.iduanju.core.util.BilibiliDashNetGuard
 import app.iduanju.core.util.ContentFilter
 import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class DashParseDiagnostic(
+    val info: HGDashInfo? = null,
+    val stage: String? = null,
+    val reason: String? = null,
+)
+
+private data class DashTrackParseDiagnostic(
+    val track: HGDashTrack? = null,
+    val stage: String? = null,
+    val reason: String? = null,
+)
+
+private data class DashUrlValidation(val accepted: Boolean, val reason: String)
+
+private val dashResolveSequence = AtomicLong()
+
+private fun diagnosticPositiveInt(value: Any?, max: Int = Int.MAX_VALUE): Int? {
+    val number = (value as? Number)?.toDouble() ?: return null
+    if (!number.isFinite() || number < 1.0 || number > max.toDouble() || number % 1.0 != 0.0) return null
+    return number.toInt()
+}
+
+private fun diagnosticDimensions(track: JSONObject?): String {
+    val width = diagnosticPositiveInt(track?.opt("width"), HGDashLimits.MAX_DIMENSION) ?: return "unknown"
+    val height = diagnosticPositiveInt(track?.opt("height"), HGDashLimits.MAX_DIMENSION) ?: return "unknown"
+    return "${width}x$height"
+}
+
+private fun diagnosticProbeQns(values: JSONArray?): String {
+    val qns = values?.let { array -> (0 until minOf(array.length(), 8)).mapNotNull { diagnosticPositiveInt(array.opt(it), 127) } }
+        ?.distinct().orEmpty()
+    return qns.joinToString(",").ifEmpty { "unknown" }
+}
 
 /** iOS PluginOut — sanitising readers for plugin output. */
 object PluginOut {
@@ -309,6 +344,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     ): List<HGDetailBlock> = Companion.parseBlocks(raw, media, pid, learnedUA, skipDns, log, onCheckHost)
 
     fun resolve(ep: HGEpisode): HGResolvedVideo {
+        val resolveAttempt = dashResolveSequence.incrementAndGet()
         val (_, sidRaw, eid) = parseEp(ep.vid) ?: throw ProviderException.invalid("插件剧集 id 无效")
         val o = inst.call("play", JSONObject().put("line", ep.page ?: "").put("episodeId", eid).put("id", sidRaw)) as? JSONObject ?: JSONObject()
         val rawStreams = PluginOut.objs(o.opt("streams"), 12)
@@ -324,15 +360,35 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val rawDash = st.optJSONObject("dash")
             if (fmt == "dash" && pid == "com.cue.bilibili" && rawDash != null) {
                 val strictBilibiliNetwork = rawDash.optJSONObject("video")?.optInt("height", -1) == 1080
-                val dash = parseDashInfo(
+                val rawVideo = rawDash.optJSONObject("video")
+                val rawAudio = rawDash.optJSONObject("audio")
+                val candidateQualityId = diagnosticPositiveInt(st.opt("qualityId")) ?: diagnosticPositiveInt(rawVideo?.opt("id"))
+                val sourceQn = diagnosticPositiveInt(st.opt("dashSourceQn"))?.toString() ?: "unknown"
+                val probeQns = diagnosticProbeQns(st.optJSONArray("dashProbeQns"))
+                val parsed = parseDashInfoDiagnostic(
                     rawDash,
                     skipDns = inst.host.fixture != null,
                     strictBilibiliNetwork = strictBilibiliNetwork,
                 )
-                if (dash == null) {
-                    inst.host.log("✕ 丢弃无效 DASH 轨道")
+                val videoRepId = diagnosticPositiveInt(rawVideo?.opt("id"))?.toString() ?: "invalid"
+                val audioRepId = diagnosticPositiveInt(rawAudio?.opt("id"))?.toString() ?: "invalid"
+                val videoRep = diagnosticDimensions(rawVideo)
+                if (parsed.info == null) {
+                    inst.host.log(
+                        "[DASH] host_candidate rejected resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
+                            " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=$videoRepId video_rep=$videoRep" +
+                            " audio_rep_id=$audioRepId stage=${parsed.stage ?: "unknown"} reason=${parsed.reason ?: "unknown"}" +
+                            " dns_policy=${if (strictBilibiliNetwork) "strict_bilibili_1080p" else "legacy"}",
+                    )
                     return@mapIndexedNotNull null
                 }
+                val dash = parsed.info
+                inst.host.log(
+                    "[DASH] host_candidate accepted resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
+                        " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=${dash.video.id}" +
+                        " video_rep=${dash.video.width}x${dash.video.height} audio_rep_id=${dash.audio.id}" +
+                        " dns_policy=${if (strictBilibiliNetwork) "strict_bilibili_1080p" else "legacy"}",
+                )
                 val video = dash.video
                 val h = PluginOut.headers(st.opt("headers")).toMutableMap()
                 if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
@@ -341,7 +397,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     streamId = "p$i", quality = name, url = video.url,
                     width = video.width ?: 0, height = video.height ?: 0, codec = video.codecs,
                     bitrate = video.bandwidth.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                    kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash,
+                    kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash, dashResolveId = resolveAttempt,
                 )
             }
             val u = PluginOut.url(st.opt("url"))
@@ -510,19 +566,41 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             raw: JSONObject?,
             skipDns: Boolean = false,
             strictBilibiliNetwork: Boolean = false,
-        ): HGDashInfo? {
-            if (raw == null) return null
-            val duration = raw.opt("duration").finiteNumber() ?: return null
-            val minBufferTime = raw.opt("minBufferTime").finiteNumber() ?: return null
-            if (duration <= 0.0 || duration > HGDashLimits.MAX_DURATION_SECONDS || minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) return null
-            val video = parseDashTrack(raw.optJSONObject("video"), video = true, skipDns = skipDns, strictBilibiliNetwork = strictBilibiliNetwork) ?: return null
-            val audio = parseDashTrack(raw.optJSONObject("audio"), video = false, skipDns = skipDns, strictBilibiliNetwork = strictBilibiliNetwork) ?: return null
-            return HGDashInfo(duration, minBufferTime, video, audio)
+        ): HGDashInfo? = parseDashInfoDiagnostic(raw, skipDns, strictBilibiliNetwork).info
+
+        internal fun parseDashInfoDiagnostic(
+            raw: JSONObject?,
+            skipDns: Boolean = false,
+            strictBilibiliNetwork: Boolean = false,
+        ): DashParseDiagnostic {
+            if (raw == null) return DashParseDiagnostic(stage = "manifest", reason = "missing")
+            val duration = raw.opt("duration").finiteNumber()
+                ?: return DashParseDiagnostic(stage = "manifest.duration", reason = "missing_or_invalid")
+            val minBufferTime = raw.opt("minBufferTime").finiteNumber()
+                ?: return DashParseDiagnostic(stage = "manifest.min_buffer_time", reason = "missing_or_invalid")
+            if (duration <= 0.0 || duration > HGDashLimits.MAX_DURATION_SECONDS) {
+                return DashParseDiagnostic(stage = "manifest.duration", reason = "outside_allowed_range")
+            }
+            if (minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) {
+                return DashParseDiagnostic(stage = "manifest.min_buffer_time", reason = "outside_allowed_range")
+            }
+            val video = parseDashTrackDiagnostic(raw.optJSONObject("video"), video = true, skipDns, strictBilibiliNetwork)
+            if (video.track == null) return DashParseDiagnostic(stage = video.stage, reason = video.reason)
+            val audio = parseDashTrackDiagnostic(raw.optJSONObject("audio"), video = false, skipDns, strictBilibiliNetwork)
+            if (audio.track == null) return DashParseDiagnostic(stage = audio.stage, reason = audio.reason)
+            return DashParseDiagnostic(info = HGDashInfo(duration, minBufferTime, video.track, audio.track))
         }
 
-        private fun parseDashTrack(raw: JSONObject?, video: Boolean, skipDns: Boolean, strictBilibiliNetwork: Boolean): HGDashTrack? {
-            if (raw == null) return null
-            val id = raw.opt("id").positiveInt() ?: return null
+        private fun parseDashTrackDiagnostic(
+            raw: JSONObject?,
+            video: Boolean,
+            skipDns: Boolean,
+            strictBilibiliNetwork: Boolean,
+        ): DashTrackParseDiagnostic {
+            val role = if (video) "video" else "audio"
+            fun reject(field: String, reason: String = "invalid") = DashTrackParseDiagnostic(stage = "$role.$field", reason = reason)
+            if (raw == null) return reject("track", "missing")
+            val id = raw.opt("id").positiveInt() ?: return reject("track.id")
             val mimeType = PluginOut.s(raw.opt("mimeType") ?: raw.opt("mime_type"), 80).lowercase()
             val codecs = PluginOut.s(raw.opt("codecs") ?: raw.opt("codec"), 100)
             val codecSupported = if (video) {
@@ -530,18 +608,19 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             } else {
                 mimeType == "audio/mp4" && Regex("^(?:mp4a\\.40\\.(?:2|5|29)|ac-3|ec-3)$").matches(codecs)
             }
-            if (!codecSupported) return null
+            if (!codecSupported) return reject("track.mime_or_codec", "unsupported")
 
-            val bandwidth = raw.opt("bandwidth").positiveLong() ?: return null
-            if (bandwidth > HGDashLimits.MAX_BANDWIDTH) return null
+            val bandwidth = raw.opt("bandwidth").positiveLong() ?: return reject("track.bandwidth", "missing_or_invalid")
+            if (bandwidth > HGDashLimits.MAX_BANDWIDTH) return reject("track.bandwidth", "above_limit")
             val width: Int?
             val height: Int?
             val frameRate: String?
             if (video) {
-                width = raw.opt("width").positiveInt() ?: return null
-                height = raw.opt("height").positiveInt() ?: return null
-                if (width > HGDashLimits.MAX_DIMENSION || height > HGDashLimits.MAX_DIMENSION) return null
-                frameRate = PluginOut.s(raw.opt("frameRate") ?: raw.opt("frame_rate"), 20).takeIf(::validFrameRate) ?: return null
+                width = raw.opt("width").positiveInt() ?: return reject("track.width")
+                height = raw.opt("height").positiveInt() ?: return reject("track.height")
+                if (width > HGDashLimits.MAX_DIMENSION || height > HGDashLimits.MAX_DIMENSION) return reject("track.dimensions", "above_limit")
+                frameRate = PluginOut.s(raw.opt("frameRate") ?: raw.opt("frame_rate"), 20).takeIf(::validFrameRate)
+                    ?: return reject("track.frame_rate")
             } else {
                 width = null
                 height = null
@@ -554,8 +633,8 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     if (init is JSONObject) init.opt("range") ?: init.opt("Range") else init
                 }
             val index = raw.opt("indexRange") ?: raw.opt("index_range") ?: segmentBase?.opt("indexRange") ?: segmentBase?.opt("index_range")
-            val initializationRange = PluginOut.s(initialization, 40).takeIf(::validByteRange) ?: return null
-            val indexRange = PluginOut.s(index, 40).takeIf(::validByteRange) ?: return null
+            val initializationRange = PluginOut.s(initialization, 40).takeIf(::validByteRange) ?: return reject("track.initialization_range")
+            val indexRange = PluginOut.s(index, 40).takeIf(::validByteRange) ?: return reject("track.index_range")
 
             val primary = PluginOut.s(raw.opt("url") ?: raw.opt("baseUrl") ?: raw.opt("base_url"), 2000)
             val rawBackups = ArrayList<String>()
@@ -565,32 +644,44 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     is String -> rawBackups += PluginOut.s(value, 2000)
                 }
             }
+            val failures = sortedSetOf<String>()
             val safeUrls = (listOf(primary) + rawBackups).asSequence()
                 .filter(String::isNotBlank)
                 .distinct()
-                .filter { isSafeDashUrl(it, skipDns, strictBilibiliNetwork) }
+                .filter { url ->
+                    val result = validateDashUrl(url, skipDns, strictBilibiliNetwork)
+                    if (!result.accepted) failures.add(result.reason)
+                    result.accepted
+                }
                 .take(21)
                 .toList()
-            if (safeUrls.isEmpty()) return null
-            return HGDashTrack(
-                id = id, url = safeUrls.first(), backupUrls = safeUrls.drop(1), mimeType = mimeType,
-                codecs = codecs, bandwidth = bandwidth, width = width, height = height, frameRate = frameRate,
-                initializationRange = initializationRange, indexRange = indexRange,
+            if (safeUrls.isEmpty()) {
+                return reject("url", "no_safe_candidates:${failures.joinToString("+").ifEmpty { "no_candidates" }}")
+            }
+            return DashTrackParseDiagnostic(
+                track = HGDashTrack(
+                    id = id, url = safeUrls.first(), backupUrls = safeUrls.drop(1), mimeType = mimeType,
+                    codecs = codecs, bandwidth = bandwidth, width = width, height = height, frameRate = frameRate,
+                    initializationRange = initializationRange, indexRange = indexRange,
+                ),
             )
         }
 
-        private fun isSafeDashUrl(raw: String, skipDns: Boolean, strictBilibiliNetwork: Boolean): Boolean {
-            if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return false
-            val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return false
-            val host = uri.host ?: return false
-            if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
-                (uri.port != -1 && uri.port != 443) || NetGuard.isIPLiteral(host)
-            ) return false
-            return skipDns || if (strictBilibiliNetwork) {
-                !BilibiliDashNetGuard.resolvesToBlocked(host)
+        private fun validateDashUrl(raw: String, skipDns: Boolean, strictBilibiliNetwork: Boolean): DashUrlValidation {
+            if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return DashUrlValidation(false, "url_invalid")
+            val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return DashUrlValidation(false, "url_invalid")
+            val host = uri.host ?: return DashUrlValidation(false, "host_invalid")
+            if (!uri.scheme.equals("https", ignoreCase = true)) return DashUrlValidation(false, "scheme_not_https")
+            if (uri.rawUserInfo != null) return DashUrlValidation(false, "credentials_present")
+            if (uri.port != -1 && uri.port != 443) return DashUrlValidation(false, "port_not_allowed")
+            if (NetGuard.isIPLiteral(host)) return DashUrlValidation(false, "ip_literal")
+            if (skipDns) return DashUrlValidation(true, "accepted")
+            val blocked = if (strictBilibiliNetwork) {
+                BilibiliDashNetGuard.resolvesToBlocked(host)
             } else {
-                !NetGuard.resolvesToBlocked(host)
+                NetGuard.resolvesToBlocked(host)
             }
+            return if (blocked) DashUrlValidation(false, "dns_blocked_or_unresolved") else DashUrlValidation(true, "accepted")
         }
 
         private fun validByteRange(value: String): Boolean {

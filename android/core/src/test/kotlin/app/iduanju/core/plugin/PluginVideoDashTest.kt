@@ -61,6 +61,7 @@ class PluginVideoDashTest {
         assertEquals(setOf(80, 64), dashes.map { it.dash!!.video.id }.toSet())
         assertEquals(setOf(720, 1080), dashes.map { it.dash!!.video.height }.toSet())
         assertTrue(dashes.all { it.dash!!.audio.id == 30280 })
+        assertTrue("accepted candidates share a positive in-process resolve ID", dashes.map { it.dashResolveId }.distinct().single()!! > 0)
         assertTrue(dashes.any { it.dash!!.video.height == 1080 && it.dash!!.video.frameRate == "29.970" })
         assertTrue(result.streams.none { it.kind == HGStreamKind.mp4Clear && it.quality == "720P 高清" })
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
@@ -68,6 +69,13 @@ class PluginVideoDashTest {
         assertTrue("candidate logs must omit signed media URLs", logs.none { it.contains("signed-test-value") })
         assertTrue("the initial request must explicitly ask for DASH", logs.any {
             it.contains("play() api: endpoint=legacy") && it.contains("qn=127, fnval=16")
+        })
+        assertTrue("duplicate quality keeps first source and records both probes", logs.any {
+            it.contains("play() stream:") && it.contains("quality=80") && it.contains("source_qn=127") && it.contains("probe_qns=127,80")
+        })
+        assertTrue("host logs retain the same source and representation IDs", logs.any {
+            it.contains("host_candidate accepted") && it.contains("candidate_quality_id=80") && it.contains("source_qn=127") &&
+                it.contains("video_rep_id=80") && it.contains("audio_rep_id=30280")
         })
         assertTrue("the old MP4/4K mask is not a DASH request", logs.none { it.contains("fnval=129") })
     }
@@ -190,6 +198,64 @@ class PluginVideoDashTest {
         assertNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 86_400.001), skipDns = true))
     }
 
+    @Test fun diagnosticsIdentifyVideoAndAudioFailuresWithoutLeakingUrls() {
+        val template = fixture().getJSONArray("streams").getJSONObject(0).getJSONObject("dash")
+        fun copy() = JSONObject(template.toString())
+
+        val missingAudio = copy().apply { remove("audio") }
+        val audioFailure = PluginVideo.parseDashInfoDiagnostic(missingAudio, skipDns = true)
+        assertEquals("audio.track", audioFailure.stage)
+        assertEquals("missing", audioFailure.reason)
+        assertNull(audioFailure.info)
+
+        val badVideo = copy().apply { getJSONObject("video").put("frameRate", "241") }
+        val videoFailure = PluginVideo.parseDashInfoDiagnostic(badVideo, skipDns = true)
+        assertEquals("video.track.frame_rate", videoFailure.stage)
+        assertNull(videoFailure.info)
+
+        val unsafeAudio = copy().apply { getJSONObject("audio").put("url", "http://audio.example.net/a?token=private-test-value") }
+        val urlFailure = PluginVideo.parseDashInfoDiagnostic(unsafeAudio, skipDns = true)
+        assertEquals("audio.url", urlFailure.stage)
+        assertEquals("no_safe_candidates:scheme_not_https", urlFailure.reason)
+        assertTrue(!urlFailure.toString().contains("private-test-value"))
+    }
+
+    @Test fun urlDiagnosticsKeepScanningAfterRejectedBackupsLikeTheOriginalParser() {
+        val dash = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).getJSONObject("dash").toString())
+        val video = dash.getJSONObject("video")
+        video.put("url", "http://bad.example.net/primary")
+        val unsafe = JSONArray()
+        repeat(20) { unsafe.put("http://bad.example.net/backup-$it") }
+        video.put("backupUrls", unsafe)
+        video.put("backup_urls", JSONArray().put("https://safe.example.net/valid"))
+        val result = PluginVideo.parseDashInfo(dash, skipDns = true)
+        assertEquals("https://safe.example.net/valid", result!!.video.url)
+    }
+
+    @Test fun hostRejectionLeavesMp4FallbackAndLogsOnlySafeDiagnosticFields() {
+        val rejected = bilibiliDashStream(1080).apply {
+            put("qualityId", 80)
+            put("dashSourceQn", 127)
+            put("dashProbeQns", JSONArray().put(127).put(80))
+            getJSONObject("dash").getJSONObject("audio").put("url", "http://audio.example.net/a?sig=private-test-value")
+            getJSONObject("dash").getJSONObject("audio").remove("backupUrl")
+        }
+        val fallback = JSONObject().put("name", "480P fallback").put("format", "mp4")
+            .put("url", "https://media.example.net/fallback.mp4?sig=private-test-value")
+        val logs = ArrayList<String>()
+        val inst = instance(JSONObject().put("streams", JSONArray().put(rejected).put(fallback)), logs)
+        try {
+            val result = PluginVideo(inst).resolve(HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")))
+            assertEquals(HGStreamKind.mp4Clear, result.streams.single().kind)
+            assertTrue(logs.any { it.contains("host_candidate rejected") && it.contains("candidate_quality_id=80") &&
+                it.contains("source_qn=127") && it.contains("probe_qns=127,80") && it.contains("stage=audio.url") &&
+                it.contains("reason=no_safe_candidates:scheme_not_https") })
+            assertTrue(logs.none { it.contains("private-test-value") || it.contains("http://") || it.contains("https://") })
+        } finally {
+            inst.close()
+        }
+    }
+
     private fun runLocalCandidate(missingAudio: Boolean): Pair<app.iduanju.core.hongguo.HGResolvedVideo, List<String>> {
         val source = javaClass.getResourceAsStream("/bilibili-public-dash/main.js")!!.bufferedReader().use { it.readText() }
         val manifestObject = JSONObject(javaClass.getResourceAsStream("/bilibili-public-dash/manifest.json")!!.bufferedReader().use { it.readText() })
@@ -286,14 +352,14 @@ class PluginVideoDashTest {
         javaClass.getResourceAsStream("/plugin-video/dash-dual-track-play.json")!!.bufferedReader().use { it.readText() },
     )
 
-    private fun instance(output: JSONObject): PluginInstance {
+    private fun instance(output: JSONObject, logs: MutableList<String> = ArrayList()): PluginInstance {
         val bundle = PluginBundle.parse(
             JSONObject()
                 .put("manifest", JSONObject(manifest))
                 .put("files", JSONObject().put("main.js", "export default { play() {} }"))
                 .toString(),
         )
-        val host = PluginHost(bundle.manifest, Files.createTempDirectory("dash-plugin-test").toFile())
+        val host = PluginHost(bundle.manifest, Files.createTempDirectory("dash-plugin-test").toFile(), log = { logs += it })
         // The fixture is local and has no external DNS dependency; production resolve paths remain strict.
         host.fixture = { _, _ -> Triple(200, emptyMap(), ByteArray(0)) }
         return PluginInstance(bundle, host) { FixedOutputEngine(output.toString()) }

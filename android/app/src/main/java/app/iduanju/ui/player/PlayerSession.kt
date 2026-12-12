@@ -305,7 +305,7 @@ class PlayerSession internal constructor(
                     )
                 }
                 // Radio channels and audio-only files never render a frame.
-                if (player.currentTracks.groups.isNotEmpty() && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) frameShown()
+                if (player.currentTracks.groups.isNotEmpty() && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) frameShown("audio_only_ready")
             }
             if (state == Player.STATE_BUFFERING && firstFrame && mediaReady) watchStall()
             if (state == Player.STATE_ENDED && mediaReady) onEnded()
@@ -315,12 +315,13 @@ class PlayerSession internal constructor(
         override fun onPlayerError(e: PlaybackException) = onFailed(e)
         override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying; wakePoll() }
         override fun onTracksChanged(tracks: Tracks) {
-            tags = TechTags.from(player, quality)
+            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
             audioTracks = choices(tracks, C.TRACK_TYPE_AUDIO)
             textTracks = choices(tracks, C.TRACK_TYPE_TEXT)
+            recordDashDiagnostic("track_selection")
         }
         // videoFormat / audioFormat are populated once the renderers start, after onTracksChanged
-        override fun onRenderedFirstFrame() = frameShown()
+        override fun onRenderedFirstFrame() = frameShown("rendered_first_frame")
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             if (mediaReady) {
                 clock.updateFromPlayer(
@@ -335,7 +336,7 @@ class PlayerSession internal constructor(
             wakePoll()
         }
         override fun onVideoSizeChanged(size: VideoSize) {
-            tags = TechTags.from(player, quality)
+            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
             if (size.width > 0 && size.height > 0) {
                 videoAspect = size.width * size.pixelWidthHeightRatio / size.height.toFloat()
             }
@@ -648,12 +649,30 @@ class PlayerSession internal constructor(
                     ?: withContext(Dispatchers.Default) { DecoderCaps.pick(r.streams, prefer) } ?: throw IllegalStateException(r.err ?: "无可用流")
                 stream = s
                 openedAt = System.currentTimeMillis()
-                val p = prepared?.takeIf { it.quality == s.quality } ?: EpisodeCache.open(ep.vid, s, channelList, forceSniff) { status = it }
+                val p = prepared?.takeIf { it.quality == s.quality } ?: EpisodeCache.open(
+                    ep.vid, s, channelList, forceSniff,
+                    candidateIndex = r.streams.indexOfFirst { it.streamId == s.streamId },
+                ) { status = it }
                 if (!channelList && useVidCache) EpisodeCache.remember(ep.vid, p)
                 play(ep, p, startAt)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                android.util.Log.w("IDJ", "Player media load failed", e)
+                if (PlayerDashDiagnostics.isBilibiliEpisode(ep.vid)) {
+                    val attempted = stream?.takeIf { EpisodeCache.usesBilibiliDashPipeline(ep.vid, it) }
+                    val dash = attempted?.dash
+                    val candidate = dash?.let {
+                        PlayerDashDiagnostics.candidate(
+                            streams.indexOfFirst { candidateStream -> candidateStream.streamId == attempted.streamId },
+                            it.video.id, it.audio.id, it.video.width ?: 0, it.video.height ?: 0,
+                        )
+                    }
+                    PlayerDashDiagnostics.warn(
+                        PlayerDashDiagnostics.event("player_load_failed", candidate, null, null, resolveId = attempted?.dashResolveId) +
+                            " phase=media_load",
+                    )
+                } else {
+                    android.util.Log.w("IDJ", "Player media load failed", e)
+                }
                 if (!refreshed && !channelList && (reused || app.iduanju.data.Catalog.isHongguo(seriesId))) {
                     refreshed = true
                     EpisodeCache.forget(ep)
@@ -705,7 +724,7 @@ class PlayerSession internal constructor(
         player.prepare(); player.play()
     }
 
-    private fun frameShown() {
+    private fun frameShown(origin: String) {
         handoff = null
         firstFrame = true
         shade = false
@@ -713,7 +732,43 @@ class PlayerSession internal constructor(
         error = null
         watchJob?.cancel()
         liveRetries = 0
-        tags = TechTags.from(player, quality)
+        tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
+        recordDashDiagnostic("first_frame", origin)
+    }
+
+    private fun isBilibiliStructuredDash(): Boolean {
+        val vid = episode?.vid ?: return false
+        return PlayerDashDiagnostics.isBilibiliEpisode(vid) && playable?.kind == MediaKind.Dash
+    }
+
+    /** Log only numeric IDs, bounded dimensions, and whitelisted codec/MIME tokens for the selected DASH candidate. */
+    private fun recordDashDiagnostic(event: String, frameOrigin: String? = null, errorCode: Int? = null) {
+        if (!mediaReady) return
+        val vid = episode?.vid ?: return
+        if (!PlayerDashDiagnostics.isBilibiliEpisode(vid)) return
+        val opened = playable?.takeIf { it.kind == MediaKind.Dash } ?: return
+        val videoRepresentationId = opened.dashVideoRepresentationId ?: return
+        val audioRepresentationId = opened.dashAudioRepresentationId ?: return
+        val candidate = PlayerDashDiagnostics.candidate(
+            streamIndex = opened.dashStreamIndex ?: -1,
+            videoRepresentationId = videoRepresentationId,
+            audioRepresentationId = audioRepresentationId,
+            videoWidth = opened.dashVideoWidth ?: 0,
+            videoHeight = opened.dashVideoHeight ?: 0,
+        )
+        val video = player.videoFormat?.let {
+            PlayerDashDiagnostics.ActualFormat(it.id, it.sampleMimeType, it.codecs, it.width, it.height)
+        }
+        val audio = player.audioFormat?.let {
+            PlayerDashDiagnostics.ActualFormat(it.id, it.sampleMimeType, it.codecs, channelCount = it.channelCount, sampleRate = it.sampleRate)
+        }
+        val line = PlayerDashDiagnostics.event(
+                event, candidate, video, audio,
+                frameOrigin = frameOrigin,
+                displayedBadge = tags.res,
+                resolveId = opened.dashResolveId,
+            ) + errorCode?.let { " error_code=${it}" }.orEmpty()
+        if (errorCode != null) PlayerDashDiagnostics.warn(line) else PlayerDashDiagnostics.info(line)
     }
 
     /** Next episodes: resolved, opened and their first bytes local, without a second player or decoder. */
@@ -747,7 +802,7 @@ class PlayerSession internal constructor(
             if (firstFrame || !mediaReady || playsUnseen()) return@launch
             // Some OEM codecs reuse the surface across back-to-back episodes without firing onRenderedFirstFrame again.
             if (player.playbackState == Player.STATE_READY && player.isPlaying && player.currentPosition > startedAt + 400L) {
-                frameShown()
+                frameShown("watchdog_fallback")
                 return@launch
             }
             if (!refreshed && !channelList) {
@@ -924,7 +979,8 @@ class PlayerSession internal constructor(
         }
         // A late error of the previous episode while the next one is still being resolved.
         if (queued || !mediaReady) return
-        android.util.Log.w("IDJ", "playback error ${e.errorCodeName}", e)
+        if (isBilibiliStructuredDash()) recordDashDiagnostic("playback_error", errorCode = e.errorCode)
+        else android.util.Log.w("IDJ", "playback error ${e.errorCodeName}", e)
         if (live && e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition(); player.prepare(); return
         }
@@ -1147,7 +1203,7 @@ class PlayerSession internal constructor(
             }
             playing = isPlaying
             if (isPlaying && !firstFrame && mediaReady && player.playbackState == Player.STATE_READY && clock.pos > startedAt + 500L && hasSurface()) {
-                frameShown()
+                frameShown("poll_fallback")
             }
             if (isPlaying) { watchedMs[0] += 250L; if (firstFrame) { refill(); watchRendering() } }
             if (sleepMode > 0 && sleepEndMs > 0L && System.currentTimeMillis() >= sleepEndMs) {

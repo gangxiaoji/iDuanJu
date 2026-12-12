@@ -144,6 +144,8 @@ data class HGStream(
     val hlsManifest: String? = null,
     /** Optional validated DASH video+audio pair; appended with a default to preserve existing constructors. */
     val dash: HGDashInfo? = null,
+    /** Ephemeral in-process trace for relating DASH host, MPD and renderer events; contains no media address. */
+    val dashResolveId: Long? = null,
 ) {
     val id: String get() = streamId
 }

@@ -306,18 +306,35 @@ function validDashFrameRate(value) {
   return isFinite(rate) && rate >= 0.1 && rate <= 240;
 }
 
-function dashTrack(raw, video) {
-  if (!raw || typeof raw !== 'object') return null;
+function dashDiagnosticNumber(value, maximum) {
+  const number = Number(value);
+  return isFinite(number) && number > 0 && number <= maximum && Math.floor(number) === number ? String(number) : 'unknown';
+}
+
+function logDashRepresentation(qn, role, raw, status, reason) {
+  const row = raw && typeof raw === 'object' ? raw : {};
+  logDiagnostic('dash_rep: qn=' + dashDiagnosticNumber(qn, 2147483647) + ', role=' + role +
+    ', id=' + dashDiagnosticNumber(row.id, 2147483647) +
+    (role === 'video' ? ', size=' + dashDiagnosticNumber(row.width, 2147483647) + 'x' + dashDiagnosticNumber(row.height, 2147483647) : '') +
+    ', status=' + status + ', reason=' + reason);
+}
+
+function dashTrack(raw, video, onReject) {
+  function reject(reason) {
+    if (onReject) onReject(reason);
+    return null;
+  }
+  if (!raw || typeof raw !== 'object') return reject('missing_track');
   const id = Number(raw.id);
-  if (!isFinite(id) || id < 1 || Math.floor(id) !== id || id > 2147483647) return null;
+  if (!isFinite(id) || id < 1 || Math.floor(id) !== id || id > 2147483647) return reject('invalid_id');
   const mimeType = String(raw.mimeType || raw.mime_type || '').toLowerCase();
   const codecs = String(raw.codecs || raw.codec || '').trim();
   const supportedCodec = video
     ? mimeType === 'video/mp4' && /^(?:avc1(?:\.[0-9A-Fa-f]{6})?|avc3(?:\.[0-9A-Fa-f]{6})?|hev1\.[A-Za-z0-9.]{1,40}|hvc1\.[A-Za-z0-9.]{1,40}|av01\.[A-Za-z0-9.]{1,40}|vp09\.[A-Za-z0-9.]{1,40})$/.test(codecs)
     : mimeType === 'audio/mp4' && /^(?:mp4a\.40\.(?:2|5|29)|ac-3|ec-3)$/.test(codecs);
-  if (!supportedCodec) return null;
+  if (!supportedCodec) return reject('unsupported_mime_or_codec');
   const bandwidth = Number(raw.bandwidth);
-  if (!isFinite(bandwidth) || bandwidth < 1 || Math.floor(bandwidth) !== bandwidth || bandwidth > DASH_LIMITS.bandwidth) return null;
+  if (!isFinite(bandwidth) || bandwidth < 1 || Math.floor(bandwidth) !== bandwidth || bandwidth > DASH_LIMITS.bandwidth) return reject('invalid_bandwidth');
 
   let width = 0;
   let height = 0;
@@ -327,7 +344,8 @@ function dashTrack(raw, video) {
     height = Number(raw.height);
     frameRate = String(raw.frameRate || raw.frame_rate || '').trim();
     if (!isFinite(width) || !isFinite(height) || width < 1 || height < 1 || Math.floor(width) !== width || Math.floor(height) !== height ||
-      width > DASH_LIMITS.dimension || height > DASH_LIMITS.dimension || !validDashFrameRate(frameRate)) return null;
+      width > DASH_LIMITS.dimension || height > DASH_LIMITS.dimension) return reject('invalid_dimensions');
+    if (!validDashFrameRate(frameRate)) return reject('invalid_frame_rate');
   }
 
   const segmentBase = raw.SegmentBase || raw.segment_base || {};
@@ -337,7 +355,8 @@ function dashTrack(raw, video) {
     initialization = typeof init === 'object' ? (init.range || init.Range) : init;
   }
   const indexRange = raw.indexRange || raw.index_range || segmentBase.indexRange || segmentBase.index_range;
-  if (!validDashRange(initialization) || !validDashRange(indexRange)) return null;
+  if (!validDashRange(initialization)) return reject('invalid_initialization_range');
+  if (!validDashRange(indexRange)) return reject('invalid_index_range');
 
   const primary = raw.url || raw.baseUrl || raw.base_url || '';
   const rawUrls = [{ source: 'primary', url: primary }];
@@ -356,7 +375,7 @@ function dashTrack(raw, video) {
       urls.push(inspected.url);
     }
   }
-  if (!urls.length) return null;
+  if (!urls.length) return reject('no_approved_media_url');
   const result = {
     id: id,
     url: urls[0],
@@ -379,7 +398,11 @@ function compatibleDash(data, allowedQualities, requestedQuality, fallbackDurati
   const dash = data && data.dash && typeof data.dash === 'object' ? data.dash : null;
   const videos = dash && Array.isArray(dash.video) ? dash.video : [];
   const audios = dash && Array.isArray(dash.audio) ? dash.audio : [];
-  if (!videos.length || !audios.length) return [];
+  if (!videos.length || !audios.length) {
+    logDiagnostic('dash_filter: qn=' + dashDiagnosticNumber(requestedQuality, 2147483647) +
+      ', reason=' + (!videos.length ? 'missing_video' : 'missing_audio'));
+    return [];
+  }
 
   const acceptedQualities = qualityList(data);
   const quality = Number(data && data.quality || 0);
@@ -396,19 +419,35 @@ function compatibleDash(data, allowedQualities, requestedQuality, fallbackDurati
   if (!isFinite(minBufferTime) || minBufferTime <= 0) minBufferTime = 1.5;
   if (minBufferTime > DASH_LIMITS.minBufferTime) return [];
 
-  const audioTracks = audios.map(function (row) { return dashTrack(row, false); }).filter(Boolean);
+  const audioTracks = audios.map(function (row) {
+    return dashTrack(row, false, function (reason) { logDashRepresentation(requestedQuality, 'audio', row, 'rejected', reason); });
+  }).filter(Boolean);
   audioTracks.sort(function (a, b) { return b.bandwidth - a.bandwidth; });
-  if (!audioTracks.length) return [];
+  if (!audioTracks.length) {
+    logDiagnostic('dash_filter: qn=' + dashDiagnosticNumber(requestedQuality, 2147483647) + ', reason=no_valid_audio');
+    return [];
+  }
   const audio = audioTracks[0];
+  logDashRepresentation(requestedQuality, 'audio', audio, 'selected', 'highest_bandwidth');
   const output = [];
   const seen = Object.create(null);
   for (let i = 0; i < videos.length; i++) {
-    const video = dashTrack(videos[i], true);
-    if (!video || seen[video.id]) continue;
-    if (allowedQualities.indexOf(video.id) === -1 && video.id !== quality && video.id !== Number(requestedQuality)) continue;
+    const rawVideo = videos[i];
+    const video = dashTrack(rawVideo, true, function (reason) { logDashRepresentation(requestedQuality, 'video', rawVideo, 'rejected', reason); });
+    if (!video) continue;
+    if (seen[video.id]) {
+      logDashRepresentation(requestedQuality, 'video', rawVideo, 'rejected', 'duplicate_quality');
+      continue;
+    }
+    if (allowedQualities.indexOf(video.id) === -1 && video.id !== quality && video.id !== Number(requestedQuality)) {
+      logDashRepresentation(requestedQuality, 'video', rawVideo, 'rejected', 'quality_not_allowed');
+      continue;
+    }
     seen[video.id] = true;
+    logDashRepresentation(requestedQuality, 'video', rawVideo, 'selected', 'valid');
     output.push({
       quality: video.id,
+      sourceQn: Number(requestedQuality),
       rank: allowedQualities.indexOf(video.id) === -1 ? -video.id : allowedQualities.indexOf(video.id),
       acceptedQualities: acceptedQualities,
       descriptions: data.accept_description,
@@ -791,16 +830,21 @@ export default {
           source: '',
           format: '',
           dash: null,
+          dashSourceQn: null,
+          dashProbeQns: [],
         };
         groupsByQuality[key] = group;
         groups.push(group);
       }
       if (selection.format === 'dash') {
+        const sourceQn = Number(selection.sourceQn);
+        if (isFinite(sourceQn) && sourceQn > 0 && group.dashProbeQns.indexOf(sourceQn) === -1) group.dashProbeQns.push(sourceQn);
         if (group.format !== 'dash') {
           group.format = 'dash';
           group.url = selection.url;
           group.dash = selection.dash;
           group.source = 'primary';
+          group.dashSourceQn = sourceQn;
         }
         return;
       }
@@ -886,14 +930,20 @@ export default {
     }
     groups.sort(function (a, b) { return Number(b.quality) - Number(a.quality); });
     const streams = groups.map(function (group) {
-      logDiagnostic('play() stream: name=' + group.name + ', quality=' + group.quality);
+      logDiagnostic('play() stream: name=' + group.name + ', quality=' + group.quality + ', format=' + group.format +
+        (group.format === 'dash' ? ', source_qn=' + group.dashSourceQn + ', probe_qns=' + group.dashProbeQns.join(',') : ''));
       const stream = {
         name: group.name,
         url: group.url,
         format: group.format,
         headers: STREAM_HEADERS,
       };
-      if (group.format === 'dash') stream.dash = group.dash;
+      if (group.format === 'dash') {
+        stream.qualityId = group.quality;
+        stream.dashSourceQn = group.dashSourceQn;
+        stream.dashProbeQns = group.dashProbeQns;
+        stream.dash = group.dash;
+      }
       return stream;
     });
     return {

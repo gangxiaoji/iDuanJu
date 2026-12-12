@@ -36,11 +36,16 @@ data class TechTags(val res: String? = null, val range: String? = null, val code
     companion object {
         private val resolutionLabel = Regex("""\d{3,4}[pP]""")
 
-        fun from(p: ExoPlayer, quality: String?): TechTags {
+        internal fun resolutionFor(width: Int, height: Int, quality: String?, preferMeasuredResolution: Boolean = false): String? {
+            val measured = minOf(width, height).takeIf { it > 0 }?.let { "${it}P" }
+            val sourceLabel = quality?.takeIf { resolutionLabel.matches(it) }?.uppercase()
+            return if (preferMeasuredResolution) measured ?: sourceLabel else sourceLabel ?: measured
+        }
+
+        fun from(p: ExoPlayer, quality: String?, preferMeasuredResolution: Boolean = false): TechTags {
             val v = p.videoFormat; val a = p.audioFormat
             // Source labels are often line names ("线路 1 · 高清"); only a real resolution replaces the measured one.
-            val res = quality?.takeIf { resolutionLabel.matches(it) }?.uppercase()
-                ?: v?.let { f -> val h = minOf(f.width, f.height); if (h > 0) "${h}P" else null }
+            val res = resolutionFor(v?.width ?: 0, v?.height ?: 0, quality, preferMeasuredResolution)
             val codec = v?.sampleMimeType?.let {
                 when { it.contains("hevc") -> "HEVC"; it.contains("avc") -> "H.264"; it.contains("av01") -> "AV1"; it.contains("vp9") || it.contains("vp09") -> "VP9"; else -> null }
             }

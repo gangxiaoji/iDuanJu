@@ -40,6 +40,13 @@ data class Playable(
     val lan: Boolean = true,
     /** Strict direct-only media networking is reserved for the structured Bilibili DASH path. */
     val strictDash: Boolean = false,
+    /** Stable, address-free candidate provenance for Bilibili structured-DASH diagnostics. */
+    val dashResolveId: Long? = null,
+    val dashStreamIndex: Int? = null,
+    val dashVideoRepresentationId: Int? = null,
+    val dashAudioRepresentationId: Int? = null,
+    val dashVideoWidth: Int? = null,
+    val dashVideoHeight: Int? = null,
 )
 
 /**
@@ -188,10 +195,10 @@ object EpisodeCache {
     fun abandon(keep: String?) { resolving.values.filter { it.vid != keep && TVBoxId.isTVBox(it.vid) }.forEach { it.task.cancel() } }
 
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
-    suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
+    suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, candidateIndex: Int = -1, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
         if (usesBilibiliDashPipeline(vid, s)) {
-            return@withContext openDash(vid, s)
+            return@withContext openDash(vid, s, candidateIndex = candidateIndex)
         }
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
         val sniffed = kind == null
@@ -211,8 +218,10 @@ object EpisodeCache {
         s: HGStream,
         outputDirectory: File = dir(),
         resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+        candidateIndex: Int = -1,
     ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
+        val bilibiliDash = usesBilibiliDashPipeline(vid, s)
         fun map(track: app.iduanju.core.hongguo.HGDashTrack) = DashMpdTrack(
             id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
             mimeType = track.mimeType, codecs = track.codecs, bandwidth = track.bandwidth.toLong(),
@@ -226,19 +235,52 @@ object EpisodeCache {
         val target = File(outputDirectory, "$stem.mpd")
         val temporary = File(outputDirectory, "$stem.mpd.part")
         temporary.delete()
+        var phase = "manifest_render"
         try {
-            temporary.writeText(DashMpd.render(manifest, dnsPolicy, resolve), Charsets.UTF_8)
+            val mpd = DashMpd.render(manifest, dnsPolicy, resolve)
+            phase = "local_file_write"
+            temporary.writeText(mpd, Charsets.UTF_8)
+            phase = "local_file_finalize"
             if (!temporary.renameTo(target)) throw java.io.IOException("无法保存 DASH 播放清单")
             target.setLastModified(System.currentTimeMillis())
+            if (bilibiliDash) {
+                val candidate = PlayerDashDiagnostics.candidate(
+                    streamIndex = candidateIndex,
+                    videoRepresentationId = dash.video.id,
+                    audioRepresentationId = dash.audio.id,
+                    videoWidth = dash.video.width ?: 0,
+                    videoHeight = dash.video.height ?: 0,
+                )
+                PlayerDashDiagnostics.info(PlayerDashDiagnostics.event("mpd_rendered", candidate, null, null, resolveId = s.dashResolveId))
+            }
         } catch (e: Exception) {
             temporary.delete()
             target.delete()
+            if (bilibiliDash) {
+                val candidate = PlayerDashDiagnostics.candidate(
+                    streamIndex = candidateIndex,
+                    videoRepresentationId = dash.video.id,
+                    audioRepresentationId = dash.audio.id,
+                    videoWidth = dash.video.width ?: 0,
+                    videoHeight = dash.video.height ?: 0,
+                )
+                PlayerDashDiagnostics.warn(
+                    PlayerDashDiagnostics.event("mpd_failed", candidate, null, null, resolveId = s.dashResolveId) +
+                        " phase=${PlayerDashDiagnostics.phase(phase)}",
+                )
+            }
             throw e
         }
         return Playable(
             target.absolutePath, s.quality, s.codec, false, headers = s.headers,
             kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = s.lan,
             strictDash = strictDash,
+            dashResolveId = s.dashResolveId.takeIf { bilibiliDash },
+            dashStreamIndex = candidateIndex.takeIf { bilibiliDash && it >= 0 },
+            dashVideoRepresentationId = dash.video.id.takeIf { bilibiliDash },
+            dashAudioRepresentationId = dash.audio.id.takeIf { bilibiliDash },
+            dashVideoWidth = dash.video.width.takeIf { bilibiliDash },
+            dashVideoHeight = dash.video.height.takeIf { bilibiliDash },
         )
     }
 
