@@ -98,6 +98,10 @@ object EpisodeCache {
     internal fun usesStrictBilibiliDashNetwork(vid: String, stream: HGStream): Boolean =
         usesBilibiliDashPipeline(vid, stream) && stream.dash?.video?.height == 1080
 
+    /** Candidate provenance shared by direct playback and prepared/cache opens. */
+    internal fun candidateIndexOf(streams: List<HGStream>, selected: HGStream): Int =
+        streams.indexOfFirst { it.streamId == selected.streamId }
+
     // ── lookup ──────────────────────────────────────────────────────────────────────────────────────────
 
     /** Off the main thread, once: what earlier sessions left on disk. */
@@ -378,7 +382,7 @@ object EpisodeCache {
         inflight[ep.vid]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
             val r = resolve(ep).await()
             val s = DecoderCaps.pick(r.streams, prefer) ?: throw Exception(r.err ?: "无可用流")
-            open(ep.vid, s).also { p ->
+            open(ep.vid, s, candidateIndex = candidateIndexOf(r.streams, s)).also { p ->
                 remember(ep.vid, p)
                 if (p.uri.startsWith("$CENC_SCHEME://")) CencStore.get(p.uri.removePrefix("$CENC_SCHEME://"))?.prefetch(CENC_WARM_BYTES)
                 else if (p.uri.startsWith("/") && !p.hls) scope.launch { cacheFirstFrame(ep.vid, p.uri) }

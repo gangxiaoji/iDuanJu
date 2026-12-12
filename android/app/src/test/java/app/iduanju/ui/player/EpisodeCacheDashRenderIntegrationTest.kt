@@ -5,6 +5,7 @@ import app.iduanju.core.hongguo.HGDashTrack
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import java.net.InetAddress
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
@@ -50,6 +51,32 @@ class EpisodeCacheDashRenderIntegrationTest {
         }
     }
 
+    @Test fun preparedDashStreamKeepsCandidateIndexThroughPlayableAndDiagnostics() {
+        val candidates = listOf(stream(480), stream(720, resolveId = 77L))
+        val selected = candidates[1]
+        val index = EpisodeCache.candidateIndexOf(candidates, selected)
+        val playable = EpisodeCache.openDash(
+            "plugin:com.cue.bilibili:series:prepared",
+            selected,
+            temporaryFolder.newFolder("prepared-index"),
+            fakeIpDns,
+            candidateIndex = index,
+        )
+
+        assertEquals(1, playable.dashStreamIndex)
+        assertEquals(77L, playable.dashResolveId)
+        val candidate = PlayerDashDiagnostics.candidate(
+            playable.dashStreamIndex ?: -1,
+            playable.dashVideoRepresentationId ?: 0,
+            playable.dashAudioRepresentationId ?: 0,
+            playable.dashVideoWidth ?: 0,
+            playable.dashVideoHeight ?: 0,
+        )
+        val diagnostic = PlayerDashDiagnostics.event("first_frame", candidate, null, null, resolveId = playable.dashResolveId)
+        assertTrue(diagnostic.contains("stream_index=1"))
+        assertTrue(diagnostic.contains("resolve_id=77"))
+    }
+
     @Test fun ordinaryStructuredSourceUsesLegacyFakeIpPolicyAtTheRendererBoundary() {
         val result = EpisodeCache.openDash(
             "plugin:com.example.provider:series:episode",
@@ -63,7 +90,7 @@ class EpisodeCacheDashRenderIntegrationTest {
         assertTrue(java.io.File(result.uri).readText().contains("<AdaptationSet contentType=\"audio\""))
     }
 
-    private fun stream(height: Int): HGStream {
+    private fun stream(height: Int, resolveId: Long? = null): HGStream {
         val video = HGDashTrack(
             id = 1,
             url = "https://video.fakeip.example/video.m4s",
@@ -89,6 +116,7 @@ class EpisodeCacheDashRenderIntegrationTest {
             quality = "${height}P",
             url = video.url,
             kind = HGStreamKind.dash,
+            dashResolveId = resolveId,
             dash = HGDashInfo(duration = 60.0, minBufferTime = 1.5, video = video, audio = audio),
         )
     }

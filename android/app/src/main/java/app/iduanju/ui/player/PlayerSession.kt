@@ -651,7 +651,7 @@ class PlayerSession internal constructor(
                 openedAt = System.currentTimeMillis()
                 val p = prepared?.takeIf { it.quality == s.quality } ?: EpisodeCache.open(
                     ep.vid, s, channelList, forceSniff,
-                    candidateIndex = r.streams.indexOfFirst { it.streamId == s.streamId },
+                    candidateIndex = EpisodeCache.candidateIndexOf(r.streams, s),
                 ) { status = it }
                 if (!channelList && useVidCache) EpisodeCache.remember(ep.vid, p)
                 play(ep, p, startAt)
