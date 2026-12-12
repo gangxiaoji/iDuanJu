@@ -297,7 +297,7 @@ fun PluginsScreen(onBack: () -> Unit) {
                     onToggleInsecure = { on ->
                         store.setAllowInsecureImports(on)
                         allowInsecure = on
-                        report(if (on) "已允许 http、任意端口、凭证、IP 与内网地址" else "已恢复只允许 HTTPS 公网域名 443 端口", null)
+                        report(if (on) "已允许 HTTP、任意端口和 URL 凭据（host/IP 不受限制）" else "关闭不安全 URL：要求 HTTPS、443 端口且 URL 不带凭据（host/IP 仍不受限制）", null)
                     },
                     onRefreshSub = { sub ->
                         if (!busy) run {

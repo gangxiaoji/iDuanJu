@@ -75,7 +75,7 @@ internal object PlayerHttp {
         guarded(base.newBuilder().proxy(Proxy.NO_PROXY).build(), TVBoxDashMediaGuard)
     } ?: guardedDashDirect
     val client: OkHttpClient get() = if (HGNet.playerUsesSystemProxy) system else direct
-    /** [lan] = false: never into the local network (TVBox configs without that permission). */
+    /** [lan] selects TVBox-specific LAN routing; it does not filter destination address classes. */
     fun client(lan: Boolean, targetUrl: String? = null, strictDash: Boolean = false): OkHttpClient {
         val baseClient = when {
             strictDash -> dashClient()
