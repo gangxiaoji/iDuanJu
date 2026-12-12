@@ -709,12 +709,25 @@ class PluginStore(private val ctx: Context,
             return u
         }
         /** Validate every redirect BEFORE fetching it; no implicit HTTPS downgrade or private target. */
-        fun download(url:String):String {
+        fun download(url:String):String = download(url, http)
+
+        /** Testable request path; the supplied client never bypasses the production DNS checks below. */
+        internal fun download(url:String, client:okhttp3.OkHttpClient):String {
             var next=url
             for(hop in 0..5){
                 val u=checkedDownloadURL(next)
-                if(!allowInsecureURLs&&app.iduanju.core.util.NetGuard.resolvesToBlocked(u.host))throw PluginException("E_INSTALL","插件/订阅地址解析到本机或内网，已拦截")
-                http.newCall(okhttp3.Request.Builder().url(u).build()).execute().use{r->
+                val resolution = if (!allowInsecureURLs) {
+                    val result = app.iduanju.core.util.NetGuard.inspectResolution(u.host)
+                    if (result.blocked) {
+                        val code = if (result.lookupFailed) "E_NETWORK" else "E_PERMISSION"
+                        throw PluginException(code, "下载第 ${hop + 1} 跳（${u.host}）已拦截：${result.diagnostic}")
+                    }
+                    result
+                } else null
+                val requestClient = if (resolution != null) {
+                    client.newBuilder().dns(app.iduanju.core.util.NetGuard.pinnedDns(u.host, resolution)).build()
+                } else client
+                requestClient.newCall(okhttp3.Request.Builder().url(u).build()).execute().use{r->
                     val location=r.header("Location")
                     if(r.code in listOf(301,302,303,307,308)&&location!=null){
                         if(hop==5)throw PluginException("E_INSTALL","插件跳转过多")

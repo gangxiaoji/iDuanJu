@@ -125,6 +125,8 @@ class PluginHost(
     @Volatile var onDomainPermissionRequired: ((String) -> Boolean)? = null
     /** Test hook: request → (status, headers, body). */
     @Volatile var fixture: ((String, String) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
+    /** Test hook at the production request boundary; receives the exact client that would open the socket. */
+    @Volatile internal var guardedRequestFixture: ((OkHttpClient, Request) -> Triple<Int, Map<String, String>, ByteArray>?)? = null
 
     fun currentExtraDomains(): List<String> = synchronized(extraDomainsSet) { extraDomainsSet.toList() }
     fun currentMediaPolicy(): DomainPolicy = mediaPolicy
@@ -297,21 +299,39 @@ class PluginHost(
 
     private fun perm(m: String) = PluginException("E_PERMISSION", m)
 
-    fun check(u: String, promptIfBlocked: Boolean = true): HttpUrl {
+    private fun checkedResolution(host: String, networkHop: Int? = null): NetGuard.DnsResolution {
+        val result = NetGuard.inspectResolution(host)
+        if (result.blocked) {
+            val code = if (result.lookupFailed) "E_NETWORK" else "E_PERMISSION"
+            val hopLabel = networkHop?.let { "第 ${it} 跳（$host）" } ?: host
+            log("✕ DNS 拦截 $hopLabel · ${result.diagnostic}")
+            throw PluginException(code, "$hopLabel：${result.diagnostic}；为保护连接已拦截")
+        }
+        return result
+    }
+
+    private data class CheckedTarget(val url: HttpUrl, val resolution: NetGuard.DnsResolution?)
+
+    /** Keep the accepted DNS answer attached to the URL until the exact request client is built. */
+    private fun checkedTarget(u: String, promptIfBlocked: Boolean = true, networkHop: Int? = null): CheckedTarget {
         val url = u.toHttpUrlOrNull() ?: throw perm("地址无效")
-        if (url.scheme != "https" && url.scheme != "http") throw perm("只允许 http/https：${u.take(80)}")
+        if (url.scheme != "https" && url.scheme != "http") throw perm("只允许 http/https")
         if(url.username.isNotEmpty()||url.password.isNotEmpty())throw perm("网址不可携带凭证")
         val host = url.host.lowercase()
         if (NetGuard.isIPLiteral(host)) throw perm("不允许直接访问 IP：$host")
         if (url.port != 443 && url.port != 80) throw perm("不允许非标准端口：$host:${url.port}")
         if (!policy.allows(host)) {
-            if (!promptIfBlocked || !ensureHttpDomainAllowed(host)) {
+            if (!promptIfBlocked) {
                 throw perm("域名未授权：$host")
             }
+            if (fixture == null) checkedResolution(host, networkHop)
+            if (!ensureHttpDomainAllowed(host, skipDns = true)) throw perm("域名未授权：$host")
         }
-        if (fixture == null && NetGuard.resolvesToBlocked(host)) throw perm("$host 解析到本机/内网地址，已拦截")
-        return url
+        val resolution = if (fixture == null) checkedResolution(host, networkHop) else null
+        return CheckedTarget(url, resolution)
     }
+    fun check(u: String, promptIfBlocked: Boolean = true, networkHop: Int? = null): HttpUrl =
+        checkedTarget(u, promptIfBlocked, networkHop).url
     fun allowed(u: String) = try { check(u, promptIfBlocked = false); true } catch (_: Exception) { false }
 
     private fun rateLimit() {
@@ -476,7 +496,8 @@ class PluginHost(
     // ---- http ----
     private fun httpRequest(a: JSONObject): JSONObject {
         if (++requestsThisCall > MAX_REQUESTS_PER_CALL) throw PluginException("E_RATE_LIMIT", "单次调用最多 $MAX_REQUESTS_PER_CALL 个请求")
-        var url = check(secretsIn(a.optString("url")))
+        var checked = checkedTarget(secretsIn(a.optString("url")), networkHop = 1)
+        var url = checked.url
         val method = a.optString("method", "GET").uppercase()
         val headers = LinkedHashMap<String, String>()
         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
@@ -515,21 +536,28 @@ class PluginHost(
                 if (bd != null || m == "POST" || m == "PUT" || m == "PATCH") rb.method(m, (bd ?: ByteArray(0)).toRequestBody(ctype?.toMediaTypeOrNull())) else rb.method(m, null)
                 try {
                     val client = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
-                    client.newCall(rb.build()).execute().use { r ->
-                        val bytes = r.body?.byteStream()?.use { s -> readCapped(s, MAX_BODY + 1) } ?: ByteArray(0)
-                        if (bytes.size > MAX_BODY) throw PluginException("E_NETWORK", "响应超过 20MB")
-                        Triple(r.code, r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.joinToString(", ") }, bytes)
-                    }
+                    val requestClient = if (checked.resolution != null) {
+                        client.newBuilder().dns(NetGuard.pinnedDns(url.host, checked.resolution)).build()
+                    } else client
+                    val request = rb.build()
+                    guardedRequestFixture?.invoke(requestClient, request) ?: requestClient.newCall(request).execute().use { r ->
+                            val bytes = r.body?.byteStream()?.use { s -> readCapped(s, MAX_BODY + 1) } ?: ByteArray(0)
+                            if (bytes.size > MAX_BODY) throw PluginException("E_NETWORK", "响应超过 20MB")
+                            Triple(r.code, r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.joinToString(", ") }, bytes)
+                        }
                 } catch (e: PluginException) { throw e } catch (e: java.io.InterruptedIOException) {
-                    log("✕ $m ${url.host}${url.encodedPath} · 超时"); throw PluginException("E_TIMEOUT", "${url.host}：${e.message}")
-                } catch (e: Exception) { log("✕ $m ${url.host}${url.encodedPath} · ${e.message}"); throw PluginException("E_NETWORK", "${url.host}：${e.message}") }
+                    log("✕ 第 ${hops + 1} 跳 $m ${url.host} · 超时"); throw PluginException("E_TIMEOUT", "${url.host}：${e.javaClass.simpleName}")
+                } catch (e: Exception) { log("✕ 第 ${hops + 1} 跳 $m ${url.host} · ${e.javaClass.simpleName}"); throw PluginException("E_NETWORK", "${url.host}：${e.javaClass.simpleName}") }
             }
-            log("$status $m ${url.host}${url.encodedPath} · ${data.size}B · ${System.currentTimeMillis() - start}ms")
+            log("$status 第 ${hops + 1} 跳 $m ${url.host} · ${data.size}B · ${System.currentTimeMillis() - start}ms")
             val loc = hdrs["location"]
             if (follow && status in 300..399 && loc != null && hops < 10) {
                 val next = url.resolve(loc) ?: throw PluginException("E_NETWORK", "跳转地址无效")
-                try { check(next.toString()) } catch (e: PluginException) { log("✕ 跳转被拦截 ${url.host} → ${next.host}"); throw PluginException("E_PERMISSION", "跳转到未授权地址：${next.host}") }
-                url = next; hops++
+                try { checked = checkedTarget(next.toString(), networkHop = hops + 2) } catch (e: PluginException) {
+                    log("✕ 跳转被拦截 ${url.host} → ${next.host} · ${e.message}")
+                    throw e
+                }
+                url = checked.url; hops++
                 if (status == 303 || ((status == 301 || status == 302) && m == "POST")) { m = "GET"; bd = null }
                 continue
             }
@@ -541,6 +569,7 @@ class PluginHost(
                     if (handler(url.toString())) {
                         retriedCf = true
                         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
+                        checked = checkedTarget(url.toString(), networkHop = hops + 1)
                         continue
                     }
                     throw PluginException("E_CF_REQUIRED", "已取消站点验证")

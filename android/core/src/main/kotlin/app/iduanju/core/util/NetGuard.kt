@@ -3,11 +3,31 @@ package app.iduanju.core.util
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.UnknownHostException
+import okhttp3.Dns
 
 /** Plugin / media network guard: allow only global-unicast destinations, never IP literals from plugins. */
 object NetGuard {
     @Volatile var resolverOverride: ((String) -> List<String>)? = null
-    private val cache = HashMap<String, Pair<Long, Boolean>>()
+    data class DnsResolution(
+        val addresses: List<String>,
+        val lookupFailure: String? = null,
+        val localName: Boolean = false,
+    ) {
+        val blockedAddresses: List<String> get() = addresses.filter(NetGuard::isBlockedIP)
+        val publicAddresses: List<String> get() = addresses.filterNot(NetGuard::isBlockedIP)
+        val lookupFailed: Boolean get() = !localName && (lookupFailure != null || addresses.isEmpty())
+        val blocked: Boolean get() = localName || lookupFailure != null || addresses.isEmpty() || blockedAddresses.isNotEmpty()
+        val diagnostic: String get() = when {
+            localName -> "主机名属于本机或局域网地址"
+            lookupFailure != null -> "DNS 解析失败（$lookupFailure）"
+            addresses.isEmpty() -> "DNS 返回空结果"
+            blockedAddresses.isNotEmpty() && publicAddresses.isNotEmpty() -> "DNS 混合返回公网与非公网地址（受限地址：${blockedAddresses.joinToString()}）"
+            blockedAddresses.isNotEmpty() -> "DNS 返回非公网地址（${blockedAddresses.joinToString()}）"
+            else -> "DNS 返回公网地址（${addresses.joinToString()}）"
+        }
+    }
+    private val cache = HashMap<String, Pair<Long, DnsResolution>>()
 
     private data class Cidr(val network: ByteArray, val prefixBits: Int) {
         fun contains(address: ByteArray): Boolean {
@@ -89,16 +109,48 @@ object NetGuard {
         }
     }
 
-    fun resolvesToBlocked(host: String): Boolean {
+    fun inspectResolution(host: String): DnsResolution {
         val h = host.trimEnd('.').lowercase()
-        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true
-        synchronized(cache) { cache[h]?.let { (t, blocked) -> if (!blocked && System.currentTimeMillis() - t < 300_000) return false } }
-        val addrs = try {
-            resolverOverride?.invoke(h) ?: InetAddress.getAllByName(h).map { it.hostAddress ?: "" }
-        } catch (_: Exception) { emptyList() }
-        // Fail closed on empty answers and on mixed public/non-public answers; never filter a blocked answer away.
-        val blocked = addrs.isEmpty() || addrs.any(::isBlockedIP)
-        if (!blocked) synchronized(cache) { cache[h] = System.currentTimeMillis() to false }
-        return blocked
+        if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) {
+            return DnsResolution(emptyList(), localName = true)
+        }
+        synchronized(cache) {
+            cache[h]?.let { (t, result) ->
+                if (!result.blocked && System.currentTimeMillis() - t < 300_000) return result
+            }
+        }
+        // Preserve every DNS answer: mixed public/non-public results fail closed and are never filtered down.
+        val result = try {
+            DnsResolution(resolverOverride?.invoke(h) ?: InetAddress.getAllByName(h).map { it.hostAddress ?: "" })
+        } catch (e: Exception) {
+            DnsResolution(emptyList(), lookupFailure = e.javaClass.simpleName.ifBlank { "UnknownHostException" })
+        }
+        if (!result.blocked) synchronized(cache) { cache[h] = System.currentTimeMillis() to result }
+        return result
     }
+
+    /**
+     * Pins OkHttp to the exact DNS answers that passed the global-unicast check. The guarded host
+     * cannot be re-resolved to a private address between validation and socket connection.
+     */
+    fun pinnedDns(host: String, resolution: DnsResolution): Dns {
+        val expectedHost = host.trimEnd('.').lowercase()
+        require(expectedHost.isNotEmpty() && !resolution.blocked && resolution.addresses.isNotEmpty()) {
+            "Only a validated public DNS result can be pinned"
+        }
+        val pinned = resolution.addresses.map { text ->
+            require(isIPLiteral(text) && !isBlockedIP(text)) { "Invalid address in validated DNS result" }
+            InetAddress.getByName(text)
+        }
+        return object : Dns {
+            override fun lookup(host: String): List<InetAddress> {
+                if (host.trimEnd('.').lowercase() != expectedHost) {
+                    throw UnknownHostException("DNS request did not match the validated host")
+                }
+                return pinned
+            }
+        }
+    }
+
+    fun resolvesToBlocked(host: String): Boolean = inspectResolution(host).blocked
 }

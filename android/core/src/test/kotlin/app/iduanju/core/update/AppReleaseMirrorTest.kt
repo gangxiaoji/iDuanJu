@@ -29,7 +29,7 @@ class AppReleaseMirrorTest {
 
     @Test fun `applies mirror prefix only to official GitHub release hosts`() {
         val api = AppRelease.API
-        val apk = "https://github.com/my-name-is-alan/iDuanJu/releases/download/v1.0.13-android/iDuanJu.apk"
+        val apk = "https://github.com/gangxiaoji/iDuanJu/releases/download/v1.0.23-android/iDuanJu-1.0.23-android.apk"
         assertEquals("https://gh-proxy.com/$api", AppRelease.applyMirror(api, "https://gh-proxy.com/"))
         assertEquals("https://gh-proxy.com/$apk", AppRelease.applyMirror(apk, "https://gh-proxy.com/"))
         assertEquals("https://other.example.com/a.apk", AppRelease.applyMirror("https://other.example.com/a.apk", "https://gh-proxy.com/"))

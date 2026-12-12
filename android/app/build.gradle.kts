@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.Test
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -26,8 +28,8 @@ android {
         applicationId = "app.iduanju"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        versionCode = if (independentApp) 123 else 122
-        versionName = if (independentApp) "1.0.23-android" else "1.0.22-android"
+        versionCode = if (independentApp) 124 else 122
+        versionName = if (independentApp) "1.0.24-android" else "1.0.22-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
@@ -204,3 +206,7 @@ dependencies {
 
 // Same self-owned Legado port fixtures used by core JVM and iOS tests.
 android.sourceSets.getByName("androidTest").assets.srcDir("../../shared/legado-port")
+
+tasks.withType<Test>().configureEach {
+    systemProperty("idj.live", providers.gradleProperty("live").orElse("").get())
+}

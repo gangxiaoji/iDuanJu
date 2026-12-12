@@ -1,6 +1,7 @@
 package app.iduanju.core.util
 
 import java.net.InetAddress
+import java.net.UnknownHostException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,6 +77,51 @@ class NetGuardTest {
         assertTrue(NetGuard.isIPLiteral("192.0.2.1"))
         assertTrue(NetGuard.isIPLiteral("[2001:4860:4860::8888]"))
         assertFalse(NetGuard.isIPLiteral("cdn.example.net"))
+    }
+
+    @Test fun dnsDiagnosticsDistinguishFailureEmptyAndNonPublicAnswersWithoutAllowingThem() {
+        try {
+            NetGuard.resolverOverride = { host -> when (host) {
+                "lookup-error.example" -> throw UnknownHostException("private resolver details")
+                "empty-answer.example" -> emptyList()
+                "private-answer.example" -> listOf("192.168.1.20")
+                "mixed-answer.example" -> listOf("8.8.8.8", "10.0.0.4")
+                else -> listOf("8.8.8.8")
+            } }
+            val lookupError = NetGuard.inspectResolution("lookup-error.example")
+            assertTrue(lookupError.blocked)
+            assertTrue(lookupError.diagnostic.contains("DNS 解析失败"))
+            assertTrue(lookupError.diagnostic.contains("UnknownHostException"))
+            assertFalse(lookupError.diagnostic.contains("private resolver details"))
+            assertFalse(lookupError.diagnostic.contains("非公网地址"))
+
+            val empty = NetGuard.inspectResolution("empty-answer.example")
+            assertTrue(empty.blocked)
+            assertEquals("DNS 返回空结果", empty.diagnostic)
+
+            val private = NetGuard.inspectResolution("private-answer.example")
+            assertTrue(private.blocked)
+            assertEquals(listOf("192.168.1.20"), private.blockedAddresses)
+            assertTrue(private.diagnostic.contains("非公网地址"))
+
+            val mixed = NetGuard.inspectResolution("mixed-answer.example")
+            assertTrue(mixed.blocked)
+            assertEquals(listOf("8.8.8.8", "10.0.0.4"), mixed.addresses)
+            assertEquals(listOf("10.0.0.4"), mixed.blockedAddresses)
+            assertTrue(mixed.diagnostic.contains("混合返回"))
+            assertTrue(mixed.diagnostic.contains("10.0.0.4"))
+            assertFalse(NetGuard.inspectResolution("public-answer.example").blocked)
+
+            val public = NetGuard.inspectResolution("public-answer.example")
+            val pinned = NetGuard.pinnedDns("public-answer.example", public)
+            assertEquals(listOf("8.8.8.8"), pinned.lookup("public-answer.example").map { it.hostAddress })
+            try {
+                pinned.lookup("different.example")
+                throw AssertionError("a pinned DNS answer must not be reused for another host")
+            } catch (_: UnknownHostException) { }
+        } finally {
+            NetGuard.resolverOverride = null
+        }
     }
 
     private fun boundaries(prefix: String): Pair<String, String> {

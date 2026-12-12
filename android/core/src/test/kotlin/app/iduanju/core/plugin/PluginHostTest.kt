@@ -8,15 +8,16 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import app.iduanju.core.util.NetGuard
+import java.net.UnknownHostException
 
 class PluginHostTest {
     private val manifestJSON = """{"schema":1,"id":"com.example.test.video","name":"Test","version":"1.0.0","author":{"name":"t"},
         "type":"video","adult":false,"minAppVersion":"1.0","entry":"main.js","permissions":{"http":["*.example.com"],"media":["cdn.example.net"],"storage":true},
         "capabilities":["home","detail","play"],"settings":[{"key":"token","name":"T","type":"secret"},{"key":"lang","name":"L","type":"select","default":"zh","options":["zh","en"]}]}"""
 
-    private fun host(): PluginHost {
+    private fun host(log: (String) -> Unit = {}): PluginHost {
         val m = PluginManifest.decode(manifestJSON)
-        return PluginHost(m, Files.createTempDirectory("plg").toFile(), secrets = { if (it == "token") "S3CRET" else null })
+        return PluginHost(m, Files.createTempDirectory("plg").toFile(), secrets = { if (it == "token") "S3CRET" else null }, log = log)
     }
 
     @After fun clearDnsTestOverride() { NetGuard.resolverOverride = null }
@@ -187,6 +188,44 @@ class PluginHostTest {
         assertFalse(h.allowed("https://127.0.0.1/"))
     }
 
+    @Test fun productionHostCheckDistinguishesDnsFailuresFromRestrictedAnswersWithoutUrlLeaks() {
+        NetGuard.resolverOverride = { host -> when (host) {
+            "lookup.example.com" -> throw UnknownHostException("resolver private detail")
+            "empty.example.com" -> emptyList()
+            "private.example.com" -> listOf("192.168.1.12")
+            "mixed.example.com" -> listOf("8.8.8.8", "10.0.0.5")
+            else -> listOf("8.8.8.8")
+        } }
+        val dnsLogs = mutableListOf<String>()
+        val h = host(dnsLogs::add)
+
+        fun rejected(url: String, code: String, phrase: String): String {
+            try {
+                h.check(url, networkHop = 1)
+                throw AssertionError("expected DNS guard to reject $url")
+            } catch (e: PluginException) {
+                assertEquals(code, e.code)
+                assertTrue(e.message.orEmpty().contains(phrase))
+                assertTrue(e.message.orEmpty().contains("第 1 跳"))
+                assertFalse(e.message.orEmpty().contains("/sensitive/path"))
+                assertFalse(e.message.orEmpty().contains("private-token"))
+                assertFalse(e.message.orEmpty().contains("resolver private detail"))
+                val logLine = dnsLogs.last()
+                assertTrue(logLine.contains("第 1 跳"))
+                assertFalse(logLine.contains("/sensitive/path"))
+                assertFalse(logLine.contains("private-token"))
+                assertFalse(logLine.contains("resolver private detail"))
+                return e.message.orEmpty()
+            }
+        }
+
+        assertTrue(rejected("https://lookup.example.com/sensitive/path?token=private-token", "E_NETWORK", "DNS 解析失败").contains("lookup.example.com"))
+        assertTrue(rejected("https://empty.example.com/sensitive/path?token=private-token", "E_NETWORK", "DNS 返回空结果").contains("empty.example.com"))
+        assertTrue(rejected("https://private.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 返回非公网地址").contains("private.example.com"))
+        assertTrue(rejected("https://mixed.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 混合返回").contains("mixed.example.com"))
+        assertEquals("https://public.example.com/ok", h.check("https://public.example.com/ok").toString())
+    }
+
     @Test fun cryptoCodecHtmlM3u8() {
         val h = host()
         fun call(n: String, a: JSONObject) = h.handle(n, a.toString())
@@ -234,6 +273,37 @@ class PluginHostTest {
         h.beginCall()
         repeat(PluginHost.MAX_REQUESTS_PER_CALL) { runCatching { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()) } }
         try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()); fail() } catch (e: PluginException) { assertEquals("E_RATE_LIMIT", e.code) }
+    }
+
+    @Test fun eachRedirectRequestUsesTheExactDnsAnswerValidatedForThatHop() {
+        val publicAnswers = mapOf(
+            "www.example.com" to listOf("8.8.8.8"),
+            "cdn.example.com" to listOf("1.1.1.1"),
+        )
+        NetGuard.resolverOverride = { host -> publicAnswers[host] ?: error("unexpected DNS host: $host") }
+        val usedAnswers = mutableListOf<Pair<String, List<String>>>()
+        val h = host()
+        h.guardedRequestFixture = { requestClient, request ->
+            val host = request.url.host
+            // Simulate DNS rebinding after validation but before the socket asks its configured resolver.
+            NetGuard.resolverOverride = { listOf("10.0.0.7") }
+            val actual = requestClient.dns.lookup(host).map { it.hostAddress.substringBefore('%') }
+            usedAnswers += host to actual
+            // Restore the next hop's public DNS before its own validation starts.
+            NetGuard.resolverOverride = { nextHost -> publicAnswers[nextHost] ?: error("unexpected DNS host: $nextHost") }
+            if (host == "www.example.com") {
+                Triple(302, mapOf("location" to "https://cdn.example.com/next"), ByteArray(0))
+            } else {
+                Triple(200, mapOf("content-type" to "text/plain"), "ok".toByteArray())
+            }
+        }
+
+        val result = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/start").toString())!!)
+        assertEquals(200, result.getInt("status"))
+        assertEquals("https://cdn.example.com/next", result.getString("url"))
+        assertEquals(listOf("www.example.com", "cdn.example.com"), usedAnswers.map { it.first })
+        assertEquals(listOf("8.8.8.8"), usedAnswers[0].second)
+        assertEquals(listOf("1.1.1.1"), usedAnswers[1].second)
     }
 
     @Test fun seasonParserHandlesSubtitleSuffixesAndSpinoffs() {

@@ -20,9 +20,22 @@ data class AppRelease(
 ) {
     val versionName get() = version.joinToString(".")
 
+    /** A release is trusted only when its tag, page and exact APK asset match the independent Android channel. */
+    fun isIndependentAndroidRelease(): Boolean {
+        val match = ANDROID_TAG.matchEntire(tag) ?: return false
+        val tagVersion = parseVersion(match.groupValues[1]) ?: return false
+        val expectedName = "iDuanJu-${tagVersion.joinToString(".")}-android.apk"
+        return version == tagVersion && apkName == expectedName &&
+            htmlUrl == "https://github.com/$REPO/releases/tag/$tag" &&
+            apkUrl == "https://github.com/$REPO/releases/download/$tag/$expectedName"
+    }
+
     companion object {
-        const val REPO = "my-name-is-alan/iDuanJu"
+        const val REPO = "gangxiaoji/iDuanJu"
+        const val APPLICATION_ID = "app.iduanju.legadoport"
+        const val SIGNER_SHA256 = "d20b0e34942ff354a4484ef73226ea7eb88c2402150e057b87dac31d600735cb"
         const val API = "https://api.github.com/repos/$REPO/releases?per_page=30"
+        private val ANDROID_TAG = Regex("""^v(\d+(?:\.\d+)*)-android$""")
         val MIRROR_PRESETS = listOf("https://gh-proxy.com/", "https://ghfast.top/")
         private val GITHUB_HOSTS = setOf(
             "github.com",
@@ -64,6 +77,13 @@ data class AppRelease(
         fun mirrorHost(mirrorPrefix: String?): String =
             mirrorPrefix?.toHttpUrlOrNull()?.host.orEmpty()
 
+        /** Redirects may stay on the configured mirror host or use a known official GitHub asset/API host. */
+        fun isAllowedUpdateRedirectHost(host: String, initialHost: String, configuredMirrorHost: String): Boolean {
+            val normalized = host.lowercase()
+            return normalized in GITHUB_HOSTS ||
+                (configuredMirrorHost.isNotBlank() && normalized == initialHost.lowercase() && normalized == configuredMirrorHost.lowercase())
+        }
+
         /** "v1.5.4-android" / "1.5.4-android" / "1.5.4" → [1, 5, 4]; null if there is no leading numeric version. */
         fun parseVersion(s: String): List<Int>? {
             val m = Regex("""^v?(\d+(?:\.\d+)*)""").find(s.trim()) ?: return null
@@ -78,6 +98,11 @@ data class AppRelease(
             return 0
         }
 
+        /** A downloaded APK must have exactly the independent package and the pinned single signer. */
+        fun acceptsApkIdentity(packageName: String?, signerSha256: Collection<String>): Boolean =
+            packageName == APPLICATION_ID &&
+                signerSha256.map { it.lowercase() }.toSet() == setOf(SIGNER_SHA256)
+
         /** True only when automatic update checks are enabled and the throttle window has elapsed. */
         fun shouldAutoCheck(
             autoCheckEnabled: Boolean,
@@ -86,7 +111,7 @@ data class AppRelease(
             intervalMs: Long,
         ): Boolean = autoCheckEnabled && (nowMs - lastCheckMs >= intervalMs)
 
-        /** All non-draft releases that carry an .apk, sorted by version descending. */
+        /** Fork-only independent Android releases, sorted by version descending. */
         fun allAndroid(json: String): List<AppRelease> {
             val arr = JSONArray(json)
             val out = mutableListOf<AppRelease>()
@@ -94,11 +119,13 @@ data class AppRelease(
                 val r = arr.optJSONObject(i) ?: continue
                 val tag = r.optString("tag_name")
                 if (r.optBoolean("draft") || tag.isBlank()) continue
-                val ver = parseVersion(tag) ?: continue
+                val tagVersion = ANDROID_TAG.matchEntire(tag)?.groupValues?.get(1) ?: continue
+                val ver = parseVersion(tagVersion) ?: continue
                 val assets = r.optJSONArray("assets") ?: continue
+                val expectedName = "iDuanJu-${ver.joinToString(".")}-android.apk"
                 val apk = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
-                    .firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) } ?: continue
-                out += AppRelease(
+                    .firstOrNull { it.optString("name") == expectedName } ?: continue
+                val release = AppRelease(
                     tag = tag, version = ver,
                     name = r.optString("name").ifBlank { tag },
                     notes = r.optString("body"),
@@ -109,11 +136,12 @@ data class AppRelease(
                     htmlUrl = r.optString("html_url"),
                     publishedAt = r.optString("published_at"),
                 )
+                if (release.isIndependentAndroidRelease()) out += release
             }
             return out.sortedWith { a, b -> compare(b.version, a.version) }
         }
 
-        /** Newest non-draft release that carries an .apk (supports both unified releases and legacy `*-android` tags). */
+        /** Newest eligible independent Android release in the fork. */
         fun newestAndroid(json: String): AppRelease? = allAndroid(json).firstOrNull()
 
         /** Strips markdown noise (headings, bold, code fences, the 校验 block) so the notes read cleanly in a dialog. */

@@ -5,11 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppReleaseTest {
-    private fun rel(tag: String, apk: Boolean = true, draft: Boolean = false) = """{"tag_name":"$tag","name":"n $tag","draft":$draft,"prerelease":true,
-        "body":"### 修复\n- **a**\n\n### 校验\n```\nSHA256 x\n```","html_url":"https://github.com/x/$tag",
-        "assets":[${if (apk) """{"name":"iDuanJu-$tag.apk","size":123,"digest":"sha256:ABCD","browser_download_url":"https://dl/$tag.apk"}""" else """{"name":"x.ipa"}"""}]}"""
+    private fun rel(
+        tag: String,
+        apk: Boolean = true,
+        draft: Boolean = false,
+        repo: String = AppRelease.REPO,
+        assetName: String? = null,
+    ): String {
+        val version = AppRelease.parseVersion(tag)?.joinToString(".") ?: "invalid"
+        val name = assetName ?: "iDuanJu-$version-android.apk"
+        return """{"tag_name":"$tag","name":"n $tag","draft":$draft,"prerelease":true,
+            "body":"### 修复\n- **a**\n\n### 校验\n```\nSHA256 x\n```","html_url":"https://github.com/$repo/releases/tag/$tag",
+            "assets":[${if (apk) """{"name":"$name","size":123,"digest":"sha256:ABCD","browser_download_url":"https://github.com/$repo/releases/download/$tag/$name"}""" else """{"name":"x.ipa"}"""}]}"""
+    }
 
     @Test fun parseAndCompare() {
+        assertEquals("https://api.github.com/repos/gangxiaoji/iDuanJu/releases?per_page=30", AppRelease.API)
         assertEquals(listOf(1, 5, 4), AppRelease.parseVersion("v1.5.4-android"))
         assertEquals(listOf(1, 5, 3), AppRelease.parseVersion("1.5.3-android"))
         assertNull(AppRelease.parseVersion("android-1"))
@@ -18,7 +29,7 @@ class AppReleaseTest {
         assertTrue(AppRelease.compare(listOf(1, 6), listOf(1, 5, 9)) > 0)
     }
 
-    @Test fun picksNewestAndroidWithApk() {
+    @Test fun picksNewestExactIndependentAndroidReleaseOnly() {
         val json = "[" + listOf(
             rel("v1.5b3-45d3971", apk = false),
             rel("v1.5.3-android"),
@@ -30,26 +41,40 @@ class AppReleaseTest {
         val r = AppRelease.newestAndroid(json)!!
         assertEquals("v1.5.4-android", r.tag)
         assertEquals("1.5.4", r.versionName)
-        assertEquals("https://dl/v1.5.4-android.apk", r.apkUrl)
+        assertEquals("https://github.com/gangxiaoji/iDuanJu/releases/download/v1.5.4-android/iDuanJu-1.5.4-android.apk", r.apkUrl)
         assertEquals("abcd", r.sha256)
+        assertTrue(r.isIndependentAndroidRelease())
         assertEquals("修复\n- a", AppRelease.plainNotes(r.notes))
     }
 
-    @Test fun picksUnifiedMultiPlatformReleaseWithApk() {
-        val unified = """{"tag_name":"v1.0.21-release","name":"i短剧 1.0.21","draft":false,"prerelease":false,
-            "body":"统一发版","html_url":"https://github.com/x/v1.0.21-release",
-            "assets":[{"name":"iDuanJu-1.0.21.ipa","size":456,"browser_download_url":"https://dl/1.0.21.ipa"},
-                      {"name":"iDuanJu-1.0.21-release-android.apk","size":789,"digest":"sha256:BEEF","browser_download_url":"https://dl/1.0.21.apk"}]}"""
-        val iosOnly = rel("v1.0.22-ios", apk = false)
-        val json = "[" + listOf(rel("v1.0.20-release-android"), unified, iosOnly).joinToString(",") + "]"
-        val r = AppRelease.newestAndroid(json)!!
-        assertEquals("v1.0.21-release", r.tag)
-        assertEquals("1.0.21", r.versionName)
-        assertEquals("https://dl/1.0.21.apk", r.apkUrl)
-        assertEquals("beef", r.sha256)
-
+    @Test fun upstreamReleaseTagsOwnersAndNonIndependentAssetsAreNeverSelected() {
+        val json = "[" + listOf(
+            rel("v1.0.24-release", repo = "my-name-is-alan/iDuanJu"),
+            rel("v1.0.24-release-android", repo = "my-name-is-alan/iDuanJu"),
+            rel("v1.0.25-android", repo = "my-name-is-alan/iDuanJu"),
+            rel("v1.0.26-android", assetName = "iDuanJu-1.0.26-release-android.apk"),
+            rel("v1.0.23-android"),
+        ).joinToString(",") + "]"
         val all = AppRelease.allAndroid(json)
-        assertEquals(listOf("v1.0.21-release", "v1.0.20-release-android"), all.map { it.tag })
+        assertEquals(listOf("v1.0.23-android"), all.map { it.tag })
+        assertEquals("gangxiaoji/iDuanJu", AppRelease.REPO)
+    }
+
+    @Test fun originalPackageAndWrongOrExtraSignersAreRejected() {
+        val signer = AppRelease.SIGNER_SHA256
+        assertTrue(AppRelease.acceptsApkIdentity("app.iduanju.legadoport", listOf(signer)))
+        assertFalse(AppRelease.acceptsApkIdentity("app.iduanju", listOf(signer)))
+        assertFalse(AppRelease.acceptsApkIdentity("app.iduanju.legadoport", listOf("00".repeat(32))))
+        assertFalse(AppRelease.acceptsApkIdentity("app.iduanju.legadoport", listOf(signer, "11".repeat(32))))
+    }
+
+    @Test fun updateRedirectHostsAreLimitedToGithubAndTheConfiguredMirror() {
+        assertTrue(AppRelease.isAllowedUpdateRedirectHost("api.github.com", "api.github.com", ""))
+        assertTrue(AppRelease.isAllowedUpdateRedirectHost("release-assets.githubusercontent.com", "github.com", ""))
+        assertFalse(AppRelease.isAllowedUpdateRedirectHost("evil.example", "github.com", ""))
+        assertTrue(AppRelease.isAllowedUpdateRedirectHost("gh-proxy.com", "gh-proxy.com", "gh-proxy.com"))
+        assertTrue(AppRelease.isAllowedUpdateRedirectHost("github.com", "gh-proxy.com", "gh-proxy.com"))
+        assertFalse(AppRelease.isAllowedUpdateRedirectHost("other-mirror.example", "gh-proxy.com", "gh-proxy.com"))
     }
 
     @Test fun noneWhenEmpty() { assertNull(AppRelease.newestAndroid("[]")) }
