@@ -751,6 +751,7 @@ export default {
     const context = await playbackContext();
     const isLogin = context.loggedIn;
     const wbiKeys = context.wbiKeys;
+    const dashEndpoint = wbiKeys ? 'wbi' : 'legacy';
     const cidMatch = !pages.length || Boolean(current);
     const firstQn = 127;
     const firstFnval = FNVAL_DASH;
@@ -761,16 +762,19 @@ export default {
     firstParams.qn = firstQn;
     firstParams.fnval = firstFnval;
     firstParams.fourk = firstFourk;
-    let firstData;
+    let firstData = {};
     try {
-      firstData = await api('/x/player/playurl?' + queryString(firstParams), 'playurl legacy qn=127 fnval=' + firstFnval + ' platform=web');
-    } catch (e) {
-      logPlayQuality(isLogin, cidMatch, 'legacy', firstQn, firstFnval, firstFourk, 'web', 0, null, false);
-      throw e;
+      const firstPath = dashEndpoint === 'wbi'
+        ? '/x/player/wbi/playurl?' + wbiQueryString(firstParams, wbiKeys)
+        : '/x/player/playurl?' + queryString(firstParams);
+      firstData = await api(firstPath, 'playurl ' + dashEndpoint + ' qn=127 fnval=' + firstFnval + ' platform=web');
+    } catch (_) {
+      logPlayQuality(isLogin, cidMatch, dashEndpoint, firstQn, firstFnval, firstFourk, 'web', 0, null, false);
+      firstData = {};
     }
     let acceptedQualities = qualityList(firstData);
     const firstDashSelections = compatibleDash(firstData, acceptedQualities, firstQn, Number(video.duration || 0));
-    logPlayQuality(isLogin, cidMatch, 'legacy', firstQn, firstFnval, firstFourk, 'web', 0, firstData, firstDashSelections.length > 0);
+    logPlayQuality(isLogin, cidMatch, dashEndpoint, firstQn, firstFnval, firstFourk, 'web', 0, firstData, firstDashSelections.length > 0);
 
     const groups = [];
     const groupsByQuality = Object.create(null);
@@ -849,30 +853,21 @@ export default {
       }
     }
 
-    const legacy80 = await probe('legacy', 80, FNVAL_DASH, 1, {});
-    includeDashSelections(legacy80.dashSelections);
-    if (!groupsByQuality['80'] && wbiKeys) {
-      const wbiTop = await probe('wbi', firstQn, firstFnval, firstFourk, {});
-      includeDashSelections(wbiTop.dashSelections);
-      const wbi80 = await probe('wbi', 80, FNVAL_DASH, 1, {});
-      includeDashSelections(wbi80.dashSelections);
-      if (!groupsByQuality['80']) {
-        const html5_80 = await probe('wbi', 80, FNVAL_DASH, 1, { platform: 'html5', high_quality: 1 });
-        includeDashSelections(html5_80.dashSelections);
-      }
-    }
+    const dash80 = await probe(dashEndpoint, 80, FNVAL_DASH, 1, {});
+    includeDashSelections(dash80.dashSelections);
 
-    // Keep the old progressive 1080P attempt only after DASH has been requested at every supported endpoint.
+    // HTML5 high-quality is MP4-only; request it only after DASH did not provide a valid 1080P track.
     if (!groupsByQuality['80']) {
-      const legacy80Mp4 = await probe('legacy', 80, FNVAL_MP4, 1, {});
-      includeQuality(legacy80Mp4.selection);
-      if (!groupsByQuality['80'] && wbiKeys) {
+      if (wbiKeys) {
         const wbi80Mp4 = await probe('wbi', 80, FNVAL_MP4, 1, {});
         includeQuality(wbi80Mp4.selection);
         if (!groupsByQuality['80']) {
           const html5_80Mp4 = await probe('wbi', 80, FNVAL_MP4, 1, { platform: 'html5', high_quality: 1 });
           includeQuality(html5_80Mp4.selection);
         }
+      } else {
+        const legacy80Mp4 = await probe('legacy', 80, FNVAL_MP4, 1, {});
+        includeQuality(legacy80Mp4.selection);
       }
     }
 

@@ -101,7 +101,7 @@ class BilibiliAuthQualityDanmakuTest {
         }
     }
 
-    @Test fun loggedInRegularAccountGets1080pFromHtml5WbiDashTracksNotMp4QualityMetadata() {
+    @Test fun loggedInRegularAccountGets1080pFromWbiDashTracksNotMp4QualityMetadata() {
         val requests = ArrayList<String>()
         val lowAccepted = listOf(64, 16)
         val highAccepted = listOf(112, 80, 64, 16)
@@ -115,10 +115,17 @@ class BilibiliAuthQualityDanmakuTest {
                     val requested = request.queryParameter("qn")!!.toInt()
                     val fnval = request.queryParameter("fnval")!!.toInt()
                     val html5HighQuality = request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
-                    if ((fnval and 16) != 0) {
-                        val accepted = if (html5HighQuality) highAccepted else lowAccepted
-                        val videoIds = if (html5HighQuality) listOf(80, 64) else listOf(64)
-                        json(JSONObject().put("code", 0).put("data", dashQuality(64, accepted, videoIds, "mp4720")))
+                    assertTrue("fixture supports only mutually exclusive MP4 fnval=1 or DASH fnval=16", fnval == 1 || fnval == 16)
+                    if (fnval == 16) {
+                        val supportedDashRequest = request.encodedPath == "/x/player/wbi/playurl" && request.queryParameter("platform") != "html5"
+                        if (!supportedDashRequest) {
+                            json(JSONObject().put("code", 0).put("data", JSONObject()
+                                .put("quality", 64).put("accept_quality", JSONArray().put(64).put(16)).put("format", "mp4720")))
+                        } else {
+                            val accepted = if (requested == 80) highAccepted else lowAccepted
+                            val videoIds = if (requested == 80) listOf(80, 64) else listOf(64)
+                            json(JSONObject().put("code", 0).put("data", dashQuality(64, accepted, videoIds, "mp4720")))
+                        }
                     } else {
                         val accepted = if (html5HighQuality) highAccepted else lowAccepted
                         val quality = if (requested in lowAccepted) requested else 64
@@ -133,13 +140,17 @@ class BilibiliAuthQualityDanmakuTest {
             val result = instance.call("play", JSONObject().put("id", "BV1234567890").put("episodeId", "24680")) as JSONObject
             val streams = result.getJSONArray("streams")
             assertEquals(listOf("1080P 高清", "720P 高清", "360P 流畅"), streamNames(streams))
-            val html5Request = requests.mapNotNull { it.toHttpUrlOrNull() }.firstOrNull {
-                it.queryParameter("qn") == "80" && it.queryParameter("platform") == "html5" && it.queryParameter("high_quality") == "1"
+            val wbiDash80 = requests.mapNotNull { it.toHttpUrlOrNull() }.firstOrNull {
+                it.encodedPath == "/x/player/wbi/playurl" && it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "16"
             }
-            assertTrue("play() must probe logged-in qn=80 through HTML5 WBI", html5Request != null)
-            assertEquals("16", html5Request?.queryParameter("fnval"))
+            assertTrue("play() must request qn=80 DASH through WBI", wbiDash80 != null)
+            assertEquals(null, wbiDash80?.queryParameter("platform"))
+            assertEquals(null, wbiDash80?.queryParameter("high_quality"))
+            assertFalse("HTML5 must never be combined with DASH fnval=16", requests.mapNotNull { it.toHttpUrlOrNull() }.any {
+                it.queryParameter("fnval") == "16" && it.queryParameter("platform") == "html5"
+            })
             assertTrue("a real qn=80 DASH representation must be retained despite quality=64/format=mp4720", logs.any {
-                it.contains("endpoint=wbi") && it.contains("qn=80, fnval=16") && it.contains("platform=html5, high_quality=1") &&
+                it.contains("endpoint=wbi") && it.contains("qn=80, fnval=16") && it.contains("platform=web, high_quality=0") &&
                     it.contains("quality=64, accept_quality=112,80,64,16, format=mp4720, compatible=true")
             })
         } finally {
@@ -162,7 +173,13 @@ class BilibiliAuthQualityDanmakuTest {
                     val fnval = request.queryParameter("fnval")!!.toInt()
                     val html5HighQuality = request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
                     val accepted = if (html5HighQuality) highAccepted else lowAccepted
-                    if ((fnval and 16) != 0) {
+                    assertTrue("fixture supports only mutually exclusive MP4 fnval=1 or DASH fnval=16", fnval == 1 || fnval == 16)
+                    if (fnval == 16) {
+                        // This endpoint combination is unsupported and must not be treated as a DASH response.
+                        if (request.queryParameter("platform") == "html5") {
+                            return@candidate json(JSONObject().put("code", 0).put("data", JSONObject()
+                                .put("quality", 64).put("accept_quality", JSONArray().put(64).put(16)).put("format", "mp4720")))
+                        }
                         json(JSONObject().put("code", 0).put("data", JSONObject()
                             .put("quality", 64).put("accept_quality", JSONArray().put(112).put(80).put(64).put(16)).put("format", "mp4720")))
                     } else {
@@ -178,14 +195,77 @@ class BilibiliAuthQualityDanmakuTest {
             val result = instance.call("play", JSONObject().put("id", "BV1234567890").put("episodeId", "24680")) as JSONObject
             assertEquals(listOf("720P 高清", "360P 流畅"), streamNames(result.getJSONArray("streams")))
             assertFalse(streamNames(result.getJSONArray("streams")).any { it.startsWith("1080P") })
-            assertTrue("the DASH probe must precede a separate HTML5 MP4 fallback", requests.any { raw ->
-                val request = raw.toHttpUrlOrNull() ?: return@any false
-                request.queryParameter("qn") == "80" && request.queryParameter("fnval") == "16" &&
-                    request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
+            val requestUrls = requests.mapNotNull { it.toHttpUrlOrNull() }
+            val dash80Index = requestUrls.indexOfFirst { it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "16" }
+            val html5Mp4Index = requestUrls.indexOfFirst {
+                it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "1" &&
+                    it.queryParameter("platform") == "html5" && it.queryParameter("high_quality") == "1"
+            }
+            assertTrue("the DASH probe must precede a separate HTML5 MP4 fallback", dash80Index >= 0 && html5Mp4Index > dash80Index)
+            assertFalse("HTML5 must never be combined with DASH fnval=16", requestUrls.any {
+                it.queryParameter("fnval") == "16" && it.queryParameter("platform") == "html5"
+            })
+            assertTrue("DASH qn=80 must be WBI without an HTML5 platform override", requestUrls.any {
+                it.encodedPath == "/x/player/wbi/playurl" && it.queryParameter("qn") == "80" &&
+                    it.queryParameter("fnval") == "16" && it.queryParameter("platform") == null
+            })
+            assertTrue("HTML5 fallback must request MP4 fnval=1", requestUrls.any {
+                it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "1" && it.queryParameter("platform") == "html5"
             })
             assertTrue("the MP4 fallback must use fnval=1 and honor returned quality=64", logs.any {
                 it.contains("endpoint=wbi") && it.contains("qn=80, fnval=1") && it.contains("platform=html5, high_quality=1") &&
                     it.contains("quality=64, accept_quality=112,80,64,16, format=mp4720, compatible=true")
+            })
+        } finally {
+            instance.close()
+        }
+    }
+
+    @Test fun failedWbiDashRequestsContinueToFnval1Mp4Fallback() {
+        val requests = ArrayList<String>()
+        val lowAccepted = listOf(64, 16)
+        val highAccepted = listOf(112, 80, 64, 16)
+        val (instance, logs) = candidate { _, url ->
+            requests += url
+            when {
+                url.contains("/x/web-interface/view?") -> json(JSONObject().put("code", 0).put("data", video()))
+                url.contains("/x/web-interface/nav") -> json(JSONObject().put("code", 0).put("data", nav(true)))
+                url.contains("/x/player/wbi/playurl?") -> {
+                    val request = url.toHttpUrlOrNull()!!
+                    val requested = request.queryParameter("qn")!!.toInt()
+                    val fnval = request.queryParameter("fnval")!!.toInt()
+                    if (fnval == 16) {
+                        Triple(503, mapOf("content-type" to "application/json"), "DASH temporarily unavailable".toByteArray())
+                    } else {
+                        assertEquals("MP4 fallback must use fnval=1", 1, fnval)
+                        val html5HighQuality = request.queryParameter("platform") == "html5" && request.queryParameter("high_quality") == "1"
+                        val accepted = if (html5HighQuality) highAccepted else lowAccepted
+                        val quality = if (requested in lowAccepted) requested else 64
+                        val format = if (quality == 64) "mp4720" else "mp4"
+                        json(JSONObject().put("code", 0).put("data", mp4Quality(quality, accepted, format)))
+                    }
+                }
+                else -> error("Unexpected playback fixture request: ${url.substringBefore('?')}")
+            }
+        }
+        try {
+            val result = instance.call("play", JSONObject().put("id", "BV1234567890").put("episodeId", "24680")) as JSONObject
+            assertEquals(listOf("720P 高清", "360P 流畅"), streamNames(result.getJSONArray("streams")))
+            val requestUrls = requests.mapNotNull { it.toHttpUrlOrNull() }
+            val dashRequests = requestUrls.filter { it.encodedPath == "/x/player/wbi/playurl" && it.queryParameter("fnval") == "16" }
+            assertEquals("both the initial and qn=80 WBI DASH requests should be attempted", listOf("127", "80"), dashRequests.map { it.queryParameter("qn") })
+            assertTrue("a WBI qn=80 MP4 request must follow DASH failures", requestUrls.any {
+                it.encodedPath == "/x/player/wbi/playurl" && it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "1"
+            })
+            assertTrue("HTML5 high quality fallback remains MP4-only", requestUrls.any {
+                it.queryParameter("qn") == "80" && it.queryParameter("fnval") == "1" &&
+                    it.queryParameter("platform") == "html5" && it.queryParameter("high_quality") == "1"
+            })
+            assertFalse("HTML5 must never be combined with DASH fnval=16", requestUrls.any {
+                it.queryParameter("fnval") == "16" && it.queryParameter("platform") == "html5"
+            })
+            assertTrue("the failed qn=80 DASH probe should be followed by the logged MP4 fallback", logs.any {
+                it.contains("endpoint=wbi") && it.contains("qn=80, fnval=1") && it.contains("platform=web, high_quality=0")
             })
         } finally {
             instance.close()

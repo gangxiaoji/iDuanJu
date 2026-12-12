@@ -222,7 +222,11 @@ class PluginVideoDashTest {
         val qn = query.queryParameter("qn")!!.toInt()
         val fnval = query.queryParameter("fnval")!!.toInt()
         val accepted = JSONArray().put(80).put(64).put(32)
-        if ((fnval and 16) != 0) {
+        if (fnval == 16 && query.queryParameter("platform") == "html5") {
+            return JSONObject().put("code", 0).put("data", JSONObject()
+                .put("quality", 64).put("accept_quality", accepted).put("format", "mp4720"))
+        }
+        if (fnval == 16) {
             val video80 = dashVideo(80, 1920, 1080, "29.970")
             val video64 = dashVideo(64, 1280, 720, "30000/1001")
             val invalidVideo32 = dashVideo(32, 852, 480, "0").put("id", 32)
@@ -233,9 +237,9 @@ class PluginVideoDashTest {
                 .put(dashAudio())
             val dash = JSONObject().put("duration", 180.0).put("minBufferTime", 1.5)
                 .put("video", JSONArray().put(video80).put(video64).put(invalidVideo32)).put("audio", audio)
-            return JSONObject().put("code", 0).put("data", JSONObject().put("quality", 80).put("accept_quality", accepted)
+            return JSONObject().put("code", 0).put("data", JSONObject().put("quality", 64).put("accept_quality", accepted)
                 .put("accept_description", JSONArray().put("1080P 高清").put("720P 高清").put("480P 清晰"))
-                .put("format", "dash").put("dash", dash))
+                .put("format", "mp4720").put("dash", dash))
         }
         val mp4 = JSONObject().put("url", "https://upos-sz-mirrorhw.bilivideo.com/fallback-$qn.mp4?sig=signed-test-value")
             .put("backup_url", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/fallback-mirror-$qn.mp4?sig=signed-test-value"))
