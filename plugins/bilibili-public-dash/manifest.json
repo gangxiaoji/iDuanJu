@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "com.cue.bilibili",
   "name": "Bilibili 公开视频（DASH 本地候选）",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "author": {
     "name": "Cue 试作",
     "contact": "本地原型"
