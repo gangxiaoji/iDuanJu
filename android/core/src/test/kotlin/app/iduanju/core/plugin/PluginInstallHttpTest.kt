@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PluginInstallHttpTest {
@@ -32,5 +33,12 @@ class PluginInstallHttpTest {
             }
             assertEquals("插件 TLS 客户端仅支持 HTTPS 默认端口", error.message)
         }
+    }
+
+    @Test fun `update client follows HTTPS redirects but never downgrades to HTTP`() {
+        val update = PluginInstallHttp.updateClient
+
+        assertTrue(update.followRedirects)
+        assertFalse(update.followSslRedirects)
     }
 }

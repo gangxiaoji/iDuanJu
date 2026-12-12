@@ -3,6 +3,7 @@ package app.iduanju.core.plugin
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.*
 import app.iduanju.core.util.Base64Codec
+import app.iduanju.core.util.BilibiliDashNetGuard
 import app.iduanju.core.util.ContentFilter
 import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
@@ -310,11 +311,16 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     fun resolve(ep: HGEpisode): HGResolvedVideo {
         val (_, sidRaw, eid) = parseEp(ep.vid) ?: throw ProviderException.invalid("插件剧集 id 无效")
         val o = inst.call("play", JSONObject().put("line", ep.page ?: "").put("episodeId", eid).put("id", sidRaw)) as? JSONObject ?: JSONObject()
-        val streams = PluginOut.objs(o.opt("streams"), 12).mapIndexedNotNull { i, st ->
+        val rawStreams = PluginOut.objs(o.opt("streams"), 12)
+        val pluginStreamCandidates = rawStreams.count { st ->
+            PluginOut.s(st.opt("url"), 2000).isNotEmpty() ||
+                (PluginOut.s(st.opt("format"), 20) == "dash" && st.optJSONObject("dash") != null)
+        }
+        val streams = rawStreams.mapIndexedNotNull { i, st ->
             val rawUrl = PluginOut.url(st.opt("url"))
-            val rawFormat = PluginOut.s(st.opt("format"), 20).lowercase()
-            val fmt = rawFormat.ifEmpty { if (rawUrl.lowercase().contains(".m3u8")) "hls" else "mp4" }
-            if (fmt == "dash") {
+            val rawFormat = PluginOut.s(st.opt("format"), 20)
+            val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
+            if (fmt == "dash" && pid == "com.cue.bilibili") {
                 val dash = parseDashInfo(st.optJSONObject("dash"), skipDns = inst.host.fixture != null)
                 if (dash == null) {
                     inst.host.log("✕ 丢弃无效 DASH 轨道")
@@ -368,7 +374,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
             HGStream("p$i", PluginOut.s(st.opt("name"), 40).ifEmpty { host }, u, key = key, kind = kind, headers = h, hlsManifest = inlineManifest)
         }
-        val first = streams.firstOrNull() ?: throw ProviderException.upstream("插件没有返回可播放的公网 HTTPS 地址")
+        val first = streams.firstOrNull() ?: throw ProviderException.upstream(
+            if (pluginStreamCandidates == 0) "插件 play() 未返回流地址"
+            else "插件返回的流地址被宿主校验拒绝",
+        )
         return HGResolvedVideo(ep.vid, first.url, streams = streams, expiresAt = o.optLong("expiresAt"),
             danmaku = PluginOut.url(o.opt("danmaku")).ifEmpty { null })
     }
@@ -566,7 +575,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val host = uri.host ?: return false
             return uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null &&
                 (uri.port == -1 || uri.port == 443) && !NetGuard.isIPLiteral(host) &&
-                (skipDns || !NetGuard.resolvesToBlocked(host))
+                (skipDns || !BilibiliDashNetGuard.resolvesToBlocked(host))
         }
 
         private fun validByteRange(value: String): Boolean {

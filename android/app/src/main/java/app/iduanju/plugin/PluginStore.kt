@@ -718,16 +718,11 @@ class PluginStore(private val ctx: Context,
             var next=url
             for(hop in 0..5){
                 val u=checkedDownloadURL(next)
-                val resolution = if (!allowInsecureURLs) {
-                    val result = app.iduanju.core.util.LegacyNetGuard.inspectResolution(u.host)
-                    if (result.lookupFailed) throw PluginException("E_NETWORK", "下载第 ${hop + 1} 跳（${u.host}）DNS 解析失败：${result.diagnostic}")
-                    if (result.blocked) throw PluginException("E_PERMISSION", "下载第 ${hop + 1} 跳（${u.host}）已拦截：${result.diagnostic}")
-                    result
-                } else null
+                if (!allowInsecureURLs && app.iduanju.core.util.NetGuard.resolvesToBlocked(u.host))
+                    throw PluginException("E_INSTALL", "插件/订阅地址解析到本机或内网，已拦截")
                 val requestClient = client.newBuilder()
                     .followRedirects(false)
                     .followSslRedirects(false)
-                    .apply { if (resolution != null) dns(app.iduanju.core.util.LegacyNetGuard.pinnedDns(u.host, resolution)) }
                     .build()
                 val request = okhttp3.Request.Builder().url(u).build()
                 requestObserver?.invoke(requestClient, request)

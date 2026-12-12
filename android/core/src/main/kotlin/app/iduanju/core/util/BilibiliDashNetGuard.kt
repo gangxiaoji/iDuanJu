@@ -1,0 +1,87 @@
+package app.iduanju.core.util
+
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+
+/** Strict address policy used only for the structured Bilibili DASH/1080p path. */
+object BilibiliDashNetGuard {
+    private data class Cidr(val network: ByteArray, val prefixBits: Int) {
+        fun contains(address: ByteArray): Boolean {
+            if (address.size != network.size) return false
+            val fullBytes = prefixBits / 8
+            val remainingBits = prefixBits % 8
+            for (i in 0 until fullBytes) if (address[i] != network[i]) return false
+            if (remainingBits != 0) {
+                val mask = (0xff shl (8 - remainingBits)) and 0xff
+                if (((address[fullBytes].toInt() and 0xff) and mask) != ((network[fullBytes].toInt() and 0xff) and mask)) return false
+            }
+            return true
+        }
+    }
+
+    private fun cidr(value: String): Cidr {
+        val addressText = value.substringBefore('/')
+        val resolved = InetAddress.getByName(addressText).address
+        val bytes = if (addressText.contains(':') && resolved.size == 4) {
+            ByteArray(16).apply {
+                this[10] = 0xff.toByte()
+                this[11] = 0xff.toByte()
+                resolved.copyInto(this, 12)
+            }
+        } else resolved
+        val bits = value.substringAfter('/').toInt()
+        require(bits in 0..bytes.size * 8) { "invalid CIDR: $value" }
+        return Cidr(bytes, bits)
+    }
+
+    private val ipv4Special = listOf(
+        "0.0.0.0/8", "0.0.0.0/32", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+        "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.0.0/29", "192.0.0.8/32",
+        "192.0.0.9/32", "192.0.0.10/32", "192.0.0.170/32", "192.0.0.171/32", "192.0.2.0/24",
+        "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.88.99.2/32", "192.168.0.0/16",
+        "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+        "255.255.255.255/32", "224.0.0.0/4",
+    ).map(::cidr)
+
+    private val ipv6Special = listOf(
+        "::1/128", "::/128", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64",
+        "100:0:0:1::/64", "2001::/23", "2001::/32", "2001:1::1/128", "2001:1::2/128",
+        "2001:1::3/128", "2001:2::/48", "2001:3::/32", "2001:4:112::/48", "2001:10::/28",
+        "2001:20::/28", "2001:30::/28", "2001:db8::/32", "2002::/16", "2620:4f:8000::/48",
+        "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10",
+    ).map(::cidr)
+
+    /** Strict global-unicast check reserved for validated Bilibili DASH track URLs. */
+    fun isBlockedIP(ip: String): Boolean {
+        val text = ip.trim().trim('[', ']')
+        if (text.isEmpty() || '%' in text) return true
+        val address = try { InetAddress.getByName(text) } catch (_: Exception) { return true }
+        if (':' in text && address !is Inet6Address) return true
+        val bytes = address.address
+        return when {
+            address is Inet4Address && bytes.size == 4 -> {
+                val first = bytes[0].toInt() and 0xff
+                first !in 1..223 || ipv4Special.any { it.contains(bytes) }
+            }
+            address is Inet6Address && bytes.size == 16 -> {
+                val first = bytes[0].toInt() and 0xff
+                (first and 0xe0) != 0x20 || ipv6Special.any { it.contains(bytes) }
+            }
+            else -> true
+        }
+    }
+
+    /** The DASH parser fails closed if DNS cannot prove a public track destination. */
+    fun resolvesToBlocked(host: String): Boolean {
+        val normalized = host.trimEnd('.').lowercase()
+        if (normalized == "localhost" || normalized.endsWith(".localhost") || normalized.endsWith(".local")) return true
+        val addresses = try {
+            NetGuard.resolverOverride?.invoke(normalized)
+                ?: InetAddress.getAllByName(normalized).map { it.hostAddress ?: "" }
+        } catch (_: Exception) {
+            return true
+        }
+        return addresses.isEmpty() || addresses.any(::isBlockedIP)
+    }
+}

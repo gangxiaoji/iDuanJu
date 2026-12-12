@@ -77,13 +77,6 @@ data class AppRelease(
         fun mirrorHost(mirrorPrefix: String?): String =
             mirrorPrefix?.toHttpUrlOrNull()?.host.orEmpty()
 
-        /** Redirects may stay on the configured mirror host or use a known official GitHub asset/API host. */
-        fun isAllowedUpdateRedirectHost(host: String, initialHost: String, configuredMirrorHost: String): Boolean {
-            val normalized = host.lowercase()
-            return normalized in GITHUB_HOSTS ||
-                (configuredMirrorHost.isNotBlank() && normalized == initialHost.lowercase() && normalized == configuredMirrorHost.lowercase())
-        }
-
         /** "v1.5.4-android" / "1.5.4-android" / "1.5.4" → [1, 5, 4]; null if there is no leading numeric version. */
         fun parseVersion(s: String): List<Int>? {
             val m = Regex("""^v?(\d+(?:\.\d+)*)""").find(s.trim()) ?: return null

@@ -8,7 +8,6 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import app.iduanju.core.util.NetGuard
-import java.net.UnknownHostException
 
 class PluginHostTest {
     private val manifestJSON = """{"schema":1,"id":"com.example.test.video","name":"Test","version":"1.0.0","author":{"name":"t"},
@@ -190,48 +189,41 @@ class PluginHostTest {
         assertFalse(h.allowed("https://127.0.0.1/"))
     }
 
-    @Test fun productionHostCheckDistinguishesDnsFailuresFromRestrictedAnswersWithoutUrlLeaks() {
+    @Test fun productionHostCheckMatchesV1022DnsSemantics() {
         NetGuard.resolverOverride = { host -> when (host) {
-            "lookup.example.com" -> throw UnknownHostException("resolver private detail")
+            // The production resolver maps lookup failures to an empty result before applying this guard.
+            "lookup.example.com" -> emptyList()
             "empty.example.com" -> emptyList()
             "private.example.com" -> listOf("192.168.1.12")
             "mixed.example.com" -> listOf("8.8.8.8", "10.0.0.5")
+            "fake.example.com" -> listOf("198.18.3.175")
             else -> listOf("8.8.8.8")
         } }
-        val dnsLogs = mutableListOf<String>()
-        val h = host(dnsLogs::add)
+        val h = host()
 
-        fun rejected(url: String, code: String, phrase: String): String {
+        fun rejected(url: String): String {
             try {
-                h.check(url, networkHop = 1)
-                throw AssertionError("expected DNS guard to reject $url")
+                h.check(url)
+                throw AssertionError("expected the old private-address blocklist to reject $url")
             } catch (e: PluginException) {
-                assertEquals(code, e.code)
-                assertTrue(e.message.orEmpty().contains(phrase))
-                assertTrue(e.message.orEmpty().contains("第 1 跳"))
-                assertFalse(e.message.orEmpty().contains("/sensitive/path"))
-                assertFalse(e.message.orEmpty().contains("private-token"))
-                assertFalse(e.message.orEmpty().contains("resolver private detail"))
-                val logLine = dnsLogs.last()
-                assertTrue(logLine.contains("第 1 跳"))
-                assertFalse(logLine.contains("/sensitive/path"))
-                assertFalse(logLine.contains("private-token"))
-                assertFalse(logLine.contains("resolver private detail"))
+                assertEquals("E_PERMISSION", e.code)
+                assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
                 return e.message.orEmpty()
             }
         }
 
-        assertTrue(rejected("https://lookup.example.com/sensitive/path?token=private-token", "E_NETWORK", "DNS 解析失败").contains("lookup.example.com"))
-        assertTrue(rejected("https://empty.example.com/sensitive/path?token=private-token", "E_NETWORK", "DNS 返回空结果").contains("empty.example.com"))
-        assertTrue(rejected("https://private.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 返回非公网地址").contains("private.example.com"))
-        assertTrue(rejected("https://mixed.example.com/sensitive/path?token=private-token", "E_PERMISSION", "DNS 混合返回").contains("mixed.example.com"))
+        assertEquals("https://fake.example.com/video", h.check("https://fake.example.com/video").toString())
+        assertEquals("https://empty.example.com/video", h.check("https://empty.example.com/video").toString())
+        assertEquals("https://lookup.example.com/video", h.check("https://lookup.example.com/video").toString())
+        assertTrue(rejected("https://private.example.com/private/path?token=secret").contains("private.example.com"))
+        assertTrue(rejected("https://mixed.example.com/private/path?token=secret").contains("mixed.example.com"))
         assertEquals("https://public.example.com/ok", h.check("https://public.example.com/ok").toString())
     }
 
-    @Test fun readingSnssdkFakeIpPassesLegacyGuardWithoutVpnGateAndKeepsOtherGuards() {
+    @Test fun readingSnssdkFakeIpReachesProductionHostBoundaryAndOldPrivateGuardsRemain() {
         NetGuard.resolverOverride = { host -> when (host) {
             "reading.snssdk.com" -> listOf("198.18.3.175")
-            "mixed.example.com" -> listOf("198.18.3.175", "10.0.0.7")
+            "fake-private-host-regression.example.com" -> listOf("198.18.3.175", "10.0.0.7")
             "public-mixed.example.com" -> listOf("198.18.3.175", "8.8.8.8")
             "private.example.com" -> listOf("192.168.1.12")
             else -> listOf("8.8.8.8")
@@ -241,21 +233,15 @@ class PluginHostTest {
         )
         val h = PluginHost(manifest, Files.createTempDirectory("plg-fake-dns").toFile())
         val requestedHosts = mutableListOf<String>()
-        h.guardedRequestFixture = { client, request ->
+        h.guardedRequestFixture = { _, request ->
             requestedHosts += request.url.host
-            val expected = if (request.url.host == "public-mixed.example.com") {
-                listOf("198.18.3.175", "8.8.8.8")
-            } else {
-                listOf("198.18.3.175")
-            }
-            assertEquals(expected, client.dns.lookup(request.url.host).map { it.hostAddress.substringBefore('%') })
             Triple(200, emptyMap(), "ok".toByteArray())
         }
 
         val page = JSONObject(h.handle("http.request", JSONObject().put("url", "https://reading.snssdk.com/video/page").toString())!!)
         assertEquals(200, page.getInt("status"))
         assertEquals(listOf("reading.snssdk.com"), requestedHosts)
-        assertFalse("v1.0.22 plugin guard does not block 198.18/15 DNS answers", app.iduanju.core.util.LegacyNetGuard.isBlockedIP("198.18.3.175"))
+        assertFalse("v1.0.22 plugin guard does not block 198.18/15 DNS answers", NetGuard.isBlockedIP("198.18.3.175"))
 
         val publicMixed = JSONObject(h.handle("http.request", JSONObject().put("url", "https://public-mixed.example.com/page").toString())!!)
         assertEquals(200, publicMixed.getInt("status"))
@@ -268,16 +254,16 @@ class PluginHostTest {
             assertEquals("E_PERMISSION", e.code)
         }
         try {
-            h.check("https://mixed.example.com/page")
+            h.check("https://fake-private-host-regression.example.com/page")
             fail("a Fake-IP answer mixed with a legacy-blocked private target must remain blocked")
         } catch (e: PluginException) {
             assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("10.0.0.7"))
+            assertTrue(e.message.orEmpty().contains("fake-private-host-regression.example.com"))
+            assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
         }
 
-        h.guardedRequestFixture = { client, request ->
+        h.guardedRequestFixture = { _, request ->
             requestedHosts += request.url.host
-            assertEquals("198.18.3.175", client.dns.lookup(request.url.host).single().hostAddress.substringBefore('%'))
             Triple(302, mapOf("location" to "https://private.example.com/secret"), ByteArray(0))
         }
         try {
@@ -285,7 +271,7 @@ class PluginHostTest {
             fail("private redirect DNS must remain blocked")
         } catch (e: PluginException) {
             assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("192.168.1.12"))
+            assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
         }
         assertFalse("private redirect destination must never reach the HTTP boundary", requestedHosts.contains("private.example.com"))
     }
@@ -339,35 +325,35 @@ class PluginHostTest {
         try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()); fail() } catch (e: PluginException) { assertEquals("E_RATE_LIMIT", e.code) }
     }
 
-    @Test fun eachRedirectRequestUsesTheExactDnsAnswerValidatedForThatHop() {
-        val publicAnswers = mapOf(
-            "www.example.com" to listOf("8.8.8.8"),
-            "cdn.example.com" to listOf("1.1.1.1"),
-        )
-        NetGuard.resolverOverride = { host -> publicAnswers[host] ?: error("unexpected DNS host: $host") }
-        val usedAnswers = mutableListOf<Pair<String, List<String>>>()
-        val h = host()
-        h.guardedRequestFixture = { requestClient, request ->
-            val host = request.url.host
-            // Simulate DNS rebinding after validation but before the socket asks its configured resolver.
-            NetGuard.resolverOverride = { listOf("10.0.0.7") }
-            val actual = requestClient.dns.lookup(host).map { it.hostAddress.substringBefore('%') }
-            usedAnswers += host to actual
-            // Restore the next hop's public DNS before its own validation starts.
-            NetGuard.resolverOverride = { nextHost -> publicAnswers[nextHost] ?: error("unexpected DNS host: $nextHost") }
-            if (host == "www.example.com") {
-                Triple(302, mapOf("location" to "https://cdn.example.com/next"), ByteArray(0))
-            } else {
-                Triple(200, mapOf("content-type" to "text/plain"), "ok".toByteArray())
+    @Test fun redirectDestinationIsRecheckedUsingV1022DnsPolicyWithoutPinnedResolution() {
+        val source = "redirect-source-regression.example.com"
+        val privateTarget = "redirect-private-regression.example.com"
+        val lookups = mutableListOf<String>()
+        NetGuard.resolverOverride = { host ->
+            lookups += host
+            when (host) {
+                source -> listOf("8.8.8.8")
+                privateTarget -> listOf("10.0.0.7")
+                else -> listOf("8.8.8.8")
             }
         }
+        val h = host()
+        val requestedHosts = mutableListOf<String>()
+        h.guardedRequestFixture = { _, request ->
+            requestedHosts += request.url.host
+            Triple(302, mapOf("location" to "https://$privateTarget/next"), ByteArray(0))
+        }
 
-        val result = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/start").toString())!!)
-        assertEquals(200, result.getInt("status"))
-        assertEquals("https://cdn.example.com/next", result.getString("url"))
-        assertEquals(listOf("www.example.com", "cdn.example.com"), usedAnswers.map { it.first })
-        assertEquals(listOf("8.8.8.8"), usedAnswers[0].second)
-        assertEquals(listOf("1.1.1.1"), usedAnswers[1].second)
+        try {
+            h.handle("http.request", JSONObject().put("url", "https://$source/start").toString())
+            fail("a redirect to a host resolving only to a blocked private address must be rejected")
+        } catch (e: PluginException) {
+            assertEquals("E_PERMISSION", e.code)
+            assertTrue(e.message.orEmpty().contains(privateTarget))
+        }
+        assertEquals(listOf(source), requestedHosts)
+        assertTrue("the original host is checked", lookups.contains(source))
+        assertTrue("the redirect host is checked before a second request", lookups.contains(privateTarget))
     }
 
     @Test fun seasonParserHandlesSubtitleSuffixesAndSpinoffs() {

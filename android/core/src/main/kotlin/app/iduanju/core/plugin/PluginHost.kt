@@ -299,24 +299,7 @@ class PluginHost(
 
     private fun perm(m: String) = PluginException("E_PERMISSION", m)
 
-    private fun checkedResolution(host: String, networkHop: Int? = null): app.iduanju.core.util.LegacyNetGuard.DnsResolution {
-        val result = app.iduanju.core.util.LegacyNetGuard.inspectResolution(host)
-        val hopLabel = networkHop?.let { "第 ${it} 跳（$host）" } ?: host
-        if (result.lookupFailed) {
-            log("✕ DNS 解析失败 $hopLabel · ${result.diagnostic}")
-            throw PluginException("E_NETWORK", "$hopLabel：${result.diagnostic}")
-        }
-        if (result.blocked) {
-            log("✕ DNS 拦截 $hopLabel · ${result.diagnostic}")
-            throw PluginException("E_PERMISSION", "$hopLabel：${result.diagnostic}；为保护连接已拦截")
-        }
-        return result
-    }
-
-    private data class CheckedTarget(val url: HttpUrl, val resolution: app.iduanju.core.util.LegacyNetGuard.DnsResolution?)
-
-    /** Keep the accepted DNS answer attached to the URL until the exact request client is built. */
-    private fun checkedTarget(u: String, promptIfBlocked: Boolean = true, networkHop: Int? = null): CheckedTarget {
+    fun check(u: String, promptIfBlocked: Boolean = true): HttpUrl {
         val url = u.toHttpUrlOrNull() ?: throw perm("地址无效")
         if (url.scheme != "https" && url.scheme != "http") throw perm("只允许 http/https")
         if(url.username.isNotEmpty()||url.password.isNotEmpty())throw perm("网址不可携带凭证")
@@ -324,17 +307,12 @@ class PluginHost(
         if (NetGuard.isIPLiteral(host)) throw perm("不允许直接访问 IP：$host")
         if (url.port != 443 && url.port != 80) throw perm("不允许非标准端口：$host:${url.port}")
         if (!policy.allows(host)) {
-            if (!promptIfBlocked) {
-                throw perm("域名未授权：$host")
-            }
-            if (fixture == null) checkedResolution(host, networkHop)
-            if (!ensureHttpDomainAllowed(host, skipDns = true)) throw perm("域名未授权：$host")
+            if (!promptIfBlocked) throw perm("域名未授权：$host")
+            if (!ensureHttpDomainAllowed(host)) throw perm("域名未授权：$host")
         }
-        val resolution = if (fixture == null) checkedResolution(host, networkHop) else null
-        return CheckedTarget(url, resolution)
+        if (fixture == null && NetGuard.resolvesToBlocked(host)) throw perm("$host 解析到本机/内网地址，已拦截")
+        return url
     }
-    fun check(u: String, promptIfBlocked: Boolean = true, networkHop: Int? = null): HttpUrl =
-        checkedTarget(u, promptIfBlocked, networkHop).url
     fun allowed(u: String) = try { check(u, promptIfBlocked = false); true } catch (_: Exception) { false }
 
     private fun rateLimit() {
@@ -499,8 +477,7 @@ class PluginHost(
     // ---- http ----
     private fun httpRequest(a: JSONObject): JSONObject {
         if (++requestsThisCall > MAX_REQUESTS_PER_CALL) throw PluginException("E_RATE_LIMIT", "单次调用最多 $MAX_REQUESTS_PER_CALL 个请求")
-        var checked = checkedTarget(secretsIn(a.optString("url")), networkHop = 1)
-        var url = checked.url
+        var url = check(secretsIn(a.optString("url")))
         val method = a.optString("method", "GET").uppercase()
         val headers = LinkedHashMap<String, String>()
         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
@@ -538,10 +515,7 @@ class PluginHost(
                 headers.forEach { (k, v) -> rb.header(k, v) }
                 if (bd != null || m == "POST" || m == "PUT" || m == "PATCH") rb.method(m, (bd ?: ByteArray(0)).toRequestBody(ctype?.toMediaTypeOrNull())) else rb.method(m, null)
                 try {
-                    val client = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
-                    val requestClient = if (checked.resolution != null) {
-                        client.newBuilder().dns(app.iduanju.core.util.LegacyNetGuard.pinnedDns(url.host, checked.resolution)).build()
-                    } else client
+                    val requestClient = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
                     val request = rb.build()
                     guardedRequestFixture?.invoke(requestClient, request) ?: requestClient.newCall(request).execute().use { r ->
                             val bytes = r.body?.byteStream()?.use { s -> readCapped(s, MAX_BODY + 1) } ?: ByteArray(0)
@@ -556,11 +530,11 @@ class PluginHost(
             val loc = hdrs["location"]
             if (follow && status in 300..399 && loc != null && hops < 10) {
                 val next = url.resolve(loc) ?: throw PluginException("E_NETWORK", "跳转地址无效")
-                try { checked = checkedTarget(next.toString(), networkHop = hops + 2) } catch (e: PluginException) {
+                try { url = check(next.toString()) } catch (e: PluginException) {
                     log("✕ 跳转被拦截 ${url.host} → ${next.host} · ${e.message}")
                     throw e
                 }
-                url = checked.url; hops++
+                hops++
                 if (status == 303 || ((status == 301 || status == 302) && m == "POST")) { m = "GET"; bd = null }
                 continue
             }
@@ -572,7 +546,7 @@ class PluginHost(
                     if (handler(url.toString())) {
                         retriedCf = true
                         headers["User-Agent"] = learnedUA ?: DEFAULT_UA
-                        checked = checkedTarget(url.toString(), networkHop = hops + 1)
+                        url = check(url.toString())
                         continue
                     }
                     throw PluginException("E_CF_REQUIRED", "已取消站点验证")

@@ -13,7 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import app.iduanju.core.plugin.PluginInstallHttp
 import app.iduanju.core.update.AppRelease
-import app.iduanju.core.util.NetGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -41,43 +40,10 @@ class AppUpdater(private val ctx: Context) {
     private val dir get() = File(ctx.cacheDir, "updates").apply { mkdirs() }
     private val isIndependentPackage get() = ctx.packageName == AppRelease.APPLICATION_ID
 
-    /** Follow redirects manually so every GitHub/mirror hop is host-checked and DNS-pinned first. */
+    /** Keep the v1.0.22 update client transport behavior; Release metadata and APK identity are checked separately. */
     private fun executeUpdateRequest(startUrl: String, requestFor: (HttpUrl) -> Request): Response {
         val initial = startUrl.toHttpUrlOrNull() ?: throw IOException("更新地址无效")
-        val initialHost = initial.host.lowercase()
-        val mirrorHost = AppRelease.mirrorHost(mirrorPrefix).lowercase()
-        if (!AppRelease.isAllowedUpdateRedirectHost(initialHost, initialHost, mirrorHost)) {
-            throw IOException("更新来源主机不在 GitHub/已配置镜像范围内")
-        }
-        var next = initial.toString()
-        for (hop in 0..5) {
-            val url = next.toHttpUrlOrNull() ?: throw IOException("更新跳转地址无效")
-            if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) {
-                throw IOException("第 ${hop + 1} 跳（${url.host}）不是无凭证的 HTTPS:443 地址")
-            }
-            if (!AppRelease.isAllowedUpdateRedirectHost(url.host, initialHost, mirrorHost)) {
-                throw IOException("第 ${hop + 1} 跳（${url.host}）不在 GitHub/已配置镜像允许列表")
-            }
-            val resolution = NetGuard.inspectResolution(url.host)
-            if (resolution.blocked) {
-                throw IOException("第 ${hop + 1} 跳（${url.host}）${resolution.diagnostic}；为保护连接已拦截")
-            }
-            val pinnedClient = http.newBuilder()
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .dns(NetGuard.pinnedDns(url.host, resolution))
-                .build()
-            val response = pinnedClient.newCall(requestFor(url)).execute()
-            val location = response.header("Location")
-            if (response.code in 300..399 && location != null) {
-                response.close()
-                if (hop == 5) throw IOException("更新链接跳转次数过多")
-                next = url.resolve(location)?.toString() ?: throw IOException("更新跳转地址无效")
-                continue
-            }
-            return response
-        }
-        throw IOException("更新链接跳转次数过多")
+        return http.newCall(requestFor(initial)).execute()
     }
 
     /** Release shown in the update dialog (null = no dialog). */

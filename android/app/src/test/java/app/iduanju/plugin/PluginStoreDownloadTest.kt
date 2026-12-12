@@ -2,6 +2,7 @@ package app.iduanju.plugin
 
 import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.util.NetGuard
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -12,10 +13,10 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.net.UnknownHostException
 
 class PluginStoreDownloadTest {
     @After fun resetGuardState() {
@@ -53,56 +54,49 @@ class PluginStoreDownloadTest {
         assertEquals("0.1.15", JSONObject(downloaded).getJSONArray("plugins").getJSONObject(0).getString("version"))
     }
 
-    @Test fun lookupFailureIsDistinctFailClosedAndDoesNotLeakPathOrQuery() {
+    @Test fun emptyDnsAndResolverFailureFollowV1022InsteadOfFailClosed() {
+        val urls = listOf("empty-answer.download-test.example", "resolver-error.download-test.example")
+        val body = "{}"
+        for (host in urls) {
+            var requests = 0
+            NetGuard.resolverOverride = { requested ->
+                assertEquals(host, requested)
+                // Production DNS failures are converted to empty lists before NetGuard applies its old policy.
+                emptyList()
+            }
+            val downloaded = PluginStore.download("https://$host/subscription.json", client { request ->
+                requests++
+                response(request, 200, body)
+            }) { requestClient, request ->
+                assertSame("the production downloader keeps ordinary OkHttp DNS", Dns.SYSTEM, requestClient.dns)
+                assertFalse("redirects remain manually checked per hop", requestClient.followRedirects)
+                assertEquals(host, request.url.host)
+            }
+            assertEquals(body, downloaded)
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test fun mixedPublicPrivateAnswersRemainBlockedByTheOldAddressBlocklist() {
+        NetGuard.resolverOverride = { host ->
+            assertEquals("mixed.example.com", host)
+            listOf("8.8.8.8", "10.1.2.3")
+        }
         var requests = 0
-        NetGuard.resolverOverride = { throw UnknownHostException("resolver secret") }
         try {
-            PluginStore.download("https://api.bilibili.com/private/path?token=secret-token", client { request ->
+            PluginStore.download("https://mixed.example.com/subscription?token=secret", client { request ->
                 requests++
                 response(request, 200, "{}")
             })
-            throw AssertionError("DNS failure must stop the request")
+            throw AssertionError("a private DNS answer remains blocked")
         } catch (e: PluginException) {
-            assertEquals("E_NETWORK", e.code)
-            assertTrue(e.message.orEmpty().contains("DNS 解析失败"))
-            assertTrue(e.message.orEmpty().contains("api.bilibili.com"))
-            assertFalse(e.message.orEmpty().contains("private/path"))
-            assertFalse(e.message.orEmpty().contains("secret-token"))
-            assertFalse(e.message.orEmpty().contains("resolver secret"))
+            assertEquals("E_INSTALL", e.code)
+            assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
         }
         assertEquals(0, requests)
     }
 
-    @Test fun emptyDnsAnswerAndMixedPublicPrivateAnswersRemainBlocked() {
-        NetGuard.resolverOverride = { host ->
-            when (host) {
-                "empty.example.com" -> emptyList()
-                "mixed.example.com" -> listOf("8.8.8.8", "10.1.2.3")
-                else -> listOf("8.8.8.8")
-            }
-        }
-        for ((host, code, diagnostic) in listOf(
-            Triple("empty.example.com", "E_NETWORK", "DNS 返回空结果"),
-            Triple("mixed.example.com", "E_PERMISSION", "DNS 混合返回"),
-        )) {
-            var requests = 0
-            try {
-                PluginStore.download("https://$host/subscription?token=secret", client { request ->
-                    requests++
-                    response(request, 200, "{}")
-                })
-                throw AssertionError("$host must be rejected")
-            } catch (e: PluginException) {
-                assertEquals(code, e.code)
-                assertTrue(e.message.orEmpty().contains(diagnostic))
-                assertFalse(e.message.orEmpty().contains("/subscription"))
-                assertFalse(e.message.orEmpty().contains("secret"))
-            }
-            assertEquals(0, requests)
-        }
-    }
-
-    @Test fun legacyFakeIpDownloadNeedsNoVpnGateAndEachRequestPinsItsDnsAnswer() {
+    @Test fun fakeIpDownloadNeedsNoVpnGateOrDnsPinning() {
         val url = "https://fake-ip-test.example.com/subscription.json"
         var lookups = 0
         var requests = 0
@@ -121,36 +115,20 @@ class PluginStoreDownloadTest {
             response(request, 200, body)
         }
 
-        var firstPin = emptyList<String>()
+        var requestPrepared = false
         val downloaded = PluginStore.download(url, testClient) { requestClient, request ->
-            firstPin = requestClient.dns.lookup(request.url.host).map { it.hostAddress?.substringBefore('%').orEmpty() }
+            requestPrepared = true
+            assertSame(Dns.SYSTEM, requestClient.dns)
+            assertEquals("fake-ip-test.example.com", request.url.host)
         }
         assertEquals(body, downloaded)
-        assertEquals(listOf("198.18.3.175"), firstPin)
+        assertTrue(requestPrepared)
         assertEquals(1, lookups)
         assertEquals(1, requests)
-        assertFalse("v1.0.22 plugin guard does not block the benchmark range", app.iduanju.core.util.LegacyNetGuard.isBlockedIP("198.18.3.175"))
-
-        var secondPin = emptyList<String>()
-        assertEquals(body, PluginStore.download(url, testClient) { requestClient, request ->
-            secondPin = requestClient.dns.lookup(request.url.host).map { it.hostAddress?.substringBefore('%').orEmpty() }
-        })
-        assertEquals(listOf("198.18.3.175", "8.8.8.8"), secondPin)
-        assertEquals(2, lookups)
-        assertEquals(2, requests)
-
-        try {
-            PluginStore.download(url, testClient)
-            throw AssertionError("a private rebinding remains blocked by the v1.0.22 address policy")
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("10.0.0.9"))
-        }
-        assertEquals(3, lookups)
-        assertEquals("private rebinding must not reach the downloader", 2, requests)
+        assertFalse("v1.0.22 plugin guard does not block the benchmark range", NetGuard.isBlockedIP("198.18.3.175"))
     }
 
-    @Test fun pinnedFakeIpIsAvailableAtTheProductionRequestBoundaryWithoutVpnState() {
+    @Test fun fakeIpIsAvailableAtTheProductionRequestBoundaryWithoutVpnState() {
         val url = "https://socket-time.fake-ip.example/subscription.json"
         var requestPrepared = false
         var networkRequests = 0
@@ -159,19 +137,20 @@ class PluginStoreDownloadTest {
             networkRequests++
             response(request, 200, "{}")
         }
-        var pinned = emptyList<String>()
+        var requestedHosts = emptyList<String>()
         val downloaded = PluginStore.download(url, testClient) { requestClient, request ->
             requestPrepared = true
-            pinned = requestClient.dns.lookup(request.url.host).map { it.hostAddress?.substringBefore('%').orEmpty() }
+            assertSame("the exact request client keeps platform DNS", Dns.SYSTEM, requestClient.dns)
+            requestedHosts = listOf(request.url.host)
         }
 
         assertEquals("{}", downloaded)
-        assertTrue("production downloader should construct the pinned request", requestPrepared)
-        assertEquals(listOf("198.18.3.175"), pinned)
+        assertTrue("production downloader should prepare the ordinary request", requestPrepared)
+        assertEquals(listOf("socket-time.fake-ip.example"), requestedHosts)
         assertEquals(1, networkRequests)
     }
 
-    @Test fun legacyPrivateMixedAnswersAndPluginLiteralTargetsRemainBlocked() {
+    @Test fun oldPrivateMixedAnswersAndPluginLiteralTargetsRemainBlocked() {
         NetGuard.resolverOverride = { host -> when (host) {
             "mixed-public-fake.example.com" -> listOf("198.18.3.175", "8.8.8.8")
             "mixed-private-fake.example.com" -> listOf("198.18.3.175", "192.168.1.4")
@@ -182,22 +161,21 @@ class PluginStoreDownloadTest {
             requests++
             response(request, 200, "{}")
         }
-        var pinned = emptyList<String>()
+        var requested = emptyList<String>()
         assertEquals("{}", PluginStore.download("https://mixed-public-fake.example.com/subscription.json", client) { requestClient, request ->
-            pinned = requestClient.dns.lookup(request.url.host).map { it.hostAddress?.substringBefore('%').orEmpty() }
+            assertSame(Dns.SYSTEM, requestClient.dns)
+            requested = listOf(request.url.host)
         })
-        assertEquals(listOf("198.18.3.175", "8.8.8.8"), pinned)
+        assertEquals(listOf("mixed-public-fake.example.com"), requested)
         assertEquals(1, requests)
 
-        for ((host, phrase) in listOf(
-            "mixed-private-fake.example.com" to "192.168.1.4",
-        )) {
+        for (host in listOf("mixed-private-fake.example.com")) {
             try {
                 PluginStore.download("https://$host/subscription.json", client)
                 throw AssertionError("private answer mixed with Fake-IP for $host must be rejected")
             } catch (e: PluginException) {
-                assertEquals("E_PERMISSION", e.code)
-                assertTrue(e.message.orEmpty().contains(phrase))
+                assertEquals("E_INSTALL", e.code)
+                assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
             }
         }
         try {
@@ -226,10 +204,8 @@ class PluginStoreDownloadTest {
             }
             throw AssertionError("private redirect destination must be rejected")
         } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("第 2 跳"))
-            assertTrue(e.message.orEmpty().contains("private.example.com"))
-            assertTrue(e.message.orEmpty().contains("DNS 返回非公网地址"))
+            assertEquals("E_INSTALL", e.code)
+            assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
             assertFalse(e.message.orEmpty().contains("/private/path"))
             assertFalse(e.message.orEmpty().contains("secret"))
         }

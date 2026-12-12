@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,12 +23,12 @@ class TVBoxAddressGuardTest {
         assertFalse(TVBoxDashMediaGuard.acceptsRequest("https://user:pass@cdn.example.net/video.m4s".toHttpUrl()))
     }
 
-    @Test fun emptyAndMixedDnsAnswersAreRejectedAsAWhole() {
+    @Test fun ordinaryTvBoxGuardFiltersPrivateAnswersAndStillRejectsEmptyDns() {
         val mixed = object : Dns {
             override fun lookup(hostname: String) = listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("192.168.1.3"))
         }
         val guard = TVBoxAddressGuard({ false }, resolver = mixed, allowOwnLoopback = false)
-        assertThrows(UnknownHostException::class.java) { guard.lookup("mixed.example.net") }
+        assertEquals(listOf("8.8.8.8"), guard.lookup("mixed.example.net").map { it.hostAddress })
         val empty = TVBoxAddressGuard({ false }, resolver = object : Dns {
             override fun lookup(hostname: String) = emptyList<InetAddress>()
         }, allowOwnLoopback = false)
@@ -53,14 +54,14 @@ class TVBoxAddressGuardTest {
         }
     }
 
-    @Test fun crossDomainRedirectIsReResolvedAndMixedPrivateAnswerIsRejected() {
+    @Test fun crossDomainRedirectToPrivateOnlyDnsIsRejectedBeforeSecondRequest() {
         val server = MockWebServer().apply { start() }
         try {
             server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "http://media-cdn.example.net:${server.port}/private"))
             val resolver = object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> = when (hostname) {
                     "localhost" -> Dns.SYSTEM.lookup(hostname)
-                    "media-cdn.example.net" -> listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("192.168.1.12"))
+                    "media-cdn.example.net" -> listOf(InetAddress.getByName("192.168.1.12"))
                     else -> Dns.SYSTEM.lookup(hostname)
                 }
             }
@@ -74,6 +75,7 @@ class TVBoxAddressGuardTest {
             assertThrows(IOException::class.java) {
                 client.newCall(Request.Builder().url(server.url("/start")).build()).execute().use { it.body?.close() }
             }
+            assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()
         }

@@ -2,6 +2,8 @@ package app.iduanju.core.plugin
 
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGStreamKind
+import app.iduanju.core.util.NetGuard
+import app.iduanju.core.util.ProviderException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.graalvm.polyglot.Context
 import org.graalvm.polyglot.HostAccess
@@ -12,16 +14,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import java.nio.file.Files
 
 class PluginVideoDashTest {
     private val manifest = """{
-        "schema":1,"id":"com.example.dashfixture","name":"DASH fixture","version":"1.0.0",
+        "schema":1,"id":"com.cue.bilibili","name":"DASH fixture","version":"1.0.0",
         "author":{"name":"local test"},"type":"video","adult":false,"minAppVersion":"1.0","entry":"main.js",
         "permissions":{"http":["*.example.net"],"media":["*.example.net"]},
         "capabilities":["home","detail","play"]
     }"""
+
+    @After fun resetDnsFixture() {
+        NetGuard.resolverOverride = null
+    }
 
     @Test fun playOutputAdaptsTwoDashTracksAndRetainsMp4Fallback() {
         val fixture = fixture()
@@ -60,6 +67,59 @@ class PluginVideoDashTest {
         val (result, _) = runLocalCandidate(missingAudio = true)
         assertTrue(result.streams.none { it.kind == HGStreamKind.dash })
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
+    }
+
+    @Test fun ordinaryFakeIpPassesProductionResolveAndErrorsDistinguishEmptyPluginFromHostFiltering() {
+        val playableOutput = JSONObject().put("streams", JSONArray().put(JSONObject()
+            .put("url", "https://media-fakeip.production.test/video.mp4").put("format", "mp4")))
+        val playable = productionInstance("com.example.ordinary", playableOutput)
+        try {
+            NetGuard.resolverOverride = { host ->
+                assertEquals("media-fakeip.production.test", host)
+                listOf("198.18.3.175")
+            }
+            val ep = HGEpisode(1, PluginVideo.epVid("com.example.ordinary", "series", "episode"))
+            val resolved = PluginVideo(playable).resolve(ep)
+            assertEquals("https://media-fakeip.production.test/video.mp4", resolved.url)
+            assertEquals(1, resolved.streams.size)
+        } finally {
+            playable.close()
+        }
+
+        val empty = productionInstance("com.example.empty", JSONObject().put("streams", JSONArray()))
+        try {
+            val error = resolveError(empty, "com.example.empty")
+            assertTrue(error, error.contains("play() 未返回流地址"))
+        } finally {
+            empty.close()
+        }
+
+        val rejectedOutput = JSONObject().put("streams", JSONArray().put(JSONObject()
+            .put("url", "https://media-private.production.test/video.mp4").put("format", "mp4")))
+        val rejected = productionInstance("com.example.rejected", rejectedOutput)
+        try {
+            NetGuard.resolverOverride = { host ->
+                assertEquals("media-private.production.test", host)
+                listOf("192.168.1.12")
+            }
+            val error = resolveError(rejected, "com.example.rejected")
+            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
+            assertTrue(error, !error.contains("video.mp4"))
+        } finally {
+            rejected.close()
+        }
+    }
+
+    @Test fun structuredDashAdaptationRemainsBilibiliOnly() {
+        val dash = fixture().getJSONArray("streams").getJSONObject(0)
+        val generic = productionInstance("com.example.generic-dash", JSONObject()
+            .put("streams", JSONArray().put(dash)))
+        try {
+            val error = resolveError(generic, "com.example.generic-dash")
+            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
+        } finally {
+            generic.close()
+        }
     }
 
     @Test fun sharedPluginDurationLimitAcceptsTwoHoursAndTwentyFourHoursOnly() {
@@ -151,6 +211,24 @@ class PluginVideoDashTest {
         // The fixture is local and has no external DNS dependency; production resolve paths remain strict.
         host.fixture = { _, _ -> Triple(200, emptyMap(), ByteArray(0)) }
         return PluginInstance(bundle, host) { FixedOutputEngine(output.toString()) }
+    }
+
+    private fun productionInstance(id: String, output: JSONObject): PluginInstance {
+        val bundle = PluginBundle.parse(
+            JSONObject()
+                .put("manifest", JSONObject(manifest).put("id", id))
+                .put("files", JSONObject().put("main.js", "export default { play() {} }"))
+                .toString(),
+        )
+        val host = PluginHost(bundle.manifest, Files.createTempDirectory("plugin-resolve-test").toFile())
+        return PluginInstance(bundle, host) { FixedOutputEngine(output.toString()) }
+    }
+
+    private fun resolveError(instance: PluginInstance, pluginId: String): String = try {
+        PluginVideo(instance).resolve(HGEpisode(1, PluginVideo.epVid(pluginId, "series", "episode")))
+        throw AssertionError("expected PluginVideo.resolve() to reject the synthetic response")
+    } catch (e: ProviderException) {
+        e.message.orEmpty()
     }
 
     private class GraalPluginEngine : PluginEngine {

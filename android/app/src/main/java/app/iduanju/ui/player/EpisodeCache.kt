@@ -6,6 +6,7 @@ import app.iduanju.core.hongguo.HGResolvedVideo
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.hongguo.HGSubtitle
+import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -36,6 +37,8 @@ data class Playable(
     val sniffed: Boolean = false,
     /** May lead into the local network. */
     val lan: Boolean = true,
+    /** Strict direct-only media networking is reserved for the structured Bilibili DASH path. */
+    val strictDash: Boolean = false,
 )
 
 /**
@@ -80,6 +83,9 @@ object EpisodeCache {
     private fun safePart(s: String?) = s.orEmpty().replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifEmpty { "q" }
     internal fun md5(s: String): String = java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(ep: HGEpisode) = ep.vid + "|" + (ep.media?.hashCode() ?: 0)
+
+    internal fun usesBilibiliDashPipeline(vid: String, stream: HGStream): Boolean =
+        stream.dash != null && PluginVideo.pluginId(vid) == "com.cue.bilibili"
 
     // ── lookup ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -180,7 +186,7 @@ object EpisodeCache {
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
     suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
-        if (s.kind == HGStreamKind.dash || s.format.equals("dash", true) || s.format.equals("application/dash+xml", true)) {
+        if (usesBilibiliDashPipeline(vid, s)) {
             return@withContext openDash(vid, s)
         }
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
@@ -218,7 +224,7 @@ object EpisodeCache {
             target.delete()
             throw e
         }
-        return Playable(target.absolutePath, s.quality, s.codec, false, headers = s.headers, kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = false)
+        return Playable(target.absolutePath, s.quality, s.codec, false, headers = s.headers, kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = false, strictDash = true)
     }
 
     private fun hexToBytes(hex: String): ByteArray? {

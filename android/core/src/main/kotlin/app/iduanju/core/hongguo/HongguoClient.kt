@@ -4,14 +4,11 @@ import app.iduanju.core.util.Bytes
 import app.iduanju.core.util.GoURL
 import app.iduanju.core.util.J
 import app.iduanju.core.util.ProviderException
-import app.iduanju.core.util.LegacyNetGuard
 import app.iduanju.core.util.u
 import okhttp3.CookieJar
-import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -36,20 +33,12 @@ object HGNet {
     /** Optional test-only HTTP client override (e.g. binding to physical NIC when a host TUN VPN is active). */
     @Volatile var clientOverride: OkHttpClient? = null
 
-    /** Require fresh guarded DNS for every request/redirect; prevent multiplexing and socket reuse. */
-    internal fun newPlayerHttpClient(proxy: Proxy?, dns: okhttp3.Dns = LegacyNetGuard.guardedDns()): OkHttpClient = OkHttpClient.Builder()
+    internal fun newPlayerHttpClient(proxy: Proxy?): OkHttpClient = OkHttpClient.Builder()
         .proxy(proxy)
         .cookieJar(CookieJar.NO_COOKIES)
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .addNetworkInterceptor { chain ->
-            chain.proceed(chain.request().newBuilder().header("Connection", "close").build())
-        }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(false)
-        .dns(dns)
         .build()
 }
 

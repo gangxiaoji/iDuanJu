@@ -1,6 +1,7 @@
 package app.iduanju.ui.player
 
 import app.iduanju.core.hongguo.HGDashLimits
+import app.iduanju.core.util.BilibiliDashNetGuard
 import app.iduanju.core.util.NetGuard
 import java.math.BigDecimal
 import java.net.InetAddress
@@ -119,7 +120,7 @@ internal object DashMpd {
             val normalized = host.removeSuffix(".")
             if (normalized.length > 253 || normalized.split('.').size < 2 || normalized.split('.').any { !domainLabel.matches(it) }) return false
             val answers = resolve(host)
-            answers.isNotEmpty() && answers.all { !NetGuard.isBlockedIP(it.hostAddress.orEmpty()) }
+            answers.isNotEmpty() && answers.all { !BilibiliDashNetGuard.isBlockedIP(it.hostAddress.orEmpty()) }
         } catch (_: Exception) {
             false
         }

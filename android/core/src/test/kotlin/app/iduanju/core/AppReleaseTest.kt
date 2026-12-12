@@ -68,13 +68,13 @@ class AppReleaseTest {
         assertFalse(AppRelease.acceptsApkIdentity("app.iduanju.legadoport", listOf(signer, "11".repeat(32))))
     }
 
-    @Test fun updateRedirectHostsAreLimitedToGithubAndTheConfiguredMirror() {
-        assertTrue(AppRelease.isAllowedUpdateRedirectHost("api.github.com", "api.github.com", ""))
-        assertTrue(AppRelease.isAllowedUpdateRedirectHost("release-assets.githubusercontent.com", "github.com", ""))
-        assertFalse(AppRelease.isAllowedUpdateRedirectHost("evil.example", "github.com", ""))
-        assertTrue(AppRelease.isAllowedUpdateRedirectHost("gh-proxy.com", "gh-proxy.com", "gh-proxy.com"))
-        assertTrue(AppRelease.isAllowedUpdateRedirectHost("github.com", "gh-proxy.com", "gh-proxy.com"))
-        assertFalse(AppRelease.isAllowedUpdateRedirectHost("other-mirror.example", "gh-proxy.com", "gh-proxy.com"))
+    @Test fun forkReleaseIdentityAndGithubMirrorSourceRemainScoped() {
+        val release = AppRelease.newestAndroid("[${rel("v1.5.4-android")}]")!!
+        assertTrue(release.isIndependentAndroidRelease())
+        assertEquals("https://gh-proxy.com/https://github.com/gangxiaoji/iDuanJu/releases/download/v1.5.4-android/iDuanJu-1.5.4-android.apk",
+            AppRelease.applyMirror(release.apkUrl, "https://gh-proxy.com/"))
+        assertEquals("https://other.example/file.apk",
+            AppRelease.applyMirror("https://other.example/file.apk", "https://gh-proxy.com/"))
     }
 
     @Test fun noneWhenEmpty() { assertNull(AppRelease.newestAndroid("[]")) }
