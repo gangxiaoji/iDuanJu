@@ -37,13 +37,18 @@ object NetGuard {
         if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true
         synchronized(cache) { cache[h]?.let { (t, v) -> if (!v && System.currentTimeMillis() - t < 300_000) return false } }
         val addrs = resolverOverride?.invoke(h) ?: try { InetAddress.getAllByName(h).map { it.hostAddress ?: "" } } catch (_: Exception) { emptyList() }
-        val hasAllowed = addrs.any { !isBlockedIP(it) }
-        // Proxy Fake-IP (Clash / sing-box) often returns a 198.18.x.x IPv4 paired with an fc00::/18 IPv6;
-        // do not block the whole host for the companion Fake-IPv6 when an allowed address is present.
-        val blocked = addrs.any { isBlockedIP(it) && !(hasAllowed && isIPv6ULA(it)) }
+        val blocked = blocksResolvedAddresses(addrs)
         if (!blocked && addrs.isNotEmpty()) {
             synchronized(cache) { cache[h] = System.currentTimeMillis() to false }
         }
         return blocked
+    }
+
+    /** Preserve the legacy mixed-answer rule for callers that already resolved the host themselves. */
+    fun blocksResolvedAddresses(addrs: List<String>): Boolean {
+        val hasAllowed = addrs.any { !isBlockedIP(it) }
+        // Proxy Fake-IP (Clash / sing-box) often returns a 198.18.x.x IPv4 paired with an fc00::/18 IPv6;
+        // do not block the whole host for the companion Fake-IPv6 when an allowed address is present.
+        return addrs.any { isBlockedIP(it) && !(hasAllowed && isIPv6ULA(it)) }
     }
 }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -205,7 +206,12 @@ object EpisodeCache {
     }
 
     /** DASH is exposed to Media3 only as a generated local MPD; signed track URLs are never logged. */
-    private fun openDash(vid: String, s: HGStream): Playable {
+    internal fun openDash(
+        vid: String,
+        s: HGStream,
+        outputDirectory: File = dir(),
+        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
         fun map(track: app.iduanju.core.hongguo.HGDashTrack) = DashMpdTrack(
             id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
@@ -214,12 +220,14 @@ object EpisodeCache {
             initializationRange = track.initializationRange, indexRange = track.indexRange,
         )
         val manifest = DashMpdInfo(dash.duration, dash.minBufferTime, map(dash.video), map(dash.audio))
+        val strictDash = usesStrictBilibiliDashNetwork(vid, s)
+        val dnsPolicy = if (strictDash) DashMpdDnsPolicy.StrictBilibili1080p else DashMpdDnsPolicy.Legacy
         val stem = safeName(vid) + "-" + md5(dash.video.url + "|" + dash.audio.url).take(12)
-        val target = File(dir(), "$stem.mpd")
-        val temporary = File(dir(), "$stem.mpd.part")
+        val target = File(outputDirectory, "$stem.mpd")
+        val temporary = File(outputDirectory, "$stem.mpd.part")
         temporary.delete()
         try {
-            temporary.writeText(DashMpd.render(manifest), Charsets.UTF_8)
+            temporary.writeText(DashMpd.render(manifest, dnsPolicy, resolve), Charsets.UTF_8)
             if (!temporary.renameTo(target)) throw java.io.IOException("无法保存 DASH 播放清单")
             target.setLastModified(System.currentTimeMillis())
         } catch (e: Exception) {
@@ -230,7 +238,7 @@ object EpisodeCache {
         return Playable(
             target.absolutePath, s.quality, s.codec, false, headers = s.headers,
             kind = MediaKind.Dash, subtitles = s.subtitles, live = false, lan = s.lan,
-            strictDash = usesStrictBilibiliDashNetwork(vid, s),
+            strictDash = strictDash,
         )
     }
 

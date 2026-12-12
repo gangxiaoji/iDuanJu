@@ -7,6 +7,8 @@ import java.math.BigDecimal
 import java.net.InetAddress
 import java.net.URI
 
+internal enum class DashMpdDnsPolicy { Legacy, StrictBilibili1080p }
+
 /** App-side snapshot of the core DASH model; keeps MPD generation independently testable. */
 internal data class DashMpdTrack(
     val id: String,
@@ -38,12 +40,16 @@ internal object DashMpd {
     private val audioCodec = Regex("mp4a\\.40\\.(?:2|5|29)|(?:ac-3|ec-3|opus)", RegexOption.IGNORE_CASE)
     private val frameRatePattern = Regex("[0-9]{1,5}(?:\\.[0-9]{1,6})?(?:/[1-9][0-9]{0,4})?")
 
-    /** Resolver is injectable for deterministic tests; production requires every DNS answer to be public unicast. */
-    internal fun render(info: DashMpdInfo, resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName): String {
+    /** Resolver is injectable for deterministic tests; policy is explicit at every rendering call site. */
+    internal fun render(
+        info: DashMpdInfo,
+        dnsPolicy: DashMpdDnsPolicy,
+        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): String {
         require(info.durationSeconds.isFinite() && info.durationSeconds in 0.001..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
         require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in 0.001..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
-        val videoUrl = selectPublicHttps(info.video, resolve)
-        val audioUrl = selectPublicHttps(info.audio, resolve)
+        val videoUrl = selectPublicHttps(info.video, dnsPolicy, resolve)
+        val audioUrl = selectPublicHttps(info.audio, dnsPolicy, resolve)
         validateTrack(info.video, video = true)
         validateTrack(info.audio, video = false)
         return buildString(1_600) {
@@ -102,15 +108,23 @@ internal object DashMpd {
         return rate.isFinite() && rate in 0.1..240.0
     }
 
-    private fun selectPublicHttps(track: DashMpdTrack, resolve: (String) -> Array<InetAddress>): String {
+    private fun selectPublicHttps(
+        track: DashMpdTrack,
+        dnsPolicy: DashMpdDnsPolicy,
+        resolve: (String) -> Array<InetAddress>,
+    ): String {
         // Try a backup only if that exact candidate independently passes the same HTTPS/DNS checks.
         return (listOf(track.url) + track.backupUrls).asSequence()
             .filter { it.length <= MAX_URL_CHARS && it.none { c -> c.code < 0x20 || c.code == 0x7f } }
-            .firstOrNull { isPublicHttps(it, resolve) }
+            .firstOrNull { isPublicHttps(it, dnsPolicy, resolve) }
             ?: throw IllegalArgumentException("no safe DASH CDN address")
     }
 
-    internal fun isPublicHttps(value: String, resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName): Boolean {
+    internal fun isPublicHttps(
+        value: String,
+        dnsPolicy: DashMpdDnsPolicy,
+        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): Boolean {
         return try {
             if (value.isBlank() || value.length > MAX_URL_CHARS || value.any { it.code < 0x20 || it.code == 0x7f }) return false
             val uri = URI(value)
@@ -119,8 +133,20 @@ internal object DashMpd {
             if (host.contains(':') || host.matches(Regex("[0-9.]+"))) return false // no IP literals, including IPv6
             val normalized = host.removeSuffix(".")
             if (normalized.length > 253 || normalized.split('.').size < 2 || normalized.split('.').any { !domainLabel.matches(it) }) return false
-            val answers = resolve(host)
-            answers.isNotEmpty() && answers.all { !BilibiliDashNetGuard.isBlockedIP(it.hostAddress.orEmpty()) }
+            if (normalized.equals("localhost", ignoreCase = true) || normalized.endsWith(".localhost", ignoreCase = true) ||
+                normalized.endsWith(".local", ignoreCase = true)
+            ) return false
+            val answers = try {
+                resolve(host).map { it.hostAddress.orEmpty() }
+            } catch (_: Exception) {
+                if (dnsPolicy == DashMpdDnsPolicy.StrictBilibili1080p) return false
+                emptyList()
+            }
+            when (dnsPolicy) {
+                DashMpdDnsPolicy.StrictBilibili1080p ->
+                    answers.isNotEmpty() && answers.all { !BilibiliDashNetGuard.isBlockedIP(it) }
+                DashMpdDnsPolicy.Legacy -> !NetGuard.blocksResolvedAddresses(answers)
+            }
         } catch (_: Exception) {
             false
         }
