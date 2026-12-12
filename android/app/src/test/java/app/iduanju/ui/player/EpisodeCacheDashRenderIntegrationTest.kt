@@ -4,7 +4,6 @@ import app.iduanju.core.hongguo.HGDashInfo
 import app.iduanju.core.hongguo.HGDashTrack
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
-import java.net.InetAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,34 +15,46 @@ import org.junit.rules.TemporaryFolder
 class EpisodeCacheDashRenderIntegrationTest {
     @Rule @JvmField val temporaryFolder = TemporaryFolder()
 
-    private val fakeIpDns: (String) -> Array<InetAddress> = {
-        arrayOf(InetAddress.getByName("198.18.0.5"), InetAddress.getByName("fc00::5"))
+    @Test fun bilibili1080pRendersWithoutAnyDestinationAddressPreflight() {
+        val result = EpisodeCache.openDash(
+            "plugin:com.cue.bilibili:series:episode",
+            stream(1080),
+            temporaryFolder.newFolder("bili-1080"),
+        )
+
+        assertTrue(result.strictDash)
+        assertTrue("1080p MPD is generated despite Fake-IP DNS answers", java.io.File(result.uri).isFile)
+        val mpd = java.io.File(result.uri).readText()
+        assertTrue("video representation is retained", mpd.contains("https://video.fakeip.example/video.m4s"))
+        assertTrue("audio representation is retained", mpd.contains("https://audio.fakeip.example/audio.m4s"))
     }
 
-    @Test fun bilibili1080pStillRejectsFakeIpAtTheOpenDashRenderBoundary() {
-        val error = assertThrows(IllegalArgumentException::class.java) {
-            EpisodeCache.openDash(
-                "plugin:com.cue.bilibili:series:episode",
-                stream(1080),
-                temporaryFolder.newFolder("bili-1080"),
-                fakeIpDns,
-            )
-        }
+    @Test fun strictDashRendererAcceptsPrivateIpv4AndIpv6Destinations() {
+        val source = stream(1080)
+        val dash = requireNotNull(source.dash)
+        val privateVideo = dash.video.copy(url = "https://192.168.1.44/video.m4s")
+        val privateAudio = dash.audio.copy(url = "https://[fd00::44]/audio.m4s")
+        val result = EpisodeCache.openDash(
+            "plugin:com.cue.bilibili:series:private-addresses",
+            source.copy(url = privateVideo.url, dash = dash.copy(video = privateVideo, audio = privateAudio)),
+            temporaryFolder.newFolder("private-addresses"),
+        )
 
-        assertTrue(error.message.orEmpty().contains("no safe DASH CDN address"))
-        assertTrue(temporaryFolder.root.walkTopDown().none { it.isFile })
+        assertTrue(result.strictDash)
+        val mpd = java.io.File(result.uri).readText()
+        assertTrue(mpd.contains("https://192.168.1.44/video.m4s"))
+        assertTrue(mpd.contains("https://[fd00::44]/audio.m4s"))
     }
 
-    @Test fun bilibili720pAnd1440pRenderDualTrackMpdsWithLegacyFakeIpPolicy() {
+    @Test fun bilibili720pAnd1440pRenderDualTrackMpdsWithoutAddressPolicy() {
         for (height in listOf(720, 1440)) {
             val result = EpisodeCache.openDash(
                 "plugin:com.cue.bilibili:series:episode-$height",
                 stream(height),
                 temporaryFolder.newFolder("bili-$height"),
-                fakeIpDns,
             )
 
-            assertFalse("Bilibili $height p must not enable strict DNS", result.strictDash)
+            assertFalse("Bilibili $height p must not enable the strict DASH network pipeline", result.strictDash)
             assertTrue("Bilibili $height p must generate a local MPD", result.kind == MediaKind.Dash && java.io.File(result.uri).isFile)
             val mpd = java.io.File(result.uri).readText()
             assertTrue("video representation is retained", mpd.contains("https://video.fakeip.example/video.m4s"))
@@ -61,7 +72,6 @@ class EpisodeCacheDashRenderIntegrationTest {
             "plugin:com.cue.bilibili:series:prepared",
             selected,
             temporaryFolder.newFolder("prepared-index"),
-            fakeIpDns,
             candidateIndex = 0, // The canonical original index on HGStream must override this compact position.
         )
 
@@ -79,12 +89,11 @@ class EpisodeCacheDashRenderIntegrationTest {
         assertTrue(diagnostic.contains("resolve_id=77"))
     }
 
-    @Test fun ordinaryStructuredSourceUsesLegacyFakeIpPolicyAtTheRendererBoundary() {
+    @Test fun ordinaryStructuredSourceAlsoRendersWithoutAddressPolicy() {
         val result = EpisodeCache.openDash(
             "plugin:com.example.provider:series:episode",
             stream(1080),
             temporaryFolder.newFolder("ordinary-source"),
-            fakeIpDns,
         )
 
         assertFalse(result.strictDash)

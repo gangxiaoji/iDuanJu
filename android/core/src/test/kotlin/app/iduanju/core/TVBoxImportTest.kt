@@ -8,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TVBoxImportTest {
-    /** The plugin page still adds HTTPS CMS interfaces only; the TVBox tab keeps every site of the same config. */
+    /** The plugin page keeps HTTPS CMS interfaces of every host/IP class; the TVBox tab keeps every site type. */
     @Test fun pluginPageTakesCmsApisAndTheTVBoxTabTakesEverything() {
         val text = """{"name":"demo","sites":[
             {"key":"cms","name":"CMS","type":1,"api":"http://cms.example/api.php/provide/vod/"},
@@ -18,9 +18,9 @@ class TVBoxImportTest {
         ],"spider":"https://example.org/a.jar","lives":[{"name":"L","url":"https://live.example/a.m3u"},{"name":"H","url":"http://live.example/b.m3u"}]}"""
         val c = TVBoxImport.parse(text)
         assertEquals("demo", c.name)
-        assertEquals(1, c.sites.size)
-        assertEquals("https://cms.example/api.php/provide/vod/", c.sites.single().api)
-        assertEquals(3, c.skipped)
+        assertEquals(2, c.sites.size)
+        assertEquals(listOf("https://cms.example/api.php/provide/vod/", "https://1.2.3.4:8080/api.php"), c.sites.map { it.api })
+        assertEquals(2, c.skipped)
         assertEquals(listOf("https://live.example/a.m3u"), c.lives.map { it.url })
         val full = (TVBoxConfig.parse(text, "") as ParsedConfig.Config).config
         assertEquals(listOf(SiteKind.CmsJson, SiteKind.CmsJson, SiteKind.Jar, SiteKind.CmsJson), full.sites.map { it.kind })

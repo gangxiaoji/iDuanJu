@@ -1020,7 +1020,6 @@ class PlayerSession internal constructor(
         if (live && firstFrame) { reconnect(); return }
         fail(
             when {
-                generateSequence<Throwable>(e) { it.cause }.any { it is app.iduanju.tvbox.LanRefused } -> app.iduanju.core.tvbox.TVBoxEngine.LAN_REFUSED
                 e.errorCode in 4000..4999 -> "设备无法解码这个视频"
                 e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接失败，请检查网络后重试"
                 http != null -> "播放地址失效（HTTP $http）"

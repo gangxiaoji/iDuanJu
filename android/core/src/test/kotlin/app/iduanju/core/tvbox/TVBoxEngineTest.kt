@@ -235,31 +235,44 @@ class TVBoxEngineTest {
         s.close(); stuck.close()
     }
 
-    @Test fun networkPolicyBlocksPrivateAndForeignLoopbackTargets() {
+    @Test fun networkRequestsAllowEveryAddressClassAndKeepRedirectAndResponseLimits() {
         val open = net.Scope(NetRules()); val lan = net.Scope(NetRules(allowPrivate = true))
-        for (bad in listOf("http://10.0.0.1/x", "http://192.168.1.2:8080/", "http://[fe80::1]/", "http://127.0.0.1:1/", "http://localhost:1/", "http://169.254.1.1/")) assertThrows(bad, IOException::class.java) { open.check(bad.toHttpUrl()) }
+        for (address in listOf("http://10.0.0.1/x", "http://192.168.1.2:8080/", "http://[fe80::1]/", "http://127.0.0.1:1/", "http://localhost:1/", "http://169.254.1.1/", "http://224.0.0.1/")) open.check(address.toHttpUrl())
         lan.check("http://192.168.1.2:8080/".toHttpUrl())
-        assertThrows(IOException::class.java) { lan.check("http://127.0.0.1:1/".toHttpUrl()) }
+        lan.check("http://127.0.0.1:1/".toHttpUrl())
         open.check("http://8.8.8.8/".toHttpUrl()); open.check("http://127.0.0.1:${server.port}/".toHttpUrl())
-        routes["/hop"] = { MockResponse().setResponseCode(302).setHeader("Location", "http://10.1.2.3/secret") }
-        assertTrue(assertThrows(IOException::class.java) { open.execute(NetRequest(at("/hop"))) }.message!!.contains("拦截"))
+        routes["/hop"] = { MockResponse().setResponseCode(302).setHeader("Location", "http://127.0.0.1:${server.port}/private") }
+        routes["/private"] = { MockResponse().setBody("private destination reached") }
+        assertEquals("private destination reached", open.execute(NetRequest(at("/hop"))).text())
+        assertEquals("private destination reached", open.execute(NetRequest(at("/hop"), loopback = false)).text())
         routes["/post"] = { MockResponse().setResponseCode(303).setHeader("Location", "/done") }
         routes["/done"] = { MockResponse().setBody(it.method!!) }
         assertEquals("GET", open.execute(NetRequest(at("/post"), "POST", body = "x".toByteArray())).text())
         assertEquals(302, open.execute(NetRequest(at("/hop"), redirect = false)).code)
         assertThrows(IOException::class.java) { open.execute(NetRequest(at("/done"), maxBytes = 1)) }
+        for (i in 0..8) routes["/r$i"] = { MockResponse().setResponseCode(302).setHeader("Location", "/r${i + 1}") }
+        assertTrue(assertThrows(IOException::class.java) { open.execute(NetRequest(at("/r0"))) }.message!!.contains("跳转次数过多"))
+        assertEquals(9, seen.count { it.path?.startsWith("/r") == true })
         assertTrue(TVBoxNet.isPrivateAddress("http://192.168.1.5:9978/c.json")); assertFalse(TVBoxNet.isPrivateAddress("http://www.饭太硬.com/tv"))
     }
 
     @Test fun hostsHeadersAndLocalFiles() {
         routes["/h"] = { MockResponse().setBody(it.getHeader("Host") + "|" + it.getHeader("Referer") + "|" + it.getHeader("X")) }
-        // a hosts entry may not be used to reach this device
+        // A hosts entry that maps to a local IP is still an outbound destination, not an inbound route.
         val s = net.Scope(NetRules(hosts = mapOf("mapped.example" to "127.0.0.1"), headers = listOf(TVBoxHeaderRule("127.0.0.1", mapOf("Referer" to "https://r.example")))))
-        assertThrows(IOException::class.java) { s.execute(NetRequest("http://mapped.example:${server.port}/h")) }
+        val mapped = s.execute(NetRequest("http://mapped.example:${server.port}/h")).text()
+        assertTrue(mapped.startsWith("mapped.example:${server.port}|"))
         assertEquals("127.0.0.1:${server.port}|https://r.example|中".replace("中", "%E4%B8%AD"), s.execute(NetRequest(at("/h"), headers = mapOf("X" to "中"))).text())
         java.io.File(tmp.root, "local/cfg.json").writeText("{}")
         assertEquals("{}", s.execute(NetRequest("clan://localhost/cfg.json")).text()); assertEquals("{}", s.execute(NetRequest("file:///sdcard/x/cfg.json")).text())
         assertThrows(IOException::class.java) { s.execute(NetRequest("file:///../cache/../../etc/passwd")) }
+    }
+
+    @Test fun playerResultsKeepLoopbackPrivateAndLocalHostDestinations() = runBlocking<Unit> {
+        routes["/play"] = { json("""{"parse":0,"url":["LAN","http://192.168.1.9:8080/video.m3u8","LOCAL","http://printer.local:9090/live.m3u8","LOOP","http://127.0.0.1:1234/stream.m3u8"]}""") }
+        val uid = use("""{"sites":[{"key":"p","name":"Private","type":4,"api":"${at("/play")}"}]}""")["p"]!!
+        val result = engine.resolve(HGEpisode(1, TVBoxId.episode(uid, "1", 0, 0), media = """{"f":"m3u8","id":"1"}"""))
+        assertEquals(listOf("http://192.168.1.9:8080/video.m3u8", "http://printer.local:9090/live.m3u8", "http://127.0.0.1:1234/stream.m3u8"), result.streams.map { it.url })
     }
 
     @Test fun configLoaderReadsConfigsDepotsAndLists() = runBlocking<Unit> {

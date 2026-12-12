@@ -33,12 +33,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Interactive confirmation modal when an idj1 plugin accesses or redirects to an undeclared public domain (#79).
+ * Interactive confirmation modal when an idj1 plugin accesses or redirects to an undeclared host (#79).
  * Mirrors [SiteVerifyHost] and iOS `PluginDomainAuthorizer`:
  * - Coalesces concurrent requests for the same `(pluginId, host)`.
  * - Serializes prompts so granting `*.root` unlocks queued sibling subdomains immediately without re-prompting.
  * - Caches denials for 60s to prevent popup storms.
- * - Never prompts for IP literals or loopback/private LAN hosts.
  */
 object DomainAuthHost {
     enum class Decision {
@@ -92,7 +91,6 @@ object DomainAuthHost {
         if (Looper.myLooper() == Looper.getMainLooper()) return false
         val exact = DomainRule.parse(rawHost)?.takeIf { !it.wildcard } ?: return false
         val host = exact.suffix
-        if (NetGuard.isIPLiteral(host) || NetGuard.resolvesToBlocked(host)) return false
         if (isAlreadyAllowed()) return true
 
         val key = "$pluginId#$host"
@@ -231,7 +229,7 @@ fun DomainAuthHostOverlay() {
             )
 
             Text(
-                "插件「${req.pluginName}」请求访问未声明的公网域名：",
+                "插件「${req.pluginName}」请求访问未声明的主机：",
                 color = c.secondary,
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,

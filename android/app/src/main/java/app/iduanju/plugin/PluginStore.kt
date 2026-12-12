@@ -11,7 +11,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** Installed idj1 plugins (iOS PluginStore): files/plugins/<id>/{bundle.idjplugin,storage.json}; index in prefs. */
 class PluginStore(private val ctx: Context,
     // Injectable only as an app-code dependency for deterministic native storage tests.
-    // Production callers keep the HTTPS/NetGuard/capped downloader below.
+    // Production callers keep the HTTPS/capped downloader below.
     private val subscriptionLoader: (String) -> String = { download(it) }
 ) {
     data class Installed(
@@ -698,18 +698,18 @@ class PluginStore(private val ctx: Context,
         )
         private val http: okhttp3.OkHttpClient get() = app.iduanju.core.plugin.PluginInstallHttp.client
 
-        /** Opt-in for self-hosted reverse proxies: http, custom ports, credentials, IP literals and LAN hosts. */
+        /** Opt-in for self-hosted reverse proxies: http, custom ports and credentials. */
         @Volatile var allowInsecureURLs = false
 
         fun checkedDownloadURL(value:String):okhttp3.HttpUrl {
             val u=value.toHttpUrlOrNull()?:throw PluginException("E_INSTALL","插件地址无效")
-            if(!allowInsecureURLs&&(u.scheme!="https"||u.username.isNotEmpty()||u.password.isNotEmpty()||u.port!=443||app.iduanju.core.util.NetGuard.isIPLiteral(u.host)))throw PluginException("E_INSTALL","插件/订阅地址只支持无凭证的 HTTPS 公网域名和443端口")
+            if(!allowInsecureURLs&&(u.scheme!="https"||u.username.isNotEmpty()||u.password.isNotEmpty()||u.port!=443))throw PluginException("E_INSTALL","插件/订阅地址只支持无凭证的 HTTPS 地址和443端口")
             return u
         }
-        /** Validate every redirect BEFORE fetching it; no implicit HTTPS downgrade or private target. */
+        /** Validate every redirect BEFORE fetching it; no implicit HTTPS downgrade. */
         fun download(url:String):String = download(url, http)
 
-        /** Testable request path; the supplied client never bypasses the production DNS checks below. */
+        /** Testable request path; destination DNS answers do not gate outbound requests. */
         internal fun download(
             url: String,
             client: okhttp3.OkHttpClient,
@@ -718,8 +718,6 @@ class PluginStore(private val ctx: Context,
             var next=url
             for(hop in 0..5){
                 val u=checkedDownloadURL(next)
-                if (!allowInsecureURLs && app.iduanju.core.util.NetGuard.resolvesToBlocked(u.host))
-                    throw PluginException("E_INSTALL", "插件/订阅地址解析到本机或内网，已拦截")
                 val requestClient = client.newBuilder()
                     .followRedirects(false)
                     .followSslRedirects(false)

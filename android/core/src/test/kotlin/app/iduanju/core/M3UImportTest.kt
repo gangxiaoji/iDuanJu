@@ -38,11 +38,25 @@ class M3UImportTest {
         }
     }
 
-    @Test fun rejectsExactlyWhatTheReviewedScriptRejects() {
+    @Test fun rejectsNonAddressCasesFromTheReviewedScript() {
         val reject = cases.getJSONArray("reject")
         assertTrue(reject.length() >= 30)
+        val addressHostCodes = setOf("url_ambiguous_host", "url_invalid_host", "url_local_host")
         for (i in 0 until reject.length()) {
             val c = reject.getJSONObject(i)
+            if (c.getString("code") in addressHostCodes) {
+                if (c.getString("m3u").lineSequence().any { it.startsWith("http://") && !it.startsWith("#") }) {
+                    val error = runCatching { M3UImport.parse(c.getString("m3u")) }.exceptionOrNull()
+                    assertTrue(error is M3UImport.Rejected)
+                    assertEquals("https_required", (error as M3UImport.Rejected).code)
+                    continue
+                }
+                val channels = M3UImport.parse(c.getString("m3u"))
+                assertFalse("${c.getString("code")} must not block a destination host/IP", channels.isEmpty())
+                val bundle = PluginBundle.parse(M3UImport.bundle(channels, "X", "com.example.address"))
+                assertTrue(bundle.manifest.problems().toString(), bundle.manifest.problems().isEmpty())
+                continue
+            }
             val error = runCatching {
                 val channels = M3UImport.parse(c.getString("m3u"))
                 if (c.has("id")) M3UImport.bundle(channels, "X", c.getString("id"))
@@ -50,6 +64,25 @@ class M3UImportTest {
             assertTrue("${c.getString("code")} accepted: ${c.getString("m3u")}", error is M3UImport.Rejected)
             assertEquals(c.getString("m3u"), c.getString("code"), (error as M3UImport.Rejected).code)
         }
+    }
+
+    @Test fun m3uPreservesAddressDestinationsInManifestPermissions() {
+        val text = """#EXTM3U
+#EXTINF:-1,IPv4
+https://127.0.0.1/live.m3u8
+#EXTINF:-1,IPv6
+https://[::1]/live.m3u8
+#EXTINF:-1,Local
+https://localhost/live.m3u8
+#EXTINF:-1,PrivateName
+https://receiver.local/live.m3u8
+"""
+        val bundle = PluginBundle.parse(M3UImport.bundle(M3UImport.parse(text), "Addresses", "com.example.address"))
+        val permissions = bundle.manifest.raw.getJSONObject("permissions")
+        val http = (0 until permissions.getJSONArray("http").length()).map { permissions.getJSONArray("http").getString(it) }.toSet()
+        val ipv6 = "::1"
+        assertEquals(setOf("127.0.0.1", ipv6, "localhost", "receiver.local"), http)
+        assertTrue(bundle.manifest.problems().isEmpty())
     }
 
     @Test fun importIdsAndNamesAreStable() {

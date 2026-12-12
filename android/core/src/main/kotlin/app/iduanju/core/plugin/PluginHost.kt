@@ -1,7 +1,6 @@
 package app.iduanju.core.plugin
 
 import app.iduanju.core.util.Base64Codec
-import app.iduanju.core.util.NetGuard
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -34,7 +33,7 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Host side of idj1 (iOS PluginHostContext + PluginNet + PluginHTML + PluginCrypto), engine-agnostic:
  * the JS engine calls `__host(name, argsJSON)` → [handle] → JSON string (or throws [PluginException]).
- * Network: allow-listed domains only, http/https on 80/443, no IP literals / private ranges, every redirect hop checked,
+ * Network: any destination host/IP is allowed; http/https on 80/443, every redirect hop checked,
  * cookies from the plugin's own jar, ≤60 requests per call, ≤120 per minute, ≤20 MB bodies.
  */
 class PluginHost(
@@ -142,25 +141,14 @@ class PluginHost(
         return true
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun ensureHttpDomainAllowed(rawHost: String, skipDns: Boolean = fixture != null): Boolean {
-        val host = rawHost.lowercase().trim()
-        if (host.isEmpty() || NetGuard.isIPLiteral(host)) return false
-        if (policy.allows(host)) return true
-        if (DomainRule.parse(host)?.wildcard != false) return false
-        if (!skipDns && NetGuard.resolvesToBlocked(host)) return false
-        val handler = onDomainPermissionRequired ?: return false
-        return handler(host) && policy.allows(host)
+        return rawHost.isNotBlank()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun allowsMedia(rawHost: String, promptIfBlocked: Boolean = true, skipDns: Boolean = fixture != null): Boolean {
-        val host = rawHost.lowercase().trim()
-        if (host.isEmpty() || NetGuard.isIPLiteral(host)) return false
-        if (mediaPolicy.allows(host)) return true
-        if (!promptIfBlocked) return false
-        if (DomainRule.parse(host)?.wildcard != false) return false
-        if (!skipDns && NetGuard.resolvesToBlocked(host)) return false
-        val handler = onDomainPermissionRequired ?: return false
-        return handler(host) && mediaPolicy.allows(host)
+        return rawHost.isNotBlank()
     }
 
     init {
@@ -299,18 +287,13 @@ class PluginHost(
 
     private fun perm(m: String) = PluginException("E_PERMISSION", m)
 
+    @Suppress("UNUSED_PARAMETER")
     fun check(u: String, promptIfBlocked: Boolean = true): HttpUrl {
         val url = u.toHttpUrlOrNull() ?: throw perm("地址无效")
         if (url.scheme != "https" && url.scheme != "http") throw perm("只允许 http/https")
         if(url.username.isNotEmpty()||url.password.isNotEmpty())throw perm("网址不可携带凭证")
         val host = url.host.lowercase()
-        if (NetGuard.isIPLiteral(host)) throw perm("不允许直接访问 IP：$host")
         if (url.port != 443 && url.port != 80) throw perm("不允许非标准端口：$host:${url.port}")
-        if (!policy.allows(host)) {
-            if (!promptIfBlocked) throw perm("域名未授权：$host")
-            if (!ensureHttpDomainAllowed(host)) throw perm("域名未授权：$host")
-        }
-        if (fixture == null && NetGuard.resolvesToBlocked(host)) throw perm("$host 解析到本机/内网地址，已拦截")
         return url
     }
     fun allowed(u: String) = try { check(u, promptIfBlocked = false); true } catch (_: Exception) { false }

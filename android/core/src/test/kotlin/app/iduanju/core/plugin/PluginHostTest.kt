@@ -33,7 +33,7 @@ class PluginHostTest {
     @Test fun manifestAndBundle() {
         val m = PluginManifest.decode(manifestJSON)
         assertEquals(emptyList<String>(), m.problems())
-        val bad = PluginManifest.decode(manifestJSON.replace("\"com.example.test.video\"", "\"Bad\"").replace("\"*.example.com\"", "\"1.2.3.4\""))
+        val bad = PluginManifest.decode(manifestJSON.replace("\"com.example.test.video\"", "\"Bad\"").replace("\"*.example.com\"", "\"*\""))
         assertTrue(bad.problems().any { it.startsWith("id") }); assertTrue(bad.problems().any { it.startsWith("域名格式不对") })
         val noPlay = PluginManifest.decode(manifestJSON.replace("\"play\"]", "\"search\"]"))
         assertTrue(noPlay.problems().contains("type=video 必须实现 play"))
@@ -114,6 +114,24 @@ class PluginHostTest {
         }
     }
 
+    @Test fun manifestPermissionsAcceptHostAndIPDestinationClasses() {
+        val o = JSONObject(manifestJSON)
+        val permissions = o.getJSONObject("permissions")
+        permissions.put("http", JSONArray(listOf("127.0.0.1", "::1", "localhost", "printer.local", "例子.测试")))
+        permissions.put("media", JSONArray(listOf("127.0.0.1", "::1", "localhost", "printer.local", "例子.测试")))
+        val manifest = PluginManifest.decode(o)
+        assertEquals(emptyList<String>(), manifest.problems())
+        val policy = DomainPolicy(manifest.httpDomains)
+        assertTrue(policy.allows("127.0.0.1"))
+        assertTrue(policy.allows("::1"))
+        assertTrue(policy.allows("localhost"))
+        assertTrue(policy.allows("PRINTER.LOCAL"))
+        assertTrue(policy.allows("例子.测试"))
+        assertTrue(policy.allows(java.net.IDN.toASCII("例子.测试")))
+        assertNull(DomainRule.parse("*.127.0.0.1"))
+        assertNull(DomainRule.parse("bad host"))
+    }
+
     @Test fun loginUrlCookieShareAndSessionPersistence() {
         // .example.com is reserved test data; keep its DNS result deterministic and public.
         NetGuard.resolverOverride = { listOf("8.8.8.8") }
@@ -185,95 +203,42 @@ class PluginHostTest {
         assertTrue(p.allows("example.com")); assertTrue(p.allows("a.b.example.com")); assertTrue(p.allows("exact.org"))
         assertFalse(p.allows("www.exact.org")); assertFalse(p.allows("badexample.com")); assertFalse(p.allows("example.com.evil.net"))
         val h = host()
-        assertFalse(h.allowed("https://evil.net/")); assertFalse(h.allowed("ftp://www.example.com/")); assertFalse(h.allowed("https://www.example.com:8443/"))
-        assertFalse(h.allowed("https://127.0.0.1/"))
+        assertTrue(h.allowed("https://evil.net/")); assertFalse(h.allowed("ftp://www.example.com/")); assertFalse(h.allowed("https://www.example.com:8443/"))
+        assertTrue(h.allowed("https://127.0.0.1/"))
     }
 
-    @Test fun productionHostCheckMatchesV1022DnsSemantics() {
-        NetGuard.resolverOverride = { host -> when (host) {
-            // The production resolver maps lookup failures to an empty result before applying this guard.
-            "lookup.example.com" -> emptyList()
-            "empty.example.com" -> emptyList()
-            "private.example.com" -> listOf("192.168.1.12")
-            "mixed.example.com" -> listOf("8.8.8.8", "10.0.0.5")
-            "fake.example.com" -> listOf("198.18.3.175")
-            else -> listOf("8.8.8.8")
-        } }
+    @Test fun productionHostCheckDoesNotApplyAllowlistOrDnsAddressPolicy() {
+        NetGuard.resolverOverride = { throw AssertionError("plugin host validation must not resolve destination addresses") }
         val h = host()
-
-        fun rejected(url: String): String {
-            try {
-                h.check(url)
-                throw AssertionError("expected the old private-address blocklist to reject $url")
-            } catch (e: PluginException) {
-                assertEquals("E_PERMISSION", e.code)
-                assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
-                return e.message.orEmpty()
-            }
-        }
-
-        assertEquals("https://fake.example.com/video", h.check("https://fake.example.com/video").toString())
-        assertEquals("https://empty.example.com/video", h.check("https://empty.example.com/video").toString())
-        assertEquals("https://lookup.example.com/video", h.check("https://lookup.example.com/video").toString())
-        assertTrue(rejected("https://private.example.com/private/path?token=secret").contains("private.example.com"))
-        assertTrue(rejected("https://mixed.example.com/private/path?token=secret").contains("mixed.example.com"))
-        assertEquals("https://public.example.com/ok", h.check("https://public.example.com/ok").toString())
+        for (url in listOf(
+            "https://not-declared.example/video",
+            "https://private.example.com/private/path?token=secret",
+            "https://mixed.example.com/private/path?token=secret",
+            "https://192.168.1.12/video",
+            "http://[::1]/video",
+        )) assertEquals(url, h.check(url).toString())
+        assertTrue(h.ensureHttpDomainAllowed("not-declared.example"))
+        assertTrue(h.allowsMedia("192.168.1.12"))
+        assertFalse(h.allowed("https://not-declared.example:8443/video"))
     }
 
-    @Test fun readingSnssdkFakeIpReachesProductionHostBoundaryAndOldPrivateGuardsRemain() {
-        NetGuard.resolverOverride = { host -> when (host) {
-            "reading.snssdk.com" -> listOf("198.18.3.175")
-            "fake-private-host-regression.example.com" -> listOf("198.18.3.175", "10.0.0.7")
-            "public-mixed.example.com" -> listOf("198.18.3.175", "8.8.8.8")
-            "private.example.com" -> listOf("192.168.1.12")
-            else -> listOf("8.8.8.8")
-        } }
-        val manifest = PluginManifest.decode(
-            manifestJSON.replace("\"*.example.com\"", "\"*.example.com\",\"reading.snssdk.com\""),
-        )
-        val h = PluginHost(manifest, Files.createTempDirectory("plg-fake-dns").toFile())
+    @Test fun arbitraryHostsIpLiteralsAndRedirectDestinationsReachProductionBoundary() {
+        NetGuard.resolverOverride = { throw AssertionError("outbound plugin checks must not reject or resolve host/IP categories") }
+        val h = host()
         val requestedHosts = mutableListOf<String>()
         h.guardedRequestFixture = { _, request ->
             requestedHosts += request.url.host
-            Triple(200, emptyMap(), "ok".toByteArray())
+            if (request.url.host == "outside.example") {
+                Triple(302, mapOf("location" to "https://192.168.1.12:443/secret"), ByteArray(0))
+            } else {
+                Triple(200, emptyMap(), "ok".toByteArray())
+            }
         }
 
-        val page = JSONObject(h.handle("http.request", JSONObject().put("url", "https://reading.snssdk.com/video/page").toString())!!)
+        val page = JSONObject(h.handle("http.request", JSONObject().put("url", "https://outside.example/video/page").toString())!!)
         assertEquals(200, page.getInt("status"))
-        assertEquals(listOf("reading.snssdk.com"), requestedHosts)
-        assertFalse("v1.0.22 plugin guard does not block 198.18/15 DNS answers", NetGuard.isBlockedIP("198.18.3.175"))
-
-        val publicMixed = JSONObject(h.handle("http.request", JSONObject().put("url", "https://public-mixed.example.com/page").toString())!!)
-        assertEquals(200, publicMixed.getInt("status"))
-        assertEquals(listOf("reading.snssdk.com", "public-mixed.example.com"), requestedHosts)
-
-        try {
-            h.check("https://198.18.3.175/video/page")
-            fail("literal Fake-IP targets must remain prohibited")
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-        }
-        try {
-            h.check("https://fake-private-host-regression.example.com/page")
-            fail("a Fake-IP answer mixed with a legacy-blocked private target must remain blocked")
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("fake-private-host-regression.example.com"))
-            assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
-        }
-
-        h.guardedRequestFixture = { _, request ->
-            requestedHosts += request.url.host
-            Triple(302, mapOf("location" to "https://private.example.com/secret"), ByteArray(0))
-        }
-        try {
-            h.handle("http.request", JSONObject().put("url", "https://reading.snssdk.com/redirect").toString())
-            fail("private redirect DNS must remain blocked")
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains("解析到本机/内网"))
-        }
-        assertFalse("private redirect destination must never reach the HTTP boundary", requestedHosts.contains("private.example.com"))
+        assertEquals(listOf("outside.example", "192.168.1.12"), requestedHosts)
+        assertTrue("an IP URL is allowed when protocol, credentials, and port rules pass", h.allowed("https://192.168.1.12/"))
     }
 
     @Test fun cryptoCodecHtmlM3u8() {
@@ -312,20 +277,37 @@ class PluginHostTest {
                 u.endsWith("/start") -> Triple(302, mapOf("location" to "https://cdn.example.com/next"), ByteArray(0))
                 u.endsWith("/next") -> Triple(200, mapOf("content-type" to "application/json"), "{\"ok\":true}".toByteArray())
                 u.endsWith("/leak") -> Triple(302, mapOf("location" to "https://evil.net/steal"), ByteArray(0))
+                u == "https://evil.net/steal" -> Triple(200, emptyMap(), "redirected".toByteArray())
                 else -> null
             }
         }
         val r = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/start").put("responseType", "json").toString())!!)
         assertEquals(200, r.getInt("status")); assertEquals(true, r.getJSONObject("body").getBoolean("ok")); assertEquals("https://cdn.example.com/next", r.getString("url"))
-        try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/leak").toString()); fail() } catch (e: PluginException) { assertEquals("E_PERMISSION", e.code) }
-        try { h.handle("http.request", JSONObject().put("url", "https://evil.net/").toString()); fail() } catch (e: PluginException) { assertEquals("E_PERMISSION", e.code) }
-        assertFalse(seen.any { it.contains("evil.net") })
+        val unlistedRedirect = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/leak").toString())!!)
+        assertEquals(200, unlistedRedirect.getInt("status"))
+        assertTrue(seen.any { it.contains("https://evil.net/steal") })
+        assertEquals("https://unlisted.example/", h.check("https://unlisted.example/").toString())
+        try { h.check("https://u:p@unlisted.example/"); fail("userinfo must remain forbidden") } catch (e: PluginException) { assertEquals("E_PERMISSION", e.code) }
+        try { h.check("ftp://unlisted.example/"); fail("non-HTTP(S) schemes must remain forbidden") } catch (e: PluginException) { assertEquals("E_PERMISSION", e.code) }
+        try { h.check("https://unlisted.example:8443/"); fail("non-standard ports must remain forbidden") } catch (e: PluginException) { assertEquals("E_PERMISSION", e.code) }
         h.beginCall()
         repeat(PluginHost.MAX_REQUESTS_PER_CALL) { runCatching { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()) } }
         try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()); fail() } catch (e: PluginException) { assertEquals("E_RATE_LIMIT", e.code) }
     }
 
-    @Test fun redirectDestinationIsRecheckedUsingV1022DnsPolicyWithoutPinnedResolution() {
+    @Test fun httpRedirectCapRemainsTenManualHops() {
+        val h = host()
+        var requests = 0
+        h.fixture = { _, _ ->
+            requests++
+            Triple(302, mapOf("location" to "https://redirect-cap.example/next-$requests"), ByteArray(0))
+        }
+        val result = JSONObject(h.handle("http.request", JSONObject().put("url", "https://redirect-cap.example/start").toString())!!)
+        assertEquals("ten redirects are followed and the eleventh response is returned", 302, result.getInt("status"))
+        assertEquals(11, requests)
+    }
+
+    @Test fun redirectDestinationIsRecheckedForNonAddressRulesWithoutDnsBlock() {
         val source = "redirect-source-regression.example.com"
         val privateTarget = "redirect-private-regression.example.com"
         val lookups = mutableListOf<String>()
@@ -341,19 +323,21 @@ class PluginHostTest {
         val requestedHosts = mutableListOf<String>()
         h.guardedRequestFixture = { _, request ->
             requestedHosts += request.url.host
-            Triple(302, mapOf("location" to "https://$privateTarget/next"), ByteArray(0))
+            if (request.url.host == source) {
+                Triple(302, mapOf("location" to "https://$privateTarget/next"), ByteArray(0))
+            } else {
+                Triple(200, emptyMap(), "ok".toByteArray())
+            }
         }
 
         try {
-            h.handle("http.request", JSONObject().put("url", "https://$source/start").toString())
-            fail("a redirect to a host resolving only to a blocked private address must be rejected")
+            val result = JSONObject(h.handle("http.request", JSONObject().put("url", "https://$source/start").toString())!!)
+            assertEquals(200, result.getInt("status"))
         } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-            assertTrue(e.message.orEmpty().contains(privateTarget))
+            throw AssertionError("private DNS answers must not block plugin egress", e)
         }
-        assertEquals(listOf(source), requestedHosts)
-        assertTrue("the original host is checked", lookups.contains(source))
-        assertTrue("the redirect host is checked before a second request", lookups.contains(privateTarget))
+        assertEquals(listOf(source, privateTarget), requestedHosts)
+        assertTrue("host validation no longer performs destination DNS lookups", lookups.isEmpty())
     }
 
     @Test fun seasonParserHandlesSubtitleSuffixesAndSpinoffs() {
@@ -389,12 +373,15 @@ class PluginHostTest {
             { "type": "text", "text": "小标题", "style": "heading" },
             { "type": "text", "text": "正文第一行\n正文第二行" },
             { "type": "image", "url": "https://cdn.example.net/1.jpg", "caption": "图1" },
-            { "type": "image", "url": "https://evil.invalid/blocked.jpg" },
+            { "type": "image", "url": "https://evil.invalid/unlisted.jpg" },
             { "type": "video", "url": "https://cdn.example.net/v1.m3u8", "format": "hls", "poster": "https://cdn.example.net/p.jpg", "caption": "视频1" },
-            { "type": "video", "url": "http://127.0.0.1/local.mp4" }
+            { "type": "video", "url": "http://127.0.0.1/local.mp4" },
+            { "type": "video", "url": "https://127.0.0.1/local.mp4" },
+            { "type": "video", "url": "https://user:pass@unlisted.example/private.mp4" },
+            { "type": "video", "url": "https://unlisted.example:8443/private.mp4" }
         ]""")
         val blocks = PluginVideo.parseBlocks(rawBlocks, policy, m.id, skipDns = true)
-        assertEquals(4, blocks.size)
+        assertEquals(6, blocks.size)
         val b0 = blocks[0] as app.iduanju.core.hongguo.HGDetailBlock.Text
         assertEquals("小标题", b0.text)
         assertTrue(b0.heading)
@@ -403,13 +390,17 @@ class PluginHostTest {
         assertFalse(b1.heading)
         val b2 = blocks[2] as app.iduanju.core.hongguo.HGDetailBlock.Image
         assertEquals("图1", b2.caption)
-        val b3 = blocks[3] as app.iduanju.core.hongguo.HGDetailBlock.Video
-        assertEquals("https://cdn.example.net/v1.m3u8", b3.url)
-        assertEquals("hls", b3.format)
-        assertEquals("视频1", b3.caption)
+        val b3 = blocks[3] as app.iduanju.core.hongguo.HGDetailBlock.Image
+        assertEquals("https://evil.invalid/unlisted.jpg", b3.url)
+        val b4 = blocks[4] as app.iduanju.core.hongguo.HGDetailBlock.Video
+        assertEquals("https://cdn.example.net/v1.m3u8", b4.url)
+        assertEquals("hls", b4.format)
+        assertEquals("视频1", b4.caption)
+        val b5 = blocks[5] as app.iduanju.core.hongguo.HGDetailBlock.Video
+        assertEquals("https://127.0.0.1/local.mp4", b5.url)
     }
 
-    @Test fun dynamicDomainPermissionHookUpdatesPolicyWithoutPassivePrompt() {
+    @Test fun pluginRequestsDoNotPromptForOrPersistDomainAllowlistEntries() {
         assertEquals("*.911bl2026.xyz", DomainRule.suggestedWildcard("api.911bl2026.xyz"))
         assertEquals("*.example.com.cn", DomainRule.suggestedWildcard("img.example.com.cn"))
         assertNull(DomainRule.suggestedWildcard("demo.pages.dev"))
@@ -435,35 +426,23 @@ class PluginHostTest {
             }
         }
 
-        // Passive http.allowed must NOT prompt
-        assertEquals("false", h.handle("http.allowed", JSONObject().put("url", "https://api.mirror2026.xyz/a").toString()))
+        // Passive host checks and outbound requests accept any destination without a domain prompt.
+        assertEquals("true", h.handle("http.allowed", JSONObject().put("url", "https://api.mirror2026.xyz/a").toString()))
         assertTrue(asked.isEmpty())
 
-        // Direct request prompts once, grants *.mirror2026.xyz, and succeeds immediately
+        // Direct request does not prompt or mutate the manifest allowlist.
         val r1 = JSONObject(h.handle("http.request", JSONObject().put("url", "https://api.mirror2026.xyz/a").toString())!!)
         assertEquals("ok:https://api.mirror2026.xyz/a", r1.getString("body"))
-        assertEquals(listOf("api.mirror2026.xyz"), asked)
+        assertTrue(asked.isEmpty())
         assertEquals("true", h.handle("http.allowed", JSONObject().put("url", "https://img.mirror2026.xyz/b").toString()))
 
-        // 302 redirect to sibling subdomain succeeds without another prompt
+        // Redirects to an undeclared host succeed without another prompt.
         val r2 = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/jump").toString())!!)
         assertEquals("ok:https://redir.mirror2026.xyz/final", r2.getString("body"))
-        assertEquals(1, asked.size)
+        assertTrue(asked.isEmpty())
 
-        // Denied host throws E_PERMISSION; IP literal never prompts
-        try {
-            h.handle("http.request", JSONObject().put("url", "https://denied.test/x").toString())
-            fail()
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-        }
-        assertEquals(listOf("api.mirror2026.xyz", "denied.test"), asked)
-        try {
-            h.handle("http.request", JSONObject().put("url", "https://127.0.0.1/").toString())
-            fail()
-        } catch (e: PluginException) {
-            assertEquals("E_PERMISSION", e.code)
-        }
-        assertEquals(2, asked.size)
+        assertTrue(h.allowed("https://denied.test/x"))
+        assertTrue(h.allowed("https://127.0.0.1/"))
+        assertTrue(asked.isEmpty())
     }
 }

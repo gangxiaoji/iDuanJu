@@ -50,7 +50,6 @@ import androidx.media3.common.Player
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.novel.LegadoMedia
-import app.iduanju.core.util.NetGuard
 import app.iduanju.ui.components.*
 import app.iduanju.ui.player.PlayerScreen
 import app.iduanju.ui.player.VideoQueueSession
@@ -66,12 +65,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Defense before TCP connect (network interceptors run after connect, and IP literals may skip Dns). */
+/** Preserve the media port contract before connect; destination DNS and address routing use normal socket behavior. */
 internal class GuardedMediaSocketFactory:SocketFactory(){
  override fun createSocket():Socket=object:Socket(){
   override fun connect(endpoint:SocketAddress?,timeout:Int){
    val target=endpoint as? InetSocketAddress
-   if(target?.address==null || target.port !in listOf(80,443) || NetGuard.isBlockedIP(target.address.hostAddress.orEmpty()))throw IOException("媒体连接拒绝内网地址或非标准端口")
+   if(target!=null && !LegadoMedia.isAllowedSocketPort(target.port))throw IOException("媒体连接拒绝非标准端口")
    super.connect(endpoint,timeout)
   }
  }

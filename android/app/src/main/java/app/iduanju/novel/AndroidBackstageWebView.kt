@@ -1,7 +1,7 @@
 /* Android port of legado-E / LegadoTeam/legado help/http/BackstageWebView.kt:
  * off-screen WebView, main-thread only, supports GET/POST/HTML, evaluate webJs after
  * 100+delay ms with retry ladder (<=30), sourceRegex sniffing, overrideUrlRegex interception,
- * optional CookieManager sync, private-network guard, TLS errors never ignored. GPL-3.0. */
+ * optional CookieManager sync, HTTP(S)/credential URL checks, TLS errors never ignored. GPL-3.0. */
 package app.iduanju.novel
 
 import android.annotation.SuppressLint
@@ -23,27 +23,20 @@ import app.iduanju.core.novel.LegadoBackstage
 import app.iduanju.core.novel.LegadoCookies
 import app.iduanju.core.novel.LegadoWebView
 import app.iduanju.core.novel.NovelSources
-import app.iduanju.core.util.NetGuard
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun isAllowedBackstageUrl(url: String): Boolean = runCatching {
+    val u = URI(url); val host = u.host ?: return false
+    host.isNotBlank() && u.scheme in listOf("http", "https") && u.userInfo == null
+}.getOrDefault(false)
+
 class AndroidBackstageWebView(context: Context) : LegadoBackstage {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-
-    private fun allowedCheap(url: String): Boolean = runCatching {
-        val u = URI(url); val host = u.host ?: return false
-        val h = host.lowercase()
-        u.scheme in listOf("http", "https") && u.userInfo == null && h != "localhost" && !h.endsWith(".localhost") && !h.endsWith(".local") &&
-            !(NetGuard.isIPLiteral(host) && NetGuard.isBlockedIP(host.trim('[', ']')))
-    }.getOrDefault(false)
-
-    private fun allowed(url: String): Boolean = allowedCheap(url) && runCatching {
-        val h = URI(url).host; NetGuard.isIPLiteral(h) || !NetGuard.resolvesToBlocked(h)
-    }.getOrDefault(false)
 
     companion object {
         /** Serialize off-screen WebViews to 1 at a time so multi-source search never freezes Android's Main Looper. */
@@ -145,7 +138,7 @@ class AndroidBackstageWebView(context: Context) : LegadoBackstage {
             request.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { userAgentString = it.value }
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, request.useCookies)
-        if (request.html.isNullOrEmpty()) require(allowedCheap(request.url)) { "WebView 页面地址不允许或指向内网" }
+        if (request.html.isNullOrEmpty()) require(isAllowedBackstageUrl(request.url)) { "WebView 页面地址无效或协议不支持" }
         val regex = request.sourceRegex
         val ovRegex = request.overrideUrlRegex
         web.webViewClient = object : WebViewClient() {
@@ -157,11 +150,11 @@ class AndroidBackstageWebView(context: Context) : LegadoBackstage {
                     finish(Result.success(NovelSources.PageResponse(u, request.url)))
                     return true
                 }
-                return !allowedCheap(u)
+                return !isAllowedBackstageUrl(u)
             }
             override fun shouldInterceptRequest(view: WebView, r: WebResourceRequest): WebResourceResponse? {
                 val url = r.url.toString()
-                if (url.startsWith("http") && !allowed(url)) return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                if (url.startsWith("http") && !isAllowedBackstageUrl(url)) return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                 if (regex != null && url.startsWith("http") && LegadoWebView.matches(regex, url)) {
                     finish(Result.success(NovelSources.PageResponse(url, request.url)))
                     return WebResourceResponse("text/plain", "utf-8", 204, "Captured", emptyMap(), ByteArrayInputStream(ByteArray(0)))

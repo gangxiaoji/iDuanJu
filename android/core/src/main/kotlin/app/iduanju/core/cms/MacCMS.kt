@@ -8,7 +8,6 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.util.ContentFilter
-import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -76,8 +75,8 @@ object MacCMS {
             else -> s
         }
         val u = s.toHttpUrlOrNull()
-        if (u == null || u.scheme != "https" || u.host.isEmpty() || NetGuard.isIPLiteral(u.host)) throw ProviderException.invalid("需要 https 的采集接口地址（不支持 IP / 内网地址）")
-        val b = u.newBuilder().fragment(null)
+        if (u == null || u.scheme != "https" || u.host.isEmpty()) throw ProviderException.invalid("需要 https 的采集接口地址")
+        val b = u.newBuilder().username("").password("").fragment(null)
         for (n in listOf("ac", "t", "pg", "wd", "ids", "h")) b.removeAllQueryParameters(n)
         return b.build().toString()
     }
@@ -99,9 +98,6 @@ object MacCMS {
                 val cur = nextUrl.toHttpUrlOrNull() ?: throw ProviderException.invalid("采集接口地址无效")
                 if (cur.scheme != "https" && cur.scheme != "http") {
                     throw ProviderException.invalid("采集接口跳转到不支持的协议")
-                }
-                if (NetGuard.isIPLiteral(cur.host) || NetGuard.resolvesToBlocked(cur.host)) {
-                    throw ProviderException.invalid("采集接口解析或跳转到内网地址")
                 }
                 http.newCall(Request.Builder().url(cur).header("User-Agent", UA).build()).execute().use { r ->
                     val loc = r.header("Location")
@@ -222,8 +218,7 @@ object MacCMS {
             val o = a.optJSONObject(i) ?: return@mapNotNull null
             var u = o.optString("u"); if (u.isEmpty()) return@mapNotNull null
             if (u.startsWith("http://")) u = "https://" + u.removePrefix("http://")
-            val h = u.toHttpUrlOrNull()?.host ?: return@mapNotNull null
-            if (NetGuard.isIPLiteral(h)) return@mapNotNull null
+            if (u.toHttpUrlOrNull() == null) return@mapNotNull null
             val hls = u.contains(".m3u8")
             HGStream("cms$i", o.optString("n", "线路${i + 1}") + if (hls) " · HLS" else " · MP4", u,
                 kind = if (hls) HGStreamKind.hls else HGStreamKind.mp4Clear, headers = mapOf("User-Agent" to UA))

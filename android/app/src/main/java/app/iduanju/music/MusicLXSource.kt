@@ -214,10 +214,7 @@ class LXMusicSourceStore(context: Context) {
 
     suspend fun importFromUrl(urlString: String): LXMusicSourceConfig {
         val clean = urlString.trim()
-        val uri = runCatching { URI(clean) }.getOrNull()
-        val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
-        require(scheme == "http" || scheme == "https") { "请输入合法的 http/https 音源脚本链接（.js）" }
-        require(!LXMusicRuntime.isBlockedHost(uri?.host.orEmpty())) { "拒绝访问本机或内网地址" }
+        require(LXMusicRuntime.isHttpUrlWithHost(clean)) { "请输入合法的 http/https 音源脚本链接（.js）" }
         val body = withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url(clean)
@@ -321,16 +318,10 @@ object LXMusicRuntime {
         return "$q · $sourceName"
     }
 
-    fun isBlockedHost(host: String): Boolean {
-        val h = host.trim().lowercase(Locale.ROOT)
-        if (h.isEmpty() || h == "localhost" || h == "0.0.0.0" || h == "::1" || h.endsWith(".local")) return true
-        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("169.254.") || h.startsWith("192.168.")) return true
-        if (h.startsWith("172.")) {
-            val parts = h.split('.')
-            val second = parts.getOrNull(1)?.toIntOrNull()
-            if (second != null && second in 16..31) return true
-        }
-        return false
+    internal fun isHttpUrlWithHost(raw: String): Boolean {
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
     }
 
     suspend fun probe(script: String, meta: LXScriptHeaderMeta): Map<String, LXDeclaredPlatform> =
@@ -491,8 +482,7 @@ object LXMusicRuntime {
             }
         }
         val u = urlStr?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return null
-        val host = runCatching { URI(u).host }.getOrNull().orEmpty()
-        if (isBlockedHost(host)) return null
+        if (!isHttpUrlWithHost(u)) return null
         return MusicProviderHub.ResolvedAudio(
             url = u,
             headers = headers,
@@ -958,8 +948,7 @@ object LXMusicRuntime {
         val url = a.optString("url").trim()
         val uri = runCatching { URI(url) }.getOrNull()
         val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
-        if (scheme != "http" && scheme != "https") return JSONObject().put("error", "无效请求地址")
-        if (isBlockedHost(uri?.host.orEmpty())) return JSONObject().put("error", "禁止访问本机或内网地址")
+        if ((scheme != "http" && scheme != "https") || uri?.host.isNullOrBlank()) return JSONObject().put("error", "无效请求地址")
 
         val method = a.optString("method", "GET").uppercase(Locale.ROOT)
         val builder = Request.Builder().url(url)
@@ -1007,9 +996,6 @@ object LXMusicRuntime {
             .build()
         return try {
             client.newCall(builder.build()).execute().use { resp ->
-                if (isBlockedHost(resp.request.url.host)) {
-                    return JSONObject().put("error", "重定向到受限地址")
-                }
                 val headersObj = JSONObject()
                 resp.headers.names().forEach { name -> headersObj.put(name.lowercase(Locale.ROOT), resp.headers[name] ?: "") }
                 JSONObject()

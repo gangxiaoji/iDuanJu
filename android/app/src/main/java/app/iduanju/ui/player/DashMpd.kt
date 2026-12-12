@@ -1,13 +1,8 @@
 package app.iduanju.ui.player
 
 import app.iduanju.core.hongguo.HGDashLimits
-import app.iduanju.core.util.BilibiliDashNetGuard
-import app.iduanju.core.util.NetGuard
 import java.math.BigDecimal
-import java.net.InetAddress
 import java.net.URI
-
-internal enum class DashMpdDnsPolicy { Legacy, StrictBilibili1080p }
 
 /** App-side snapshot of the core DASH model; keeps MPD generation independently testable. */
 internal data class DashMpdTrack(
@@ -35,21 +30,15 @@ internal data class DashMpdInfo(
 internal object DashMpd {
     private const val MAX_URL_CHARS = 8_192
     private val byteRange = Regex("([0-9]{1,19})-([0-9]{1,19})")
-    private val domainLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
     private val videoCodec = Regex("(?:avc1|avc3)\\.[0-9A-Fa-f]{6}|(?:hev1|hvc1)\\.[A-Za-z0-9.]{1,80}|av01\\.[A-Za-z0-9.]{1,80}|vp09\\.[A-Za-z0-9.]{1,80}")
     private val audioCodec = Regex("mp4a\\.40\\.(?:2|5|29)|(?:ac-3|ec-3|opus)", RegexOption.IGNORE_CASE)
     private val frameRatePattern = Regex("[0-9]{1,5}(?:\\.[0-9]{1,6})?(?:/[1-9][0-9]{0,4})?")
 
-    /** Resolver is injectable for deterministic tests; policy is explicit at every rendering call site. */
-    internal fun render(
-        info: DashMpdInfo,
-        dnsPolicy: DashMpdDnsPolicy,
-        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    ): String {
+    internal fun render(info: DashMpdInfo): String {
         require(info.durationSeconds.isFinite() && info.durationSeconds in 0.001..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
         require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in 0.001..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
-        val videoUrl = selectPublicHttps(info.video, dnsPolicy, resolve)
-        val audioUrl = selectPublicHttps(info.audio, dnsPolicy, resolve)
+        val videoUrl = selectValidHttps(info.video)
+        val audioUrl = selectValidHttps(info.audio)
         validateTrack(info.video, video = true)
         validateTrack(info.audio, video = false)
         return buildString(1_600) {
@@ -108,45 +97,20 @@ internal object DashMpd {
         return rate.isFinite() && rate in 0.1..240.0
     }
 
-    private fun selectPublicHttps(
-        track: DashMpdTrack,
-        dnsPolicy: DashMpdDnsPolicy,
-        resolve: (String) -> Array<InetAddress>,
-    ): String {
-        // Try a backup only if that exact candidate independently passes the same HTTPS/DNS checks.
+    private fun selectValidHttps(track: DashMpdTrack): String {
+        // Try a backup only if that exact candidate independently passes the same URL-structure checks.
         return (listOf(track.url) + track.backupUrls).asSequence()
             .filter { it.length <= MAX_URL_CHARS && it.none { c -> c.code < 0x20 || c.code == 0x7f } }
-            .firstOrNull { isPublicHttps(it, dnsPolicy, resolve) }
-            ?: throw IllegalArgumentException("no safe DASH CDN address")
+            .firstOrNull(::isValidHttpsUrl)
+            ?: throw IllegalArgumentException("no valid DASH URL")
     }
 
-    internal fun isPublicHttps(
-        value: String,
-        dnsPolicy: DashMpdDnsPolicy,
-        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    ): Boolean {
+    internal fun isValidHttpsUrl(value: String): Boolean {
         return try {
             if (value.isBlank() || value.length > MAX_URL_CHARS || value.any { it.code < 0x20 || it.code == 0x7f }) return false
             val uri = URI(value)
             if (!uri.scheme.equals("https", true) || uri.rawUserInfo != null || uri.port !in setOf(-1, 443) || uri.rawFragment != null) return false
-            val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
-            if (host.contains(':') || host.matches(Regex("[0-9.]+"))) return false // no IP literals, including IPv6
-            val normalized = host.removeSuffix(".")
-            if (normalized.length > 253 || normalized.split('.').size < 2 || normalized.split('.').any { !domainLabel.matches(it) }) return false
-            if (normalized.equals("localhost", ignoreCase = true) || normalized.endsWith(".localhost", ignoreCase = true) ||
-                normalized.endsWith(".local", ignoreCase = true)
-            ) return false
-            val answers = try {
-                resolve(host).map { it.hostAddress.orEmpty() }
-            } catch (_: Exception) {
-                if (dnsPolicy == DashMpdDnsPolicy.StrictBilibili1080p) return false
-                emptyList()
-            }
-            when (dnsPolicy) {
-                DashMpdDnsPolicy.StrictBilibili1080p ->
-                    answers.isNotEmpty() && answers.all { !BilibiliDashNetGuard.isBlockedIP(it) }
-                DashMpdDnsPolicy.Legacy -> !NetGuard.blocksResolvedAddresses(answers)
-            }
+            uri.host?.isNotBlank() == true
         } catch (_: Exception) {
             false
         }

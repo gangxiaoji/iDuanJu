@@ -1,11 +1,8 @@
 package app.iduanju.tvbox
 
 import app.iduanju.IdjApp
-import app.iduanju.core.tvbox.TVBoxEngine
 import app.iduanju.core.tvbox.TVBoxNet
 import app.iduanju.core.tvbox.TVBoxUrl
-import app.iduanju.core.util.BilibiliDashNetGuard
-import app.iduanju.core.util.NetGuard
 import coil.intercept.Interceptor
 import coil.request.ImageResult
 import java.io.IOException
@@ -25,76 +22,39 @@ object TVBoxPictureInterceptor : Interceptor {
     }
 }
 
-class LanRefused(host: String) : UnknownHostException(TVBoxEngine.LAN_REFUSED + "（$host）")
-
-/** Ordinary TVBox URL guard, matching the v1.0.22-release address filtering behavior. */
+/** TVBox URL guard: ordinary destinations are address-agnostic; strict DASH retains its HTTPS/443 and credential rules. */
+@Suppress("UNUSED_PARAMETER")
 open class TVBoxAddressGuard(
-    private val lan: () -> Boolean,
+    lan: () -> Boolean,
     private val resolver: Dns = Dns.SYSTEM,
-    private val allowOwnLoopback: Boolean = true,
-    private val requireHttps443: Boolean = false,
-    private val ownLoopbackPort: () -> Int = { IdjApp.instance.tvbox.engine.runningPort },
+    allowOwnLoopback: Boolean = true,
+    requireHttps443: Boolean = false,
+    ownLoopbackPort: () -> Int = { IdjApp.instance.tvbox.engine.runningPort },
     private val strictDashPolicy: Boolean = requireHttps443,
 ) : okhttp3.Interceptor, Dns {
     @Volatile internal var resolverOverrideForTests: Dns? = null
-    @Volatile internal var resolvedAddressAllowForTests: ((InetAddress) -> Boolean)? = null
-
-    private fun ordinaryAllowed(address: InetAddress) =
-        !address.isLoopbackAddress && (!NetGuard.isBlockedIP(address.hostAddress.orEmpty()) || lan())
-
-    private fun strictDashAllowed(address: InetAddress) = resolvedAddressAllowForTests?.invoke(address)
-        ?: (!address.isLoopbackAddress && !BilibiliDashNetGuard.isBlockedIP(address.hostAddress.orEmpty()))
 
     internal fun acceptsRequest(url: HttpUrl): Boolean = !strictDashPolicy ||
         (url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty())
 
     override fun lookup(hostname: String): List<InetAddress> {
         val source = resolverOverrideForTests ?: resolver
-        if (!strictDashPolicy) {
-            val all = source.lookup(hostname)
-            if (hostname == "localhost") return all
-            return all.filter(::ordinaryAllowed).ifEmpty { throw LanRefused(hostname) }
-        }
-        val host = hostname.trim('[', ']').trimEnd('.').lowercase()
-        val localhost = host == "localhost" || host.endsWith(".localhost")
-        if (host.endsWith(".local") || (localhost && !allowOwnLoopback)) throw LanRefused(hostname)
-        val answers = try { source.lookup(hostname) } catch (_: Exception) { emptyList() }
-        if (answers.isEmpty()) throw LanRefused(hostname)
-        if (localhost && allowOwnLoopback) {
-            if (answers.any { !it.isLoopbackAddress }) throw LanRefused(hostname)
-            return answers
-        }
-        if (answers.any { !strictDashAllowed(it) }) throw LanRefused(hostname)
+        val answers = source.lookup(hostname)
+        if (answers.isEmpty()) throw UnknownHostException("无法解析域名 $hostname")
         return answers
     }
 
-    private fun validateDashTarget(url: HttpUrl, resolveDns: Boolean) {
+    private fun validateDashTarget(url: HttpUrl) {
         if (!acceptsRequest(url)) throw IOException("DASH 仅允许 HTTPS:443，且不允许 URL 凭据")
-        val host = url.host
-        val localhost = host.equals("localhost", true) || host.endsWith(".localhost", true)
-        val literalAddress = if (NetGuard.isIPLiteral(host)) runCatching { InetAddress.getByName(host) }.getOrNull() else null
-        val loopback = localhost || literalAddress?.isLoopbackAddress == true
-        if (loopback) {
-            if (!allowOwnLoopback || url.port != ownLoopbackPort()) throw IOException("不允许访问本机端口")
-        } else if (literalAddress != null && !strictDashAllowed(literalAddress)) {
-            throw LanRefused(host)
-        } else if (resolveDns && literalAddress == null) {
-            lookup(host)
-        }
     }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val request = chain.request()
         if (!strictDashPolicy) {
-            val url = request.url
-            val host = url.host
-            val loopback = host == "localhost" || host.startsWith("127.") || host == "::1"
-            if (loopback && url.port != ownLoopbackPort()) throw IOException("不允许访问本机端口")
-            if (!loopback && NetGuard.isIPLiteral(host) && !ordinaryAllowed(InetAddress.getByName(host))) throw LanRefused(host)
             return chain.proceed(request)
         }
         val url = request.url
-        validateDashTarget(url, resolveDns = false)
+        validateDashTarget(url)
         val response = chain.proceed(request)
         if (response.code in 300..399) {
             val location = response.header("Location")
@@ -105,7 +65,7 @@ open class TVBoxAddressGuard(
                     throw IOException("DASH 重定向地址无效")
                 }
                 try {
-                    validateDashTarget(target, resolveDns = true)
+                    validateDashTarget(target)
                 } catch (e: Exception) {
                     response.close()
                     throw e
@@ -116,7 +76,7 @@ open class TVBoxAddressGuard(
     }
 }
 
-/** Pictures: a source may not make the app probe the user's network. They open up together with the TVBox LAN permission. */
+/** TVBox image requests retain their request headers; destination address classes are not blocked here. */
 object TVBoxPictureGuard : TVBoxAddressGuard({ IdjApp.instance.tvbox.let { s -> s.state.allowLan || s.repos.any { TVBoxNet.isPrivateAddress(it.record.base) } } })
 
 /** Streams, playlists, subtitles and comments of configs without the LAN permission. */

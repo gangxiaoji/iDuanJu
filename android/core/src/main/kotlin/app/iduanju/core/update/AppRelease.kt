@@ -1,6 +1,5 @@
 package app.iduanju.core.update
 
-import app.iduanju.core.util.NetGuard
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 
@@ -47,7 +46,7 @@ data class AppRelease(
 
         /**
          * Normalizes a user-supplied GitHub mirror prefix (e.g. `https://gh-proxy.com/#` → `https://gh-proxy.com/`).
-         * Returns null for blank input (direct GitHub); throws [IllegalArgumentException] for non-HTTPS/private/credentialed URLs.
+         * Returns null for blank input (direct GitHub); throws [IllegalArgumentException] for non-HTTPS or credentialed URLs.
          */
         fun normalizeMirrorPrefix(raw: String): String? {
             val cleaned = raw.trim().trimEnd('#').trim()
@@ -57,9 +56,9 @@ data class AppRelease(
             if (u.scheme != "https" || u.port != 443 ||
                 u.encodedUsername.isNotEmpty() || u.encodedPassword.isNotEmpty() ||
                 u.query != null || u.fragment != null ||
-                u.host.isEmpty() || NetGuard.isIPLiteral(u.host)
+                u.host.isEmpty()
             ) {
-                throw IllegalArgumentException("更新加速镜像仅支持无凭证的公网 https:// 域名（443 端口）")
+                throw IllegalArgumentException("更新加速镜像仅支持无凭证的 https:// 地址（443 端口）")
             }
             val base = u.toString()
             return if (base.endsWith("/")) base else "$base/"

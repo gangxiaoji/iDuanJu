@@ -1,13 +1,11 @@
 package app.iduanju.core.hongguo
 
-import app.iduanju.core.util.NetGuard
 import java.net.Proxy
 import okhttp3.Dns
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -15,10 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerHttpGuardTest {
-    @After fun resetDnsFixture() {
-        NetGuard.resolverOverride = null
-    }
-
     @Test fun playerClientKeepsV1022DefaultDnsRedirectAndProtocolBehavior() {
         val client = HGNet.newPlayerHttpClient(Proxy.NO_PROXY)
         assertSame("v1.0.22 uses the platform resolver, not per-hop DNS pinning", Dns.SYSTEM, client.dns)

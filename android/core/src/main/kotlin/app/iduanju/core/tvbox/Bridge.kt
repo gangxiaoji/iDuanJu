@@ -86,6 +86,7 @@ interface BridgeTarget {
 class BridgeHandler(private val auth: BridgeAuth, private val target: BridgeTarget) {
     fun handle(r: HttpIn): ProxyReply {
         val ip = r.remote.hostAddress.orEmpty()
+        // Reverse/inbound LAN-client boundary only; this must not be reused to filter outbound destinations.
         if (!r.remote.isLoopbackAddress && !NetGuard.isBlockedIP(ip)) return error(403, "只接受局域网内的连接")
         if (auth.locked(ip)) return error(429, "尝试次数过多，请稍后再试")
         return when (r.path) {

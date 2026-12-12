@@ -23,15 +23,15 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class PlayerDashNetworkIntegrationTest {
     @After fun resetTestHooks() {
         PlayerHttp.dashBaseClientForTests = null
         TVBoxDashMediaGuard.resolverOverrideForTests = null
-        TVBoxDashMediaGuard.resolvedAddressAllowForTests = null
     }
 
-    @Test fun playerSourcesStrictDashClientRejectsHttpNon443PrivateMixedAndEmptyDns() {
+    @Test fun playerSourcesStrictDashKeepsProtocolPortChecksAndAllowsPrivateDnsAnswers() {
         val url = "https://public.example.test/video.m4s"
         val client = PlayerSources.requestClient(lan = false, targetUrl = url, strictDash = true)
         assertSame("PlayerSources must select the DASH-specific DNS guard", TVBoxDashMediaGuard, client.dns)
@@ -43,19 +43,21 @@ class PlayerDashNetworkIntegrationTest {
         assertThrows(IOException::class.java) { client.newCall(Request.Builder().url("https://public.example.test:444/segment.m4s").build()).execute() }
         assertEquals("scheme/port checks must happen before DNS or socket access", 0, dnsCalls)
 
-        TVBoxDashMediaGuard.resolverOverrideForTests = dns { listOf(InetAddress.getByName("10.20.30.40")) }
-        assertThrows(IOException::class.java) { client.newCall(Request.Builder().url(url).build()).execute() }
+        val privateAnswer = InetAddress.getByName("10.20.30.40")
+        TVBoxDashMediaGuard.resolverOverrideForTests = dns { listOf(privateAnswer) }
+        assertEquals(listOf(privateAnswer), client.dns.lookup("public.example.test"))
 
+        val mixed = listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("192.168.1.20"))
         TVBoxDashMediaGuard.resolverOverrideForTests = dns {
-            listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName("192.168.1.20"))
+            mixed
         }
-        assertThrows(IOException::class.java) { client.newCall(Request.Builder().url(url).build()).execute() }
+        assertEquals(mixed, client.dns.lookup("public.example.test"))
 
         TVBoxDashMediaGuard.resolverOverrideForTests = dns { emptyList() }
         assertThrows(IOException::class.java) { client.newCall(Request.Builder().url(url).build()).execute() }
     }
 
-    @Test fun strictDashRejectsPrivateIp302BeforeFollowingTheNextHop() {
+    @Test fun strictDashFollowsPrivateDnsRedirectWithoutAddressPreflight() {
         val certificate = HeldCertificate.Builder()
             .commonName("dash.integration.test")
             .addSubjectAlternativeName("dash.integration.test")
@@ -64,19 +66,23 @@ class PlayerDashNetworkIntegrationTest {
         val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
         val server = MockWebServer()
         server.useHttps(serverTls.sslSocketFactory(), false)
-        server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "https://10.0.0.7:443/private/segment.m4s"))
+        server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "https://private.integration.test:443/private/segment.m4s"))
+        server.enqueue(MockResponse().setBody("private DASH segment"))
         server.start()
         try {
+            val privateTargetLookups = AtomicInteger()
             TVBoxDashMediaGuard.resolverOverrideForTests = dns { host ->
-                if (host == "dash.integration.test") listOf(InetAddress.getByName("127.0.0.1"))
-                else Dns.SYSTEM.lookup(host)
+                when (host) {
+                    "dash.integration.test" -> listOf(InetAddress.getByName("127.0.0.1"))
+                    "private.integration.test" -> { privateTargetLookups.incrementAndGet(); listOf(InetAddress.getByName("127.0.0.1")) }
+                    else -> Dns.SYSTEM.lookup(host)
+                }
             }
-            // The only allowed exception is routing this synthetic, public test hostname to the local test server.
-            TVBoxDashMediaGuard.resolvedAddressAllowForTests = { it.isLoopbackAddress }
+            // Route both synthetic names to the local TLS test server; private DNS targets remain unfiltered.
             PlayerHttp.dashBaseClientForTests = OkHttpClient.Builder()
                 .socketFactory(LoopbackRoutingSocketFactory(server.port))
                 .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
-                .hostnameVerifier { host, _ -> host == "dash.integration.test" }
+                .hostnameVerifier { host, _ -> host == "dash.integration.test" || host == "private.integration.test" }
                 .build()
 
             val playerClient = PlayerSources.requestClient(
@@ -84,11 +90,49 @@ class PlayerDashNetworkIntegrationTest {
                 targetUrl = "https://dash.integration.test/start.mpd",
                 strictDash = true,
             )
-            val failure = assertThrows(IOException::class.java) {
+            val body = playerClient.newCall(Request.Builder().url("https://dash.integration.test/start.mpd").build()).execute().use {
+                it.body!!.string()
+            }
+            assertEquals("private DASH segment", body)
+            assertEquals("private DNS redirect is permitted", 2, server.requestCount)
+            assertEquals("the target is resolved by the connection, without policy preflight", 1, privateTargetLookups.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun strictDashStillRejectsRedirectToNonHttpsProtocolBeforeFollowing() {
+        val certificate = HeldCertificate.Builder()
+            .commonName("dash.integration.test")
+            .addSubjectAlternativeName("dash.integration.test")
+            .build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val server = MockWebServer()
+        server.useHttps(serverTls.sslSocketFactory(), false)
+        server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "http://10.0.0.7:80/private/segment.m4s"))
+        server.enqueue(MockResponse().setBody("must not be reached"))
+        server.start()
+        try {
+            TVBoxDashMediaGuard.resolverOverrideForTests = dns { host ->
+                if (host == "dash.integration.test") listOf(InetAddress.getByName("127.0.0.1"))
+                else Dns.SYSTEM.lookup(host)
+            }
+            PlayerHttp.dashBaseClientForTests = OkHttpClient.Builder()
+                .socketFactory(LoopbackRoutingSocketFactory(server.port))
+                .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+                .hostnameVerifier { host, _ -> host == "dash.integration.test" }
+                .build()
+            val playerClient = PlayerSources.requestClient(
+                lan = false,
+                targetUrl = "https://dash.integration.test/start.mpd",
+                strictDash = true,
+            )
+
+            assertThrows(IOException::class.java) {
                 playerClient.newCall(Request.Builder().url("https://dash.integration.test/start.mpd").build()).execute().use { it.close() }
             }
-            assertTrue("failure should identify a blocked private redirect", failure.message.orEmpty().contains("局域网") || failure.message.orEmpty().contains("不允许"))
-            assertEquals("the client must reject the Location before opening a second request", 1, server.requestCount)
+            assertEquals("HTTP redirect target is rejected before a second request", 1, server.requestCount)
         } finally {
             server.shutdown()
         }

@@ -3,9 +3,7 @@ package app.iduanju.core.plugin
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.*
 import app.iduanju.core.util.Base64Codec
-import app.iduanju.core.util.BilibiliDashNetGuard
 import app.iduanju.core.util.ContentFilter
-import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
@@ -76,9 +74,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     }
 
     private fun allowsMediaHost(h: String): Boolean {
-        if (NetGuard.isIPLiteral(h)) return false
-        if (media.allows(h)) return true
-        return inst.host.allowsMedia(h)
+        return h.isNotBlank()
     }
 
     private fun cover(u: String, headers: Map<String, String> = emptyMap(), transform: JSONObject? = null): String {
@@ -356,10 +352,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val rawUrl = PluginOut.url(st.opt("url"))
             val rawFormat = PluginOut.s(st.opt("format"), 20)
             val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
-            // Keep structured dual-track DASH scoped to Bilibili; the stricter DNS policy remains 1080p-only.
+            // Keep structured dual-track DASH scoped to Bilibili; destination host/IP no longer affects acceptance.
             val rawDash = st.optJSONObject("dash")
             if (fmt == "dash" && pid == "com.cue.bilibili" && rawDash != null) {
-                val strictBilibiliNetwork = rawDash.optJSONObject("video")?.optInt("height", -1) == 1080
                 val rawVideo = rawDash.optJSONObject("video")
                 val rawAudio = rawDash.optJSONObject("audio")
                 val candidateQualityId = diagnosticPositiveInt(st.opt("qualityId")) ?: diagnosticPositiveInt(rawVideo?.opt("id"))
@@ -368,7 +363,6 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 val parsed = parseDashInfoDiagnostic(
                     rawDash,
                     skipDns = inst.host.fixture != null,
-                    strictBilibiliNetwork = strictBilibiliNetwork,
                 )
                 val videoRepId = diagnosticPositiveInt(rawVideo?.opt("id"))?.toString() ?: "invalid"
                 val audioRepId = diagnosticPositiveInt(rawAudio?.opt("id"))?.toString() ?: "invalid"
@@ -378,7 +372,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         "[DASH] host_candidate rejected resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
                             " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=$videoRepId video_rep=$videoRep" +
                             " audio_rep_id=$audioRepId stage=${parsed.stage ?: "unknown"} reason=${parsed.reason ?: "unknown"}" +
-                            " dns_policy=${if (strictBilibiliNetwork) "strict_bilibili_1080p" else "legacy"}",
+                            " destination_policy=unrestricted",
                     )
                     return@mapIndexedNotNull null
                 }
@@ -387,7 +381,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     "[DASH] host_candidate accepted resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
                         " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=${dash.video.id}" +
                         " video_rep=${dash.video.width}x${dash.video.height} audio_rep_id=${dash.audio.id}" +
-                        " dns_policy=${if (strictBilibiliNetwork) "strict_bilibili_1080p" else "legacy"}",
+                        " destination_policy=unrestricted",
                 )
                 val video = dash.video
                 val h = PluginOut.headers(st.opt("headers")).toMutableMap()
@@ -403,9 +397,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             }
             val u = PluginOut.url(st.opt("url"))
             val url = runCatching { java.net.URI(u) }.getOrNull(); val host = url?.host
-            // Ordinary streams retain the v1.0.22 URL policy; strict structured DASH is limited to validated Bilibili representations above.
-            if (url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port!=-1 && url.port!=443) || NetGuard.isIPLiteral(host) || (inst.host.fixture==null && NetGuard.resolvesToBlocked(host))) {
-                inst.host.log("✕ 丢弃非公网 HTTPS 的流地址"); return@mapIndexedNotNull null
+            // Destination host/IP is unrestricted; retain the HTTPS, no-userinfo and default-port contract.
+            if (url == null || host == null || url.scheme != "https" || url.rawUserInfo != null || (url.port!=-1 && url.port!=443)) {
+                inst.host.log("✕ 丢弃不符合 HTTPS/凭据/端口约束的流地址"); return@mapIndexedNotNull null
             }
             var key = PluginOut.s(st.opt("key"), 64)
             var inlineManifest: String? = null
@@ -566,13 +560,12 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         internal fun parseDashInfo(
             raw: JSONObject?,
             skipDns: Boolean = false,
-            strictBilibiliNetwork: Boolean = false,
-        ): HGDashInfo? = parseDashInfoDiagnostic(raw, skipDns, strictBilibiliNetwork).info
+        ): HGDashInfo? = parseDashInfoDiagnostic(raw, skipDns).info
 
+        @Suppress("UNUSED_PARAMETER")
         internal fun parseDashInfoDiagnostic(
             raw: JSONObject?,
             skipDns: Boolean = false,
-            strictBilibiliNetwork: Boolean = false,
         ): DashParseDiagnostic {
             if (raw == null) return DashParseDiagnostic(stage = "manifest", reason = "missing")
             val duration = raw.opt("duration").finiteNumber()
@@ -585,9 +578,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             if (minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) {
                 return DashParseDiagnostic(stage = "manifest.min_buffer_time", reason = "outside_allowed_range")
             }
-            val video = parseDashTrackDiagnostic(raw.optJSONObject("video"), video = true, skipDns, strictBilibiliNetwork)
+            val video = parseDashTrackDiagnostic(raw.optJSONObject("video"), video = true)
             if (video.track == null) return DashParseDiagnostic(stage = video.stage, reason = video.reason)
-            val audio = parseDashTrackDiagnostic(raw.optJSONObject("audio"), video = false, skipDns, strictBilibiliNetwork)
+            val audio = parseDashTrackDiagnostic(raw.optJSONObject("audio"), video = false)
             if (audio.track == null) return DashParseDiagnostic(stage = audio.stage, reason = audio.reason)
             return DashParseDiagnostic(info = HGDashInfo(duration, minBufferTime, video.track, audio.track))
         }
@@ -595,8 +588,6 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         private fun parseDashTrackDiagnostic(
             raw: JSONObject?,
             video: Boolean,
-            skipDns: Boolean,
-            strictBilibiliNetwork: Boolean,
         ): DashTrackParseDiagnostic {
             val role = if (video) "video" else "audio"
             fun reject(field: String, reason: String = "invalid") = DashTrackParseDiagnostic(stage = "$role.$field", reason = reason)
@@ -650,7 +641,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 .filter(String::isNotBlank)
                 .distinct()
                 .filter { url ->
-                    val result = validateDashUrl(url, skipDns, strictBilibiliNetwork)
+                    val result = validateDashUrl(url)
                     if (!result.accepted) failures.add(result.reason)
                     result.accepted
                 }
@@ -668,21 +659,14 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             )
         }
 
-        private fun validateDashUrl(raw: String, skipDns: Boolean, strictBilibiliNetwork: Boolean): DashUrlValidation {
+        private fun validateDashUrl(raw: String): DashUrlValidation {
             if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return DashUrlValidation(false, "url_invalid")
             val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return DashUrlValidation(false, "url_invalid")
             val host = uri.host ?: return DashUrlValidation(false, "host_invalid")
             if (!uri.scheme.equals("https", ignoreCase = true)) return DashUrlValidation(false, "scheme_not_https")
             if (uri.rawUserInfo != null) return DashUrlValidation(false, "credentials_present")
             if (uri.port != -1 && uri.port != 443) return DashUrlValidation(false, "port_not_allowed")
-            if (NetGuard.isIPLiteral(host)) return DashUrlValidation(false, "ip_literal")
-            if (skipDns) return DashUrlValidation(true, "accepted")
-            val blocked = if (strictBilibiliNetwork) {
-                BilibiliDashNetGuard.resolvesToBlocked(host)
-            } else {
-                NetGuard.resolvesToBlocked(host)
-            }
-            return if (blocked) DashUrlValidation(false, "dns_blocked_or_unresolved") else DashUrlValidation(true, "accepted")
+            return DashUrlValidation(true, "accepted")
         }
 
         private fun validByteRange(value: String): Boolean {
@@ -709,6 +693,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         }
         private fun Any?.positiveInt(): Int? = positiveLong()?.takeIf { it <= Int.MAX_VALUE }?.toInt()
 
+        @Suppress("UNUSED_PARAMETER")
         internal fun parseBlocks(
             raw: Any?,
             media: DomainPolicy,
@@ -724,7 +709,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 val o = v as? JSONObject ?: return null
                 return if (o.optString("type") in setOf("stripes", "aes", "xor")) o else null
             }
-            fun hostAllowed(h: String): Boolean = !NetGuard.isIPLiteral(h) && (media.allows(h) || onCheckHost?.invoke(h) == true)
+            fun hostAllowed(h: String): Boolean = h.isNotBlank()
             fun safeImage(u: String, headers: Map<String, String> = emptyMap(), transform: JSONObject? = null): String {
                 val h = runCatching { java.net.URI(u).host }.getOrNull() ?: return ""
                 if (!hostAllowed(h)) return ""
@@ -752,10 +737,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         val uri = runCatching { java.net.URI(u) }.getOrNull()
                         val host = uri?.host
                         if (uri == null || host == null || uri.scheme != "https" || uri.rawUserInfo != null ||
-                            (uri.port != -1 && uri.port != 443) || !hostAllowed(host) ||
-                            (!skipDns && NetGuard.resolvesToBlocked(host))
+                            (uri.port != -1 && uri.port != 443) || !hostAllowed(host)
                         ) {
-                            log("✕ 丢弃非公网或未授权的详情视频块 ${host ?: u.take(40)}")
+                            log("✕ 丢弃不符合 HTTPS/凭据/端口约束的详情视频块 ${host ?: u.take(40)}")
                             continue
                         }
                         val fmt = PluginOut.s(item.opt("format"), 16).lowercase().ifEmpty {

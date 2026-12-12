@@ -3,12 +3,12 @@
  * Adds host URL/header projection for the existing restricted runtime and native player. GPL-3.0. */
 package app.iduanju.core.novel
 
-import app.iduanju.core.util.NetGuard
 import org.json.JSONObject
 import java.net.URI
 
 data class NovelMedia(val url:String,val headers:Map<String,String>,val sourceType:Int)
 object LegadoMedia {
+    fun isAllowedSocketPort(port:Int):Boolean=port==80||port==443
     fun sameOrigin(first:String,second:String):Boolean=runCatching{
         val a=URI(first);val b=URI(second)
         fun port(u:URI)=if(u.port!=-1)u.port else if(u.scheme.equals("https",true))443 else 80
@@ -16,7 +16,6 @@ object LegadoMedia {
     }.getOrDefault(false)
     fun checkedURL(raw:String):String {
         val u=URI(raw);require(u.scheme in listOf("https","http")&&!u.host.isNullOrBlank()&&u.userInfo==null&&(u.port == -1 || u.port == (if(u.scheme=="https")443 else 80))){"媒体地址/端口或凭证不允许"}
-        require(!u.host.equals("localhost",true)&&!(if(NetGuard.isIPLiteral(u.host))NetGuard.isBlockedIP(u.host)else NetGuard.resolvesToBlocked(u.host))){"媒体地址指向内网"}
         return u.toASCIIString()
     }
     fun resolve(source:NovelSource,chapter:NovelChapter,bookURL:String?=null,nextChapterURL:String?=null):NovelMedia=NovelScript.withBook(bookURL){ NovelScript.withChapter(chapter,nextChapterURL){

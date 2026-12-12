@@ -271,7 +271,7 @@ class TVBoxRobustnessTest {
         customNet.cancel(Any())
     }
 
-    @Test fun t4ParametersAreNeverReadFromThisDevice() {
+    @Test fun t4ParametersFollowAnyHttpDestinationAndKeepClanFileSourceBoundaries() {
         File(tmp.root, "local/tv.json").writeText("SECRET")
         val sent = ArrayList<String>()
         val scope = net.Scope(NetRules())
@@ -279,10 +279,11 @@ class TVBoxRobustnessTest {
         routes["/file/tv.json"] = { MockResponse().setBody("SECRET") }
         fun home(ext: String) { sent.clear(); RemoteSpider(TVBoxSite("k", "n", 4, "https://remote.example/t4"), http).also { it.init(ext) }.homeContent(true) }
         home(at("/file/tv.json"))
-        assertTrue(sent.last(), sent.last().startsWith("https://remote.example/t4") && !sent.last().contains("SECRET")); assertTrue(seen.isEmpty())
+        assertTrue("requests=$sent", sent.last().startsWith("https://remote.example/t4") && sent.last().contains("SECRET"))
+        assertEquals(listOf("/file/tv.json"), seen.map { it.path })
         // … nor through a redirect
         routes["/hop"] = { MockResponse().setResponseCode(302).setHeader("Location", at("/file/tv.json")) }
-        assertThrows(IOException::class.java) { scope.execute(NetRequest(at("/hop"), loopback = false)) }
+        assertEquals("SECRET", scope.execute(NetRequest(at("/hop"), loopback = false)).text())
         assertTrue(scope.execute(NetRequest(at("/hop"))).text() == "SECRET")
         // an imported config keeps the address of its file, not the content, when the server is elsewhere
         home("clan://localhost/tv.json")
@@ -299,7 +300,7 @@ class TVBoxRobustnessTest {
             engine().run { setRepos(listOf(RepoRuntime("r", "仓", c, true, false, local = local)), "r"); home(TVBoxConfig.siteUid("r", "t")).toList() }
             extend.get()
         }
-        assertEquals(at("/ext"), home(at("/ext"), false)); assertEquals("PARAMS", home(at("/ext"), true))
+        assertEquals("PARAMS", home(at("/ext"), false)); assertEquals("PARAMS", home(at("/ext"), true))
         assertEquals("clan://localhost/p.json", home("clan://localhost/p.json", false))
     }
 
@@ -317,27 +318,28 @@ class TVBoxRobustnessTest {
         assertTrue(down.homeContent(true).contains("extend=https"))
     }
 
-    @Test fun playersNeverReachTheLocalNetworkUnasked() = runBlocking<Unit> {
+    @Test fun playersAcceptAnyDestinationAddressButKeepLocalFileProtocolRestrictions() = runBlocking<Unit> {
         val list = AtomicReference("[]")
         routes["/t4"] = { MockResponse().setBody("""{"parse":0,"url":${list.get()},"danmaku":"http://192.168.1.9/d.xml","subs":[{"name":"a","url":"http://10.0.0.3/a.srt"},{"name":"b","url":"https://s.example/b.srt"}]}""") }
         val text = """{"sites":[{"key":"t","name":"T","type":4,"api":"${at("/t4")}"}]}"""
         val e = engine()
         val uid = e.use(text)["t"]!!
-        for (bad in listOf("http://192.168.1.1/reboot.m3u8", "http://[fe80::1]/x.mp4", "rtsp://10.0.0.8/live", "udp://@239.0.0.1:1234", "http://nas.local/a.mp4")) {
-            list.set("""["$bad"]""")
-            assertEquals(bad, TVBoxEngine.LAN_REFUSED, assertThrows(bad, ProviderException::class.java) { cms(uid, e, "1") }.message)
+        for (address in listOf("http://192.168.1.1/reboot.m3u8", "http://[fe80::1]/x.mp4", "http://nas.local/a.mp4", "http://127.0.0.1:1/x.mp4")) {
+            list.set("""["$address"]""")
+            val resolved = cms(uid, e, "1")
+            assertEquals(address, resolved.url)
+            assertEquals("address class alone must not remove the stream", listOf(address), resolved.streams.map { it.url })
         }
-        for (bad in listOf("http://127.0.0.1:1/x.m3u8", "http://localhost:8080/x.mp4", "file:///data/data/app/x.mp4", "content://x/y", "/data/x.mp4")) { list.set("""["$bad"]"""); assertThrows(bad, ProviderException::class.java) { cms(uid, e, "1") } }
+        for (bad in listOf("file:///data/data/app/x.mp4", "content://x/y", "/data/x.mp4")) { list.set("""["$bad"]"""); assertThrows(bad, ProviderException::class.java) { cms(uid, e, "1") } }
         list.set("""["内网","http://192.168.1.1/a.mp4","公网","https://v.example/a.mp4"]""")
         val v = cms(uid, e, "1")
-        assertEquals(listOf("公网"), v.streams.map { it.quality }); assertFalse(v.streams.single().lan); assertNull(v.danmaku); assertEquals(listOf("https://s.example/b.srt"), v.streams.single().subtitles.map { it.url })
+        assertEquals(listOf("内网", "公网"), v.streams.map { it.quality }); assertTrue(v.streams.all { !it.lan }); assertNotNull(v.danmaku); assertEquals(2, v.streams.first().subtitles.size)
         val own = "http://127.0.0.1:${e.proxyPort}/proxy?do=t4&x=1"
         list.set("""["$own"]""")
         assertEquals(own, cms(uid, e, "1").url)
         e.use(text, lan = true)
         list.set("""["http://192.168.1.1/a.mp4"]""")
         cms(uid, e, "1").let { assertTrue(it.streams.single().lan); assertNotNull(it.danmaku); assertEquals(2, it.streams.single().subtitles.size) }
-        assertThrows(ProviderException::class.java) { list.set("""["http://127.0.0.1:1/x.mp4"]"""); cms(uid, e, "1") }
     }
 
     @Test fun playAddressesKeepTheirCharacters() {

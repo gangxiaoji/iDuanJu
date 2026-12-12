@@ -87,7 +87,7 @@ class PluginVideoDashTest {
         assertTrue(result.streams.any { it.kind == HGStreamKind.mp4Clear && it.quality == "480P 清晰" })
     }
 
-    @Test fun ordinaryFakeIpPassesProductionResolveAndErrorsDistinguishEmptyPluginFromHostFiltering() {
+    @Test fun ordinaryStreamsAllowAnyHostIpAndDnsAnswerWhileKeepingUrlRules() {
         val playableOutput = JSONObject().put("streams", JSONArray().put(JSONObject()
             .put("url", "https://media-fakeip.production.test/video.mp4").put("format", "mp4")))
         val playable = productionInstance("com.example.ordinary", playableOutput)
@@ -112,29 +112,53 @@ class PluginVideoDashTest {
             empty.close()
         }
 
-        val rejectedOutput = JSONObject().put("streams", JSONArray().put(JSONObject()
+        val privateDnsOutput = JSONObject().put("streams", JSONArray().put(JSONObject()
             .put("url", "https://media-private.production.test/video.mp4").put("format", "mp4")))
-        val rejected = productionInstance("com.example.rejected", rejectedOutput)
+        val privateDns = productionInstance("com.example.private-dns", privateDnsOutput)
         try {
             NetGuard.resolverOverride = { host ->
                 assertEquals("media-private.production.test", host)
                 listOf("192.168.1.12")
             }
-            val error = resolveError(rejected, "com.example.rejected")
-            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
-            assertTrue(error, !error.contains("video.mp4"))
+            assertEquals("https://media-private.production.test/video.mp4",
+                PluginVideo(privateDns).resolve(HGEpisode(1, PluginVideo.epVid("com.example.private-dns", "series", "episode"))).url)
         } finally {
-            rejected.close()
+            privateDns.close()
+        }
+
+        for (url in listOf(
+            "https://192.168.1.12/video.mp4",
+            "https://[::1]/video.mp4",
+            "https://not-declared.example/video.mp4",
+        )) {
+            val instance = productionInstance("com.example.address", JSONObject().put("streams", JSONArray().put(JSONObject()
+                .put("url", url).put("format", "mp4"))))
+            try {
+                assertEquals(url, PluginVideo(instance).resolve(HGEpisode(1, PluginVideo.epVid("com.example.address", "series", "episode"))).url)
+            } finally {
+                instance.close()
+            }
+        }
+
+        for (url in listOf("http://media.example.test/video.mp4", "https://user:pass@media.example.test/video.mp4", "https://media.example.test:8443/video.mp4")) {
+            val instance = productionInstance("com.example.invalid-url", JSONObject().put("streams", JSONArray().put(JSONObject()
+                .put("url", url).put("format", "mp4"))))
+            try {
+                assertTrue(resolveError(instance, "com.example.invalid-url").contains("流地址被宿主校验拒绝"))
+            } finally {
+                instance.close()
+            }
         }
     }
 
     @Test fun structuredDashAdaptationRemainsBilibiliOnly() {
-        val dash = fixture().getJSONArray("streams").getJSONObject(0)
+        val dash = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).toString())
+            .put("url", "https://media.example.net/fallback.mp4")
         val generic = productionInstance("com.example.generic-dash", JSONObject()
             .put("streams", JSONArray().put(dash)))
         try {
-            val error = resolveError(generic, "com.example.generic-dash")
-            assertTrue(error, error.contains("流地址被宿主校验拒绝"))
+            val result = PluginVideo(generic).resolve(HGEpisode(1, PluginVideo.epVid("com.example.generic-dash", "series", "episode")))
+            assertTrue("generic plugins do not gain structured DASH adaptation", result.streams.none { it.kind == HGStreamKind.dash })
         } finally {
             generic.close()
         }
@@ -160,18 +184,18 @@ class PluginVideoDashTest {
         }
     }
 
-    @Test fun strictBilibiliDnsGuardIsLimitedTo1080pWhileOtherQualitiesKeepLegacyFakeIpBehavior() {
-        for (height in listOf(720, 1440)) {
+    @Test fun bilibiliDashAllowsArbitraryDnsAnswersAndIpLiteralsForEveryQuality() {
+        for (height in listOf(360, 480, 720, 1440)) {
             val instance = productionInstance(
                 "com.cue.bilibili",
                 JSONObject().put("streams", JSONArray().put(bilibiliDashStream(height))),
             )
             try {
-                NetGuard.resolverOverride = { listOf("198.18.3.175") }
+                NetGuard.resolverOverride = { listOf("192.168.1.20") }
                 val result = PluginVideo(instance).resolve(
                     HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
                 )
-                assertEquals("$height keeps legacy NetGuard behavior and its audio track", HGStreamKind.dash, result.streams.single().kind)
+                assertEquals("$height accepts arbitrary DNS address categories and keeps its audio track", HGStreamKind.dash, result.streams.single().kind)
                 assertEquals(height, result.streams.single().dash!!.video.height)
             } finally {
                 instance.close()
@@ -183,11 +207,26 @@ class PluginVideoDashTest {
             JSONObject().put("streams", JSONArray().put(bilibiliDashStream(1080))),
         )
         try {
-            NetGuard.resolverOverride = { listOf("198.18.3.175") }
-            val error = resolveError(strict1080, "com.cue.bilibili")
-            assertTrue("1080p must remain fail-closed under the strict guard", error.isNotBlank())
+            NetGuard.resolverOverride = { listOf("192.168.1.20") }
+            val accepted = PluginVideo(strict1080).resolve(
+                HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")),
+            )
+            assertEquals("1080p private DNS answer is accepted", 1080, accepted.streams.single().dash!!.video.height)
         } finally {
             strict1080.close()
+        }
+
+        val literal = bilibiliDashStream(1080).apply {
+            getJSONObject("dash").getJSONObject("video").put("baseUrl", "https://192.168.1.20/video.m4s")
+            getJSONObject("dash").getJSONObject("audio").put("baseUrl", "https://[::1]/audio.m4s")
+        }
+        val literalInstance = productionInstance("com.cue.bilibili", JSONObject().put("streams", JSONArray().put(literal)))
+        try {
+            val result = PluginVideo(literalInstance).resolve(HGEpisode(1, PluginVideo.epVid("com.cue.bilibili", "series", "episode")))
+            assertEquals(1080, result.streams.single().dash!!.video.height)
+            assertEquals("https://192.168.1.20/video.m4s", result.streams.single().dash!!.video.url)
+        } finally {
+            literalInstance.close()
         }
     }
 
@@ -218,6 +257,15 @@ class PluginVideoDashTest {
         assertEquals("audio.url", urlFailure.stage)
         assertEquals("no_safe_candidates:scheme_not_https", urlFailure.reason)
         assertTrue(!urlFailure.toString().contains("private-test-value"))
+
+        for ((url, reason) in listOf(
+            "https://user:secret@audio.example.net/a" to "credentials_present",
+            "https://audio.example.net:8443/a" to "port_not_allowed",
+        )) {
+            val invalidUrl = copy().apply { getJSONObject("audio").put("url", url) }
+            val diagnostic = PluginVideo.parseDashInfoDiagnostic(invalidUrl, skipDns = true)
+            assertTrue(diagnostic.toString(), diagnostic.reason.orEmpty().contains(reason))
+        }
     }
 
     @Test fun urlDiagnosticsKeepScanningAfterRejectedBackupsLikeTheOriginalParser() {

@@ -5,6 +5,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /**
@@ -37,6 +38,7 @@ data class HGProtocolConfig(
             "ac", "language", "host_abi",
         )
         private val HOST = Regex("[a-z0-9-]+(\\.[a-z0-9-]+)*")
+        private val IPV4 = Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
         private val PATH = Regex("/?[A-Za-z0-9_]+(/[A-Za-z0-9_]+){1,6}/?")
         private val UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -67,15 +69,24 @@ data class HGProtocolConfig(
             val out = ArrayList<String>()
             for (i in 0 until a.length()) {
                 val h = a.optString(i, "").lowercase()
-                if (!HOST.matches(h) || !(h == "fqnovel.com" || h.endsWith(".fqnovel.com") || h == "snssdk.com" || h.endsWith(".snssdk.com"))) return null
+                if (!validHost(h)) return null
                 out += h
             }
             return out
         }
 
+        private fun validHost(host: String): Boolean {
+            if (IPV4.matches(host)) return host.split('.').all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
+            if (host.startsWith("[") && host.endsWith("]")) {
+                val literal = host.substring(1, host.length - 1)
+                return ':' in literal && runCatching { InetAddress.getByName(literal) }.isSuccess
+            }
+            return HOST.matches(host)
+        }
+
         private fun path(s: String): String? = if (PATH.matches(s)) (if (s.startsWith("/")) s else "/$s") else null
 
-        /** Returns null for anything malformed, oversized or pointing outside the allowed hosts. */
+        /** Returns null for malformed configuration or invalid bare host syntax. */
         fun parse(text: String): HGProtocolConfig? {
             return try {
             if (text.length > MAX_BYTES) return null

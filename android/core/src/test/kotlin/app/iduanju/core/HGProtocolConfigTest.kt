@@ -28,13 +28,28 @@ class HGProtocolConfigTest {
         assertNull(HGProtocolConfig.parse(mutate { it.put("configVersion", 0) }))
         assertNull(HGProtocolConfig.parse(mutate { it.remove("medusa") }))
         assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("medusa").put("field21", 70000) }))
-        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("evil.example.com"))) }))
-        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("fqnovel.com.evil.com"))) }))
+        assertNotNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("evil.example.com"))) }))
+        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("https://evil.example.com"))) }))
+        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("evil.example.com:8443"))) }))
+        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("user@evil.example.com"))) }))
+        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("evil.example.com/path"))) }))
         assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("tab").put("path", "../etc/passwd") }))
         assertNull(HGProtocolConfig.parse(mutate { it.getJSONArray("appQuery").put("device_id=1") }))
         assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("drScene", "x") }))
         assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("fallbackIdentity").put("did", "abc") }))
         assertNull(HGProtocolConfig.parse("x".repeat(70_000)))
+    }
+
+    @Test fun acceptsDestinationHostClassesWithoutRelaxingConfigStructure() {
+        val hosts = listOf("localhost", "127.0.0.1", "10.1.2.3", "192.168.1.1", "169.254.1.2", "[::1]")
+        val parsed = HGProtocolConfig.parse(mutate {
+            it.getJSONObject("preload").put("hosts", org.json.JSONArray(hosts))
+            it.getJSONObject("tab").put("hosts", org.json.JSONArray(listOf("[2001:db8::1]")))
+        })
+        assertNotNull(parsed)
+        assertEquals(hosts, parsed!!.preloadHosts)
+        assertEquals(listOf("[2001:db8::1]"), parsed.tabHosts)
+        assertNull(HGProtocolConfig.parse(mutate { it.getJSONObject("preload").put("hosts", org.json.JSONArray(listOf("999.1.1.1"))) }))
     }
 
     @Test fun acceptsHotUpdateOfField21AndOmission() {

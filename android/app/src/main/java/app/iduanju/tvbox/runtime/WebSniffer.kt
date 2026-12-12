@@ -20,7 +20,6 @@ import app.iduanju.core.tvbox.SniffResult
 import app.iduanju.core.tvbox.SniffRules
 import app.iduanju.core.tvbox.Sniffer
 import app.iduanju.core.tvbox.TVBoxUrl
-import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +38,7 @@ import java.io.ByteArrayInputStream
  * Hidden browser that loads a play page and reports the first media request. The view lives on the main thread, is never
  * attached to a window and is destroyed on success, failure, timeout and cancellation alike. At most two run at once.
  */
-class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sniffer {
+class WebSniffer(private val ctx: Context, @Suppress("UNUSED_PARAMETER") ownPort: () -> Int) : Sniffer {
     private val gate = Semaphore(2)
 
     override suspend fun sniff(r: SniffRequest): SniffResult = gate.withPermit {
@@ -104,8 +103,7 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url.toString()
-            val host = request.url.host.orEmpty().lowercase()
-            if (found.isCompleted || SniffRules.isAd(host, r.ads) || !reachable(host, request.url.port)) return blocked()
+            if (found.isCompleted) return blocked()
             if (!url.startsWith("http")) return null
             val manual = r.isVideo
             if (manual != null && seen.add(url)) checks.launch { if (manual(url)) done(url, request.requestHeaders) }
@@ -141,15 +139,6 @@ class WebSniffer(private val ctx: Context, private val ownPort: () -> Int) : Sni
             if ("User-Agent" !in h) h["User-Agent"] = PHONE_UA
             runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { h["Cookie"] = it }
             found.complete(SniffResult(url, h))
-        }
-
-        /** Same address policy as every other TVBox request; names are resolved on this (non-main) interception thread. */
-        private fun reachable(host: String, port: Int): Boolean = when {
-            host.isEmpty() -> true
-            host == "localhost" || host.startsWith("127.") -> port == ownPort()
-            r.allowPrivate -> true
-            NetGuard.isIPLiteral(host) -> !NetGuard.isBlockedIP(host)
-            else -> !NetGuard.resolvesToBlocked(host)
         }
 
         private fun blocked() = WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))

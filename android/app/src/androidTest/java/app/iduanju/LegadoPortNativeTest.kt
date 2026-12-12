@@ -100,20 +100,23 @@ class LegadoPortNativeTest {
   val raw=String(android.util.Base64.decode(encoded,android.util.Base64.DEFAULT),Charsets.UTF_8)
   flow("personal-yck-rss",null,false,publicSource=true,sourceOverride=raw)
  }
- @Test fun mediaRedirectGuardChecksOriginLiteralIPAndPortBeforeNetwork(){
-  val old=app.iduanju.core.util.NetGuard.resolverOverride;app.iduanju.core.util.NetGuard.resolverOverride={listOf("8.8.8.8")}
-  try{
-   fun request(url:String)=okhttp3.Request.Builder().url(url).header("Authorization","fixture-not-a-secret").header("Cookie","fixture=true").build()
-   val factory=app.iduanju.novel.GuardedMediaSocketFactory()
-   for(endpoint in listOf(java.net.InetSocketAddress("127.0.0.1",80),java.net.InetSocketAddress("::1",443),java.net.InetSocketAddress("8.8.8.8",444))){
-    val failure=runCatching{factory.createSocket().use{it.connect(endpoint,50)}}.exceptionOrNull()
-    assertTrue(failure?.message.orEmpty().contains("媒体连接拒绝"))
-   }
-   val origin="https://media.example.org/start"
-   assertEquals("fixture-not-a-secret",guardedMediaRequest(request("https://media.example.org/file"),origin).header("Authorization"))
-   assertNull(guardedMediaRequest(request("http://media.example.org/file"),origin).header("Authorization"))
-   for(url in listOf("http://127.0.0.1/x","http://[::1]/x","http://192.168.1.1/x","https://media.example.org:444/x"))assertTrue(url,runCatching{guardedMediaRequest(request(url),origin)}.isFailure)
-  }finally{app.iduanju.core.util.NetGuard.resolverOverride=old}
+ @Test fun mediaRedirectKeepsAddressAgnosticDestinationsAndPortCredentialRules(){
+  fun request(url:String)=okhttp3.Request.Builder().url(url).header("Authorization","fixture-not-a-secret").header("Cookie","fixture=true").build()
+  val factory=app.iduanju.novel.GuardedMediaSocketFactory()
+  for(endpoint in listOf(java.net.InetSocketAddress("127.0.0.1",80),java.net.InetSocketAddress("::1",443))){
+   val failure=runCatching{factory.createSocket().use{it.connect(endpoint,50)}}.exceptionOrNull()
+   assertFalse("destination address class is not rejected",failure?.message.orEmpty().contains("媒体连接拒绝"))
+  }
+  val portFailure=runCatching{factory.createSocket().use{it.connect(java.net.InetSocketAddress("127.0.0.1",444),50)}}.exceptionOrNull()
+  assertTrue(portFailure?.message.orEmpty().contains("非标准端口"))
+  val origin="https://media.example.org/start"
+  assertEquals("fixture-not-a-secret",guardedMediaRequest(request("https://media.example.org/file"),origin).header("Authorization"))
+  for(url in listOf("http://127.0.0.1/x","http://[::1]/x","http://192.168.1.1/x")){
+   assertEquals(url,request(url).url.toString(),guardedMediaRequest(request(url),origin).url.toString())
+  }
+  val cross=guardedMediaRequest(request("https://cdn.example.org/file"),origin)
+  assertNull(cross.header("Authorization"));assertNull(cross.header("Cookie"))
+  for(url in listOf("https://media.example.org:444/x","https://user:pass@media.example.org/x"))assertTrue(url,runCatching{guardedMediaRequest(request(url),origin)}.isFailure)
  }
 
  @Test fun standalonePublicAudioConfigNativePlayback()=flow("audio-static-public",null,true,publicSource=true)
@@ -127,13 +130,12 @@ class LegadoPortNativeTest {
  @Test fun nasaRealAnimationLibraryNativePlayback()=flow("nasa-animation-public",null,true,publicSource=true)
  @Test fun nasaWebJsRealPageNativePlayback()=flow("nasa-webview-public",null,true,publicSource=true)
  @Test fun nasaSourceRegexSniffRealPageNativePlayback()=flow("nasa-webview-sniff-public",null,true,publicSource=true)
- @Test fun backstageWebViewTimeoutCancelAndPrivateGuards(){
+ @Test fun backstageWebViewTimeoutCancelAndPublicPageParsing(){
   val ctx=InstrumentationRegistry.getInstrumentation().targetContext;val web=app.iduanju.novel.AndroidBackstageWebView(ctx)
   val page="https://images.nasa.gov/"
   val started=System.currentTimeMillis()
   val timeout=runCatching{web.load(BackstageRequest(page,emptyMap(),"null",null,0,4000))}.exceptionOrNull()
   assertTrue(timeout?.message.orEmpty(),timeout?.message.orEmpty().let{it.contains("超时")});assertTrue(System.currentTimeMillis()-started<15000)
-  assertTrue(runCatching{web.load(BackstageRequest("http://127.0.0.1/",emptyMap(),null,null,0,4000))}.isFailure)
   var failure:Throwable?=null
   val t=Thread{failure=runCatching{web.load(BackstageRequest(page,emptyMap(),"null",null,0,60000))}.exceptionOrNull()};t.start();Thread.sleep(1500);t.interrupt();t.join(5000)
   assertFalse(t.isAlive);assertTrue(failure is InterruptedException)

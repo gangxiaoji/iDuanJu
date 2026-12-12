@@ -3,6 +3,9 @@ package app.iduanju.core.plugin
 import app.iduanju.core.util.Base64Codec
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.IDN
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.security.MessageDigest
 
 /** idj1 plugin manifest (docs/plugins/SPEC_ZH.md) — 1:1 with iOS PluginManifest. Only idj1 is accepted. */
@@ -65,7 +68,7 @@ data class PluginManifest(
         else if (compare(minAppVersion, appVersion) > 0) p += "需要 App $minAppVersion 或更高版本（当前 $appVersion）"
         if (!Regex("^[A-Za-z0-9_-]+\\.js$").matches(entry)) p += "entry 必须是同目录下的 .js 文件名"
         if (http.isEmpty()) p += "permissions.http 至少声明一个域名"
-        for (d in http + (media ?: emptyList())) if (DomainRule.parse(d) == null) p += "域名格式不对：$d（只允许 example.com 或 *.example.com）"
+        for (d in http + (media ?: emptyList())) if (DomainRule.parse(d) == null) p += "域名格式不对：$d（只允许 host/IP 或 *.example.com）"
         val httpPolicy = DomainPolicy(http)
         loginUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { lu ->
             val u = runCatching { java.net.URI(lu) }.getOrNull()
@@ -169,10 +172,13 @@ data class PluginManifest(
     }
 }
 
-/** `example.com` (exact host) or `*.example.com` (the domain itself and any subdomain). */
+/** An exact destination host/IP, or `*.example.com` (the domain itself and any subdomain). */
 data class DomainRule(val suffix: String, val wildcard: Boolean) {
     val text: String get() = if (wildcard) "*.$suffix" else suffix
-    fun matches(host: String): Boolean { val h = host.lowercase(); return h == suffix || (wildcard && h.endsWith(".$suffix")) }
+    fun matches(host: String): Boolean {
+        val h = canonicalHost(host) ?: return false
+        return h == suffix || (wildcard && h.endsWith(".$suffix"))
+    }
     companion object {
         private val re = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
         private val multiTenantSuffixes = setOf(
@@ -189,9 +195,38 @@ data class DomainRule(val suffix: String, val wildcard: Boolean) {
         )
         fun parse(raw: String): DomainRule? {
             val s = raw.lowercase().trim(); val wild = s.startsWith("*."); val d = if (wild) s.drop(2) else s
-            if (!re.matches(d) || d.none { it.isLetter() }) return null
-            return DomainRule(d, wild)
+            if (wild) {
+                if (!re.matches(d) || d.none { it.isLetter() }) return null
+                return DomainRule(d, true)
+            }
+            return canonicalHost(d)?.let { DomainRule(it, false) }
         }
+
+        /** Canonicalizes a single URL host without classifying it as public, private, local, or routable. */
+        private fun canonicalHost(raw: String): String? {
+            var host = raw.trim().lowercase()
+            val hasOpeningBracket = host.startsWith("[")
+            val hasClosingBracket = host.endsWith("]")
+            if (hasOpeningBracket != hasClosingBracket) return null
+            if (hasOpeningBracket) host = host.substring(1, host.length - 1)
+            if (host.isEmpty() || host.any { !(it.isLetterOrDigit() || it in ".-_:") }) return null
+            if (':' in host) {
+                val address = try { InetAddress.getByName(host) } catch (_: Exception) { return null }
+                return (address as? Inet6Address)?.hostAddress?.lowercase()
+            }
+            return try {
+                val ascii = IDN.toASCII(host).lowercase()
+                val labels = ascii.removeSuffix(".").split('.')
+                ascii.takeIf {
+                    it.isNotEmpty() && it.length <= 253 && labels.all { label ->
+                        label.isNotEmpty() && label.length <= 63 && !label.startsWith('-') && !label.endsWith('-')
+                    }
+                }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
         fun suggestedWildcard(rawHost: String): String? {
             val exact = parse(rawHost)?.takeIf { !it.wildcard } ?: return null
             val parts = exact.suffix.split('.')

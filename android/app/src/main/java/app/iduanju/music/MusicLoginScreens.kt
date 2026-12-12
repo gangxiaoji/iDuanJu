@@ -102,24 +102,6 @@ internal object MusicWebLoginGuard {
 
     private val allowedSchemes = setOf("http", "https", "about", "data", "blob", "javascript")
 
-    private val blockedHosts = setOf(
-        "a.app.qq.com",
-        "apps.apple.com",
-        "itunes.apple.com",
-        "android.myapp.com",
-        "sj.qq.com",
-        "durl.kugou.com",
-        "dl.kugou.com",
-        "down.kugou.com",
-        "download.kugou.com",
-        "t.kugou.com",
-        "m.kugou.com",
-        "lf-luna.douyin.com",
-        "d.douyin.com",
-        "v.douyin.com",
-        "zlink.fqnovel.com",
-    )
-
     private val blockedPathFragments = listOf(
         "/m/applink",
         "/applink",
@@ -155,12 +137,9 @@ internal object MusicWebLoginGuard {
     fun shouldBlock(rawUrl: String?): Boolean {
         val u = rawUrl?.trim().orEmpty()
         if (u.isEmpty()) return false
-        val uri = runCatching { Uri.parse(u) }.getOrNull() ?: return false
-        val scheme = uri.scheme?.lowercase().orEmpty()
+        val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(u)?.groupValues?.get(1)?.lowercase().orEmpty()
         if (scheme.isNotEmpty() && scheme !in allowedSchemes) return true
         if (scheme != "http" && scheme != "https") return false
-        val host = uri.host?.lowercase().orEmpty()
-        if (host in blockedHosts) return true
         val lower = u.lowercase()
         return blockedPathFragments.any { lower.contains(it) }
     }
@@ -1254,4 +1233,3 @@ internal fun MusicSourceLoginDialog(
         }
     }
 }
-

@@ -10,8 +10,8 @@ import java.security.MessageDigest
 /**
  * In-app port of scripts/source-compat/m3u_to_idj.py: a reviewed, legal extended-M3U channel list becomes a static,
  * permission-scoped idj1 video bundle. Channel URLs are never fetched here, nothing from the list is executed and no
- * cookie is copied. Rejections match the script case by case (shared/legado-port/m3u-cases.json), and main.js is
- * byte-identical to the script's output, so the integrity hash is the same.
+ * cookie is copied. Non-address rejections match the script case by case (shared/legado-port/m3u-cases.json), and
+ * main.js is byte-identical to the script's output, so the integrity hash is the same.
  */
 object M3UImport {
     class Rejected(val code: String, message: String) : Exception(message)
@@ -34,9 +34,6 @@ object M3UImport {
         "url_chars" to "地址含空白、控制字符或反斜杠",
         "url_scheme" to "只支持不带账号密码的 HTTP(S) 地址",
         "url_port" to "非标准端口需要单独审核的适配器",
-        "url_ambiguous_host" to "纯数字、末尾带点或非 ASCII 的主机名需要单独审核的适配器",
-        "url_invalid_host" to "主机名无效",
-        "url_local_host" to "不支持本地主机名",
         "url_signed" to "带签名或凭证参数的地址需要单独审核的适配器，不会保存凭证",
         "bad_plugin_id" to "插件 ID 必须是反向域名",
     )
@@ -144,8 +141,6 @@ object M3UImport {
     }
 
     private val unsafeChar = Regex("[\\x00-\\x20\\x7f\\\\]")
-    private val numericLabel = Regex("(?i)0x[0-9a-f]+|[0-9]+")
-    private val dnsName = Regex("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val sensitiveKey = Regex("(?i)token|access[_-]?token|auth|auth_key|authorization|key|api[_-]?key|password|pass|secret|sign|signature|sig|cookie|x-amz-.+|x-goog-.+")
 
     /** The script's `public_url`: the joined URL and its lowercased host, or [Rejected] with the script's reason. */
@@ -159,9 +154,6 @@ object M3UImport {
             val port = text.takeIf { t -> t.all { it in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..65535 } ?: reject("url_port")
             if (port != 0 && port != (if (u.scheme == "https") 443 else 80)) reject("url_port")
         }
-        if (host.any { it.code > 127 } || host.endsWith(".") || host.split('.').all { numericLabel.matches(it) }) reject("url_ambiguous_host")
-        if (!dnsName.matches(host)) reject("url_invalid_host")
-        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".localhost") || host.endsWith(".internal")) reject("url_local_host")
         val keys = (u.query.split('&') + u.fragment.split('&')).filter { it.isNotEmpty() }.map { decode(it.substringBefore('=')) }
         if (keys.any { sensitiveKey.matches(it) }) reject("url_signed")
         return url to host

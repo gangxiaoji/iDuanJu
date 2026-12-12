@@ -37,7 +37,7 @@ import kotlin.coroutines.resumeWithException
 class NetRequest(
     val url: String, val method: String = "GET", val headers: Map<String, String> = emptyMap(), val body: ByteArray? = null,
     val timeoutMs: Long = 15_000, val redirect: Boolean = true, val verify: Boolean = true, val maxBytes: Int = MAX_BYTES, val tag: Any? = null,
-    /** False: not even the app's own proxy, on any hop (what comes back is sent on to a remote server). */
+    /** Retained for call compatibility; destination host/IP is not filtered. */
     val loopback: Boolean = true,
 ) {
     fun tagged(t: Any) = NetRequest(url, method, headers, body, timeoutMs, redirect, verify, maxBytes, t, loopback)
@@ -102,21 +102,21 @@ object TextDecode {
     }
 }
 
-/** Address policy + rewrites of one config: hosts, extra headers, DoH, private-network permission. */
+/** Rewrites and request configuration of one TVBox config: hosts, extra headers, DoH, legacy routing hint. */
 class NetRules(
     val hosts: Map<String, String> = emptyMap(), val headers: List<TVBoxHeaderRule> = emptyList(), val doh: TVBoxDoh? = null,
-    /** Private ranges are reachable only when the config itself lives there or the user allowed LAN access. */
+    /** Retained for existing config/routing callers; it no longer filters outbound destinations. */
     val allowPrivate: Boolean = false,
 )
 
 /**
  * The one OkHttp stack behind every TVBox request (configs, CMS, scripts, live lists, parses): shared connection pool and
- * dispatcher, HTTP/2, manual redirects so each hop is checked before it is opened.
+ * dispatcher, HTTP/2, manual redirects with the existing hop cap and method/body semantics.
  */
 class TVBoxNet(
     private val localDir: File? = null,
     private val lanSocketFactory: ((preferPhysical: Boolean) -> javax.net.SocketFactory?)? = null,
-    private val ownPort: () -> Int = { 0 },
+    ownPort: () -> Int = { 0 },
 ) {
     constructor(localDir: File? = null, ownPort: () -> Int = { 0 }) : this(localDir, null, ownPort)
 
@@ -142,10 +142,8 @@ class TVBoxNet(
             override fun lookup(hostname: String): List<InetAddress> {
                 val name = rules.hosts[hostname.lowercase()] ?: hostname
                 val all = if (NetGuard.isIPLiteral(name)) listOf(InetAddress.getByName(name)) else if (name == "localhost") listOf(InetAddress.getByName("127.0.0.1")) else resolver.lookup(name)
-                if (hostname == "localhost") return all
-                val ok = all.filter { allowed(it) }
-                if (ok.isEmpty()) throw UnknownHostException(if (all.isEmpty()) "无法解析 $hostname" else "$hostname 指向本机或内网地址，已拦截")
-                return ok
+                if (all.isEmpty()) throw UnknownHostException("无法解析 $hostname")
+                return all
             }
         }
         private val proxySelector = object : java.net.ProxySelector() {
@@ -169,18 +167,8 @@ class TVBoxNet(
             client.newBuilder().sslSocketFactory(ssl.socketFactory, trustAll).hostnameVerifier { _, _ -> true }.build()
         }
 
-        private fun allowed(a: InetAddress): Boolean = when {
-            a.isLoopbackAddress || a.isAnyLocalAddress || a.isMulticastAddress -> false
-            rules.allowPrivate -> true
-            else -> !NetGuard.isBlockedIP(a.hostAddress.orEmpty())
-        }
-
-        /** Literal addresses never reach [dns]: checked here, before every hop. */
-        fun check(u: HttpUrl) {
-            val h = u.host
-            if (isLoopback(h)) { if (u.port != ownPort()) throw IOException("不允许访问本机端口 ${u.port}") else return }
-            if (NetGuard.isIPLiteral(h) && !allowed(InetAddress.getByName(h))) throw IOException("$h 是本机或内网地址，已拦截")
-        }
+        /** Compatibility seam; URL syntax is checked by [parse], while destination addresses are unrestricted. */
+        fun check(@Suppress("UNUSED_PARAMETER") u: HttpUrl) = Unit
 
         fun parse(url: String): HttpUrl = url.trim().toHttpUrlOrNull() ?: throw IOException("地址无效：${url.take(120)}")
 
@@ -211,7 +199,6 @@ class TVBoxNet(
             var body = r.body
             for (hop in 0..8) {
                 check(u)
-                if (!r.loopback && isLoopback(u.host)) throw IOException("不允许访问本机地址")
                 val req = build(u, r, method, body)
                 val mappedHost = rules.hosts[u.host.lowercase()] ?: u.host
                 val privateHop = !isLoopback(u.host) && (isPrivateHost(u.host) || (!isLoopback(mappedHost) && isPrivateHost(mappedHost)))

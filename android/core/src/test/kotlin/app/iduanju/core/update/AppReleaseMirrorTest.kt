@@ -13,13 +13,21 @@ class AppReleaseMirrorTest {
         assertEquals("https://mirror.example.com/gh/", AppRelease.normalizeMirrorPrefix("https://mirror.example.com/gh"))
     }
 
-    @Test fun `rejects insecure, credentialed, or IP literal mirror prefixes`() {
+    @Test fun `accepts destination host and IP literal mirror prefixes`() {
+        assertEquals("https://127.0.0.1/", AppRelease.normalizeMirrorPrefix("https://127.0.0.1"))
+        assertEquals("https://[::1]/", AppRelease.normalizeMirrorPrefix("https://[::1]"))
+        assertEquals("https://localhost/", AppRelease.normalizeMirrorPrefix("https://localhost"))
+        assertEquals("https://printer.local/gh/", AppRelease.normalizeMirrorPrefix("https://printer.local/gh"))
+    }
+
+    @Test fun `still rejects insecure, credentialed, nonstandard-port, and decorated prefixes`() {
         for (bad in listOf(
             "http://gh-proxy.com/",
             "https://user:pass@gh-proxy.com/",
-            "https://127.0.0.1/",
             "https://gh-proxy.com:8443/",
             "https://gh-proxy.com/?a=1",
+            "https://gh-proxy.com/#section",
+            "https://",
         )) {
             assertThrows(IllegalArgumentException::class.java) {
                 AppRelease.normalizeMirrorPrefix(bad)

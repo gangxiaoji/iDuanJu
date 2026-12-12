@@ -1,6 +1,7 @@
 package app.iduanju.core
 
 import app.iduanju.core.novel.*
+import app.iduanju.core.util.NetGuard
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +25,18 @@ class NovelSourcesTest {
         assertEquals(raw,NovelSources.firstRequestURL(raw))
         assertTrue(NovelSources.firstRequestURL(raw)!=NovelSources.firstRequestURL(raw.replace("book_id=12","book_id=13")))
         assertEquals("/one",NovelSources.firstRequestURL(" /one\n /two "))
+    }
+
+    @Test fun httpSourcesAllowPrivateAndSpecialDestinationAddresses() {
+        NetGuard.resolverOverride = { listOf("192.168.1.23") }
+        val observed = mutableListOf<String>()
+        NovelSources.fixture = { url -> observed += url; "ok" }
+        val literal = NovelSource(org.json.JSONObject().put("bookSourceUrl", "http://127.0.0.1:8080"))
+        val resolvedHost = NovelSource(org.json.JSONObject().put("bookSourceUrl", "http://private.example"))
+
+        assertEquals("ok", NovelSources.fetchResponse("http://127.0.0.1:8080/catalog", literal).text)
+        assertEquals("ok", NovelSources.fetchResponse("http://private.example/catalog", resolvedHost).text)
+        assertEquals(listOf("http://127.0.0.1:8080/catalog", "http://private.example/catalog"), observed)
     }
 
     @Test fun dependentSourceFilterDefaultsRegenerateUrlsAndStayScoped() {
@@ -51,7 +64,7 @@ class NovelSourcesTest {
         assertThrows(Exception::class.java){NovelSources.ruleValue("","@js:new Packages.java.security.SecureRandom().generateSeed(99999999)",s,s.id)}
         assertThrows(Exception::class.java){NovelSources.ruleValue("","@js:new Packages.java.net.URL('file:///etc/passwd').openConnection().getResponseCode()",s,s.id)}
     }
-    @After fun cleanup() { NovelSources.fixture = null; NovelSources.fixturePage = null }
+    @After fun cleanup() { NovelSources.fixture = null; NovelSources.fixturePage = null; NetGuard.resolverOverride = null }
     @Test fun htmlDiscoverySearchAndRead() {
         val source = NovelSources.import("""{"bookSourceUrl":"https://book.example","bookSourceName":"书站","searchUrl":"/search?q={{key}}&page={{page}}","exploreUrl":"热门::/rank?page={{page}}&&最新::/new","ruleSearch":{"bookList":"class.books@tag.li","name":"tag.a@text","bookUrl":"tag.a@href","author":"tag.span@text"},"ruleBookInfo":{"tocUrl":"id.toc@href"},"ruleToc":{"chapterList":"tag.li","chapterName":"tag.a@text","chapterUrl":"tag.a@href"},"ruleContent":{"content":"id.content@html"}}""").single()
         val categories = NovelSources.categories(source)

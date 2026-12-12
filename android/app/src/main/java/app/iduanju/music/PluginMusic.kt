@@ -3,7 +3,6 @@ package app.iduanju.music
 import app.iduanju.IdjApp
 import app.iduanju.core.plugin.DomainPolicy
 import app.iduanju.core.plugin.PluginOut
-import app.iduanju.core.util.NetGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -317,7 +316,7 @@ class PluginMusic(private val pluginId: String) {
             val uri = runCatching { URI(c.url) }.getOrNull() ?: continue
             val host = uri.host ?: continue
             val port = uri.port
-            if ((uri.scheme != "https" && uri.scheme != "http") || uri.rawUserInfo != null || (port != -1 && port != 443 && port != 80) || NetGuard.isIPLiteral(host) || NetGuard.resolvesToBlocked(host)) {
+            if ((uri.scheme != "https" && uri.scheme != "http") || uri.rawUserInfo != null || (port != -1 && port != 443 && port != 80)) {
                 plugins.log(pluginId, "✕ 丢弃非法音乐流地址 $host")
                 continue
             }

@@ -1,6 +1,7 @@
 package app.iduanju.core
 
 import app.iduanju.core.cms.MacCMS
+import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.util.ContentFilter
@@ -43,11 +44,27 @@ class MacCMSTest {
         val lines = MacCMS.lines("a$$\$b", "x\$u1#y\$u2$$\$z\$u3")
         assertEquals(listOf("a", "b"), lines.map { it.name })
         assertEquals(listOf("u1", "u2"), lines[0].eps.map { it.second })
-        assertThrows(Exception::class.java) { MacCMS.normalize("http://127.0.0.1/api.php") }
+        assertEquals("https://127.0.0.1/api.php", MacCMS.normalize("https://127.0.0.1/api.php"))
+        assertEquals("https://192.168.1.2:8443/api.php?token=keep", MacCMS.normalize("https://user:pass@192.168.1.2:8443/api.php?token=keep#discard"))
+        assertEquals("https://[::1]/api.php", MacCMS.normalize("https://[::1]/api.php"))
+        assertThrows(Exception::class.java) { MacCMS.normalize("ftp://127.0.0.1/api.php") }
         assertEquals("https://cms.example.com/api.php/provide/vod/", MacCMS.normalize("http://cms.example.com/api.php/provide/vod/?ac=list"))
         assertEquals("https://cms.example.com/api.php/provide/vod/", MacCMS.normalize("HTTP://cms.example.com/api.php/provide/vod/"))
         assertEquals("https://cms.example.com/api.php/provide/vod/", MacCMS.normalize("cms.example.com/api.php/provide/vod/"))
         assertEquals("abc" to "7", MacCMS.parseSid("cms:abc:7#1"))
+    }
+
+    @Test fun playbackStreamsAcceptAddressRangesWithoutChangingHttpNormalization() {
+        val ep = HGEpisode(1, "cms:test:1#0", media = org.json.JSONArray()
+            .put(JSONObject().put("u", "https://127.0.0.1:9443/live.m3u8"))
+            .put(JSONObject().put("u", "http://10.0.0.2:8080/live.mp4"))
+            .put(JSONObject().put("u", "https://[::1]:8443/live.m3u8"))
+            .toString())
+        val streams = MacCMS.streams(ep)
+        assertEquals(3, streams.size)
+        assertEquals("https://127.0.0.1:9443/live.m3u8", streams[0].url)
+        assertEquals("https://10.0.0.2:8080/live.mp4", streams[1].url)
+        assertEquals("https://[::1]:8443/live.m3u8", streams[2].url)
     }
 
     @Test fun xmlWithBomAndLeadingWhitespaceAndCode200() {

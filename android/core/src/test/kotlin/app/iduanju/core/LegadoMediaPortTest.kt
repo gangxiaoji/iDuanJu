@@ -53,10 +53,11 @@ class LegadoMediaPortTest {
   assertEquals("https://cdn.example.net/x.mp3",LegadoWebView.firstSniffed(".*\\.mp3.*", "\"[\\\"https://a.example/page.js\\\",\\\"https://cdn.example.net/x.mp3\\\"]\""))
   assertFalse(LegadoWebView.matches("([",""))
   val s=NovelSources.import("""{"bookSourceUrl":"https://page.example.org","bookSourceType":4,"ruleContent":{"content":"<js>result</js>"}}""").single()
-  LegadoWebView.backstage=LegadoBackstage{error("private page must be rejected before WebView")}
-  assertTrue(runCatching{LegadoMedia.resolve(s,NovelChapter("x","http://127.0.0.1/p,{\"webView\":true}"))}.isFailure)
-  LegadoWebView.backstage=LegadoBackstage{NovelSources.PageResponse("http://10.0.0.2/x.mp4",it.url)}
-  assertTrue(runCatching{LegadoMedia.resolve(s,NovelChapter("x","https://page.example.org/p,{\"webView\":true}"))}.isFailure)
+  var requestedPage=""
+  LegadoWebView.backstage=LegadoBackstage{requestedPage=it.url;NovelSources.PageResponse("http://10.0.0.2/x.mp4",it.url)}
+  assertEquals("http://10.0.0.2/x.mp4",LegadoMedia.resolve(s,NovelChapter("x","http://127.0.0.1/p,{\"webView\":true}")).url)
+  assertEquals("http://127.0.0.1/p",requestedPage)
+  assertEquals("http://10.0.0.2/x.mp4",LegadoMedia.resolve(s,NovelChapter("x","https://page.example.org/p,{\"webView\":true}")).url)
   LegadoWebView.backstage=null
   assertTrue(runCatching{LegadoMedia.resolve(s,NovelChapter("x","https://page.example.org/p,{\"webView\":true}"))}.exceptionOrNull()!!.message!!.contains("WebView"))
  }
@@ -66,7 +67,11 @@ class LegadoMediaPortTest {
   assertFalse(LegadoMedia.sameOrigin("https://media.example.org/file","http://media.example.org/root"))
   val s=NovelSources.import("""{"bookSourceUrl":"https://direct.example.org","bookSourceType":1}""").single()
   assertEquals("https://direct.example.org/one.mp3",LegadoMedia.resolve(s,NovelChapter("one","https://direct.example.org/one.mp3")).url)
-  for(url in listOf("file:///etc/passwd","http://127.0.0.1/x","http://[::1]/x","https://u:p@example.org/x","https://example.org:80/x"))assertTrue(url,runCatching{LegadoMedia.checkedURL(url)}.isFailure)
+  NetGuard.resolverOverride={listOf("10.0.0.2")}
+  for(url in listOf("file:///etc/passwd","https://u:p@example.org/x","https://example.org:80/x","http://example.org:444/x"))assertTrue(url,runCatching{LegadoMedia.checkedURL(url)}.isFailure)
+  for(url in listOf("http://127.0.0.1/x","http://[::1]/x","http://10.0.0.2/x","http://169.254.1.1/x","https://private.example/x"))assertEquals(url,LegadoMedia.checkedURL(url))
+  assertTrue(LegadoMedia.isAllowedSocketPort(80));assertTrue(LegadoMedia.isAllowedSocketPort(443))
+  for(port in listOf(0,444,8080,8443))assertFalse("socket port $port",LegadoMedia.isAllowedSocketPort(port))
   assertTrue(runCatching{LegadoMedia.resolve(s,NovelChapter("post","https://direct.example.org/x,{\"method\":\"POST\"}"))}.isFailure)
  }
  @Test fun standalonePublicDemoConfigsNeedNoFixtureServer(){

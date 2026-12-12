@@ -1,7 +1,6 @@
 package app.iduanju.plugin
 
 import app.iduanju.core.plugin.PluginException
-import app.iduanju.core.util.NetGuard
 import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,10 +18,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class PluginStoreDownloadTest {
-    @After fun resetGuardState() {
-        NetGuard.resolverOverride = null
-        PluginStore.allowInsecureURLs = false
-    }
+    @After fun resetGuardState() { PluginStore.allowInsecureURLs = false }
 
     private fun client(respond: (okhttp3.Request) -> Response): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(Interceptor { chain -> respond(chain.request()) })
@@ -41,10 +37,6 @@ class PluginStoreDownloadTest {
 
     @Test fun realFixedWorkerUrlUsesProductionDownloadPathWithPublicAnswers() {
         val seen = mutableListOf<String>()
-        NetGuard.resolverOverride = { host ->
-            assertEquals("bilibili-public-idj1.peppered-page.workers.dev", host)
-            listOf("104.21.27.42", "172.67.168.228", "2606:4700:3033::ac43:a8e4", "2606:4700:3036::6815:1b2a")
-        }
         val body = """{"plugins":[{"id":"com.cue.bilibili","version":"0.1.15"}]}"""
         val downloaded = PluginStore.download(FIXED_SUBSCRIPTION_URL, client { request ->
             seen += request.url.toString()
@@ -54,16 +46,11 @@ class PluginStoreDownloadTest {
         assertEquals("0.1.15", JSONObject(downloaded).getJSONArray("plugins").getJSONObject(0).getString("version"))
     }
 
-    @Test fun emptyDnsAndResolverFailureFollowV1022InsteadOfFailClosed() {
+    @Test fun unresolvedDestinationHostDoesNotTriggerAnAddressPolicyPrecheck() {
         val urls = listOf("empty-answer.download-test.example", "resolver-error.download-test.example")
         val body = "{}"
         for (host in urls) {
             var requests = 0
-            NetGuard.resolverOverride = { requested ->
-                assertEquals(host, requested)
-                // Production DNS failures are converted to empty lists before NetGuard applies its old policy.
-                emptyList()
-            }
             val downloaded = PluginStore.download("https://$host/subscription.json", client { request ->
                 requests++
                 response(request, 200, body)
@@ -77,38 +64,25 @@ class PluginStoreDownloadTest {
         }
     }
 
-    @Test fun mixedPublicPrivateAnswersRemainBlockedByTheOldAddressBlocklist() {
-        NetGuard.resolverOverride = { host ->
-            assertEquals("mixed.example.com", host)
-            listOf("8.8.8.8", "10.1.2.3")
-        }
+    @Test fun arbitraryHostsAndIpLiteralsReachTheDownloadClient() {
         var requests = 0
-        try {
-            PluginStore.download("https://mixed.example.com/subscription?token=secret", client { request ->
+        val body = "{}"
+        for (url in listOf(
+            "https://mixed.example.com/subscription?token=secret",
+            "https://192.168.1.12:443/subscription.json",
+            "https://[::1]/subscription.json",
+        )) {
+            assertEquals(body, PluginStore.download(url, client { request ->
                 requests++
-                response(request, 200, "{}")
-            })
-            throw AssertionError("a private DNS answer remains blocked")
-        } catch (e: PluginException) {
-            assertEquals("E_INSTALL", e.code)
-            assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
+                response(request, 200, body)
+            }))
         }
-        assertEquals(0, requests)
+        assertEquals(3, requests)
     }
 
     @Test fun fakeIpDownloadNeedsNoVpnGateOrDnsPinning() {
         val url = "https://fake-ip-test.example.com/subscription.json"
-        var lookups = 0
         var requests = 0
-        NetGuard.resolverOverride = { host ->
-            assertEquals("fake-ip-test.example.com", host)
-            lookups++
-            when (lookups) {
-                1 -> listOf("198.18.3.175")
-                2 -> listOf("198.18.3.175", "8.8.8.8")
-                else -> listOf("10.0.0.9")
-            }
-        }
         val body = """{"plugins":[]}"""
         val testClient = client { request ->
             requests++
@@ -123,16 +97,13 @@ class PluginStoreDownloadTest {
         }
         assertEquals(body, downloaded)
         assertTrue(requestPrepared)
-        assertEquals(1, lookups)
         assertEquals(1, requests)
-        assertFalse("v1.0.22 plugin guard does not block the benchmark range", NetGuard.isBlockedIP("198.18.3.175"))
     }
 
     @Test fun fakeIpIsAvailableAtTheProductionRequestBoundaryWithoutVpnState() {
         val url = "https://socket-time.fake-ip.example/subscription.json"
         var requestPrepared = false
         var networkRequests = 0
-        NetGuard.resolverOverride = { listOf("198.18.3.175") }
         val testClient = client { request ->
             networkRequests++
             response(request, 200, "{}")
@@ -150,12 +121,7 @@ class PluginStoreDownloadTest {
         assertEquals(1, networkRequests)
     }
 
-    @Test fun oldPrivateMixedAnswersAndPluginLiteralTargetsRemainBlocked() {
-        NetGuard.resolverOverride = { host -> when (host) {
-            "mixed-public-fake.example.com" -> listOf("198.18.3.175", "8.8.8.8")
-            "mixed-private-fake.example.com" -> listOf("198.18.3.175", "192.168.1.4")
-            else -> listOf("8.8.8.8")
-        } }
+    @Test fun privateAndLiteralTargetsAreNotHostCategoryBlocks() {
         var requests = 0
         val client = client { request ->
             requests++
@@ -169,56 +135,32 @@ class PluginStoreDownloadTest {
         assertEquals(listOf("mixed-public-fake.example.com"), requested)
         assertEquals(1, requests)
 
-        for (host in listOf("mixed-private-fake.example.com")) {
-            try {
-                PluginStore.download("https://$host/subscription.json", client)
-                throw AssertionError("private answer mixed with Fake-IP for $host must be rejected")
-            } catch (e: PluginException) {
-                assertEquals("E_INSTALL", e.code)
-                assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
-            }
-        }
-        try {
-            PluginStore.download("https://198.18.3.175/subscription.json", client)
-            throw AssertionError("literal Fake-IP URL must remain prohibited")
-        } catch (e: PluginException) {
-            assertEquals("E_INSTALL", e.code)
-        }
-        assertEquals("literal URL must not reach the downloader", 1, requests)
+        assertEquals("{}", PluginStore.download("https://mixed-private-fake.example.com/subscription.json", client) { requestClient, request ->
+            assertSame(Dns.SYSTEM, requestClient.dns)
+            requested = listOf(request.url.host)
+        })
+        assertEquals(listOf("mixed-private-fake.example.com"), requested)
+        assertEquals("{}", PluginStore.download("https://198.18.3.175/subscription.json", client))
+        assertEquals("{}", PluginStore.download("https://192.168.1.4/subscription.json", client))
+        assertEquals("literal and privately resolved hosts reach the downloader", 4, requests)
     }
 
-    @Test fun redirectIsRevalidatedAndPrivateSecondHopNeverReachesClient() {
+    @Test fun redirectIsRevalidatedAndPrivateSecondHopReachesClient() {
         val requestedHosts = mutableListOf<String>()
-        NetGuard.resolverOverride = { host -> when (host) {
-            "bilibili-public-idj1.peppered-page.workers.dev" -> listOf("104.21.27.42", "172.67.168.228")
-            "private.example.com" -> listOf("192.168.1.7")
-            else -> listOf("8.8.8.8")
-        } }
-        try {
-            PluginStore.download(FIXED_SUBSCRIPTION_URL, client { request ->
+        val downloaded = PluginStore.download(FIXED_SUBSCRIPTION_URL, client { request ->
                 requestedHosts += request.url.host
-                response(request, 302, headers = mapOf("Location" to "https://private.example.com/private/path?token=secret"))
+                if (request.url.host == "private.example.com") response(request, 200, "{}")
+                else response(request, 302, headers = mapOf("Location" to "https://private.example.com/private/path?token=secret"))
             }) { requestClient, request ->
                 assertFalse("implicit redirects must be disabled so every hop is revalidated", requestClient.followRedirects)
-                assertEquals("bilibili-public-idj1.peppered-page.workers.dev", request.url.host)
+                assertTrue(request.url.host in setOf("bilibili-public-idj1.peppered-page.workers.dev", "private.example.com"))
             }
-            throw AssertionError("private redirect destination must be rejected")
-        } catch (e: PluginException) {
-            assertEquals("E_INSTALL", e.code)
-            assertTrue(e.message.orEmpty().contains("解析到本机或内网"))
-            assertFalse(e.message.orEmpty().contains("/private/path"))
-            assertFalse(e.message.orEmpty().contains("secret"))
-        }
-        assertEquals(listOf("bilibili-public-idj1.peppered-page.workers.dev"), requestedHosts)
+        assertEquals("{}", downloaded)
+        assertEquals(listOf("bilibili-public-idj1.peppered-page.workers.dev", "private.example.com"), requestedHosts)
     }
 
     @Test fun publicRelativeAndCrossHostRedirectsAreFetchedOneHopAtATime() {
         val requested = mutableListOf<String>()
-        NetGuard.resolverOverride = { host -> when (host) {
-            "bilibili-public-idj1.peppered-page.workers.dev" -> listOf("104.21.27.42", "172.67.168.228")
-            "cdn.example.com" -> listOf("8.8.8.8")
-            else -> error("unexpected host $host")
-        } }
         val testClient = client { request ->
             requested += request.url.toString()
             when (request.url.host to request.url.encodedPath) {
@@ -248,7 +190,6 @@ class PluginStoreDownloadTest {
     }
 
     @Test fun httpsRedirectCannotDowngradeToHttp() {
-        NetGuard.resolverOverride = { listOf("104.21.27.42") }
         var requests = 0
         try {
             PluginStore.download(FIXED_SUBSCRIPTION_URL, client { request ->
@@ -258,14 +199,42 @@ class PluginStoreDownloadTest {
             throw AssertionError("HTTPS-to-HTTP redirect must be rejected")
         } catch (e: PluginException) {
             assertEquals("E_INSTALL", e.code)
-            assertTrue(e.message.orEmpty().contains("只支持无凭证的 HTTPS"))
+            assertTrue(e.message.orEmpty().contains("只支持无凭证的 HTTPS 地址和443端口"))
         }
         assertEquals("downgrade target must never reach the downloader", 1, requests)
     }
 
+    @Test fun httpsCredentialsPortAndRedirectCapRulesRemainEnforced() {
+        for (url in listOf(
+            "http://downloads.example.com/plugin.idjplugin",
+            "https://user:pass@downloads.example.com/plugin.idjplugin",
+            "https://downloads.example.com:8443/plugin.idjplugin",
+        )) {
+            try {
+                PluginStore.download(url, client { request -> response(request, 200, "{}") })
+                throw AssertionError("URL constraints must remain enforced: $url")
+            } catch (e: PluginException) {
+                assertEquals("E_INSTALL", e.code)
+                assertTrue(e.message.orEmpty().contains("只支持无凭证的 HTTPS 地址和443端口"))
+            }
+        }
+
+        var requests = 0
+        try {
+            PluginStore.download("https://start.example.com/subscription.json", client { request ->
+                requests++
+                response(request, 302, headers = mapOf("Location" to "/next-$requests"))
+            })
+            throw AssertionError("redirect cap must remain enforced")
+        } catch (e: PluginException) {
+            assertEquals("E_INSTALL", e.code)
+            assertTrue(e.message.orEmpty().contains("跳转过多"))
+        }
+        assertEquals("initial request and five followed redirect hops", 6, requests)
+    }
+
     @Test fun livePublicPluginFeedsUseProductionDownloaderAndKeepFixedWorkerVersion() {
         assumeTrue("run with -Plive=true to access public plugin feeds", System.getProperty("idj.live") == "true")
-        NetGuard.resolverOverride = null
         val sources = listOf(
             "https://my-name-is-alan.github.io/idj-plugins/subscription.json",
             FIXED_SUBSCRIPTION_URL,

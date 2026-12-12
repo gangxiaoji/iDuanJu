@@ -23,7 +23,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
-import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -221,7 +220,6 @@ object EpisodeCache {
         vid: String,
         s: HGStream,
         outputDirectory: File = dir(),
-        resolve: (String) -> Array<InetAddress> = InetAddress::getAllByName,
         candidateIndex: Int = -1,
     ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
@@ -235,14 +233,13 @@ object EpisodeCache {
         )
         val manifest = DashMpdInfo(dash.duration, dash.minBufferTime, map(dash.video), map(dash.audio))
         val strictDash = usesStrictBilibiliDashNetwork(vid, s)
-        val dnsPolicy = if (strictDash) DashMpdDnsPolicy.StrictBilibili1080p else DashMpdDnsPolicy.Legacy
         val stem = safeName(vid) + "-" + md5(dash.video.url + "|" + dash.audio.url).take(12)
         val target = File(outputDirectory, "$stem.mpd")
         val temporary = File(outputDirectory, "$stem.mpd.part")
         temporary.delete()
         var phase = "manifest_render"
         try {
-            val mpd = DashMpd.render(manifest, dnsPolicy, resolve)
+            val mpd = DashMpd.render(manifest)
             phase = "local_file_write"
             temporary.writeText(mpd, Charsets.UTF_8)
             phase = "local_file_finalize"

@@ -1,14 +1,11 @@
 package app.iduanju.ui.player
 
 import app.iduanju.core.plugin.PluginVideo
-import java.net.InetAddress
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerDashDiagnosticsTest {
-    private val publicDns: (String) -> Array<InetAddress> = { arrayOf(InetAddress.getByName("8.8.8.8")) }
-
     @Test fun mpd822RepresentationRemainsDistinctFromActualRenderer844pBadge() {
         val mpd = DashMpd.render(
             DashMpdInfo(
@@ -25,8 +22,6 @@ class PlayerDashDiagnosticsTest {
                     initializationRange = "0-49", indexRange = "50-99",
                 ),
             ),
-            DashMpdDnsPolicy.Legacy,
-            publicDns,
         )
         assertTrue(mpd.contains("<Representation id=\"101\""))
         assertTrue(mpd.contains("height=\"822\""))

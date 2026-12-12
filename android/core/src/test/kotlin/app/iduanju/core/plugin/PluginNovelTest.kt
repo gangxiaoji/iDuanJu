@@ -101,6 +101,58 @@ class PluginNovelTest {
         assertEquals(listOf(1, 5, 6), sparse.paragraphIndices)
     }
 
+    @Test fun novelMediaRefsAllowAnyHostAndIpWhileAudioRetainsUrlRules() {
+        for (url in listOf("https://unlisted.example/cover.jpg", "https://192.168.1.4/cover.jpg", "http://[::1]/cover.jpg")) {
+            val ref = PluginNovelOut.cover(pluginId, JSONObject().put("cover", url))
+            assertEquals(url, PluginMedia.parse(ref)!!.url)
+        }
+        val content = PluginNovelContent.parse(pluginId, JSONObject().put("images", JSONArray()
+            .put("https://unlisted.example/page.jpg")
+            .put("https://192.168.1.4/private.jpg")
+            .put("http://[::1]/local.jpg")))
+        assertEquals(3, content.images.size)
+        assertEquals("https://unlisted.example/page.jpg", PluginMedia.parse(content.images[0])!!.url)
+        assertEquals("https://192.168.1.4/private.jpg", PluginMedia.parse(content.images[1])!!.url)
+        assertEquals("http://[::1]/local.jpg", PluginMedia.parse(content.images[2])!!.url)
+
+        fun audioInstance(url: String): PluginInstance {
+            val manifest = """{"schema":1,"id":"com.test.novel","name":"N","version":"1.0.0","author":{"name":"t"},"type":"novel","adult":false,"minAppVersion":"1.6.50","entry":"main.js","permissions":{"http":["books.example.com"]},"capabilities":["detail","chapters","content","audioPlay"]}"""
+            val bundle = PluginBundle.parse(JSONObject().put("manifest", JSONObject(manifest))
+                .put("files", JSONObject().put("main.js", "export default { audioPlay() {} }" )).toString())
+            val host = PluginHost(bundle.manifest, java.nio.file.Files.createTempDirectory("novel-audio").toFile())
+            val output = JSONObject().put("url", url)
+            return PluginInstance(bundle, host) { object : PluginEngine {
+                override fun install(hostRaw: (String, String) -> String?) = Unit
+                override fun eval(src: String, name: String): Any? = when (name) {
+                    "st.js" -> "ok"
+                    "r.js" -> output.toString()
+                    else -> null
+                }
+                override fun close() = Unit
+            } }
+        }
+
+        val valid = audioInstance("https://192.168.1.4:443/audio.mp3")
+        try {
+            assertEquals("https://192.168.1.4:443/audio.mp3", PluginNovel(valid).audio("b", "c").url)
+        } finally {
+            valid.close()
+        }
+        for (url in listOf("http://audio.example.com/a.mp3", "https://user:pass@audio.example.com/a.mp3", "https://audio.example.com:8443/a.mp3")) {
+            val invalid = audioInstance(url)
+            try {
+                try {
+                    PluginNovel(invalid).audio("b", "c")
+                    fail("audio must retain scheme, credential and port constraints: $url")
+                } catch (e: app.iduanju.core.util.ProviderException) {
+                    assertTrue(e.message.orEmpty().contains("HTTPS/凭据/端口"))
+                }
+            } finally {
+                invalid.close()
+            }
+        }
+    }
+
     @Test fun shelfRowsMergeIntoLocalModel() {
         val o = JSONObject()
             .put("groups", JSONArray().put(JSONObject().put("id", "g1").put("name", "在读").put("count", 1)))

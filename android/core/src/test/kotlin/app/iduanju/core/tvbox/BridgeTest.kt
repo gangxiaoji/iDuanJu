@@ -63,6 +63,13 @@ class BridgeTest {
         code = ""; assertEquals(401, post(body, sign = "x").first)
     }
 
+    @Test fun ingressAddressBoundaryRemainsSeparateFromOutboundDestinationPolicy() {
+        val body = """{"api":"csp_A"}"""
+        assertEquals("LAN client remains accepted", 200, post(body, ip = "192.168.1.9").first)
+        assertEquals("loopback client remains accepted", 200, post(body, ip = "127.0.0.1").first)
+        assertEquals("public remote client remains rejected", 403, post(body, ip = "8.8.8.8").first)
+    }
+
     @Test fun bruteForceIsLockedOutPerAddress() {
         repeat(10) { post("{}", sign = "00".repeat(32), ip = "192.168.1.77") }
         assertEquals(429, post("{}", ip = "192.168.1.77").first); assertEquals(200, post("""{"api":"x"}""", ip = "192.168.1.78").first)

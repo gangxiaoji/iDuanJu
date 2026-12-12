@@ -17,42 +17,26 @@ import app.iduanju.IdjApp
 import app.iduanju.data.readCoverBytes
 import app.iduanju.core.plugin.PluginImageHttp
 import app.iduanju.core.plugin.PluginMedia
-import app.iduanju.core.util.NetGuard
 import okio.Buffer
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** Coil fetcher for `idjimg://` plugin image refs (iOS PluginMedia.load): allow-list per hop, allowed headers only, no cookies, ≤30 MB, transforms. */
+internal fun validatePluginImageUrl(url: okhttp3.HttpUrl) {
+    if ((url.scheme != "https" && url.scheme != "http") ||
+        url.encodedUsername.isNotEmpty() || url.encodedPassword.isNotEmpty()) {
+        error("图片地址不符合 HTTP(S)/凭据约束：${url.host}")
+    }
+}
+
+/** Coil fetcher for `idjimg://` plugin image refs: any host/IP, allowed headers only, no cookies, ≤30 MB, manual redirects and transforms. */
 class PluginImageFetcher(private val ref: String, private val options: Options) : Fetcher {
     override suspend fun fetch(): FetchResult {
         val r = PluginMedia.parse(ref) ?: error("图片地址无效")
         val store = IdjApp.instance.plugins
-        var policy = store.mediaPolicy(r.plugin) ?: error("插件未启用")
-        suspend fun check(u: okhttp3.HttpUrl) {
-            if ((u.scheme != "https" && u.scheme != "http") ||
-                u.encodedUsername.isNotEmpty() || u.encodedPassword.isNotEmpty() || NetGuard.isIPLiteral(u.host)) {
-                error("图片域名未授权：${u.host}")
-            }
-            if (!policy.allows(u.host)) {
-                val pName = store.manifest(r.plugin)?.name ?: r.plugin
-                val granted = app.iduanju.ui.components.DomainAuthHost.requestApprovalSuspend(
-                    pluginId = r.plugin,
-                    pluginName = pName,
-                    rawHost = u.host,
-                    isAlreadyAllowed = { store.mediaPolicy(r.plugin)?.allows(u.host) == true },
-                    onGrant = { ruleText -> store.addDomain(r.plugin, ruleText) },
-                )
-                if (granted) {
-                    policy = store.mediaPolicy(r.plugin) ?: policy
-                }
-            }
-            if (!policy.allows(u.host) || NetGuard.resolvesToBlocked(u.host)) {
-                error("图片域名未授权：${u.host}")
-            }
-        }
+        store.mediaPolicy(r.plugin) ?: error("插件未启用")
         var url = r.url.toHttpUrlOrNull() ?: error("图片地址无效")
         var bytes: ByteArray? = null
         for (hop in 0..5) {
-            check(url)
+            validatePluginImageUrl(url)
             val http = PluginImageHttp.clientForAuthorizedUrl(url)
             var next: String? = null
             var lastError: Exception? = null

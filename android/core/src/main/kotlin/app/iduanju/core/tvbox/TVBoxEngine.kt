@@ -9,7 +9,6 @@ import app.iduanju.core.hongguo.HGSubtitle
 import app.iduanju.core.util.Bytes
 import app.iduanju.core.util.ContentFilter
 import app.iduanju.core.util.J
-import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -322,13 +321,13 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val parsed = chain(ref.repo, config.jarOf(ref.site)).resolve(r, flag, ref.site.click, if (manual) { u -> runCatching { call(ref, "校验") { it.isVideoFormat(u) } }.getOrDefault(false) } else null)
         val fix = fixer(ref)
         val jar = ref.site.kind == SiteKind.Jar
-        val subs = r.subs.map { it.copy(url = fix(it.url)) }.filter { refusal(ref.repo, it.url, jar) == null }
+        val subs = r.subs.map { it.copy(url = fix(it.url)) }.filter { refusal(it.url) == null }
         var refused: ProviderException? = null
         val streams = parsed.urls.mapIndexedNotNull { i, (name, u) ->
             try { stream(ref.repo, "tvb$i", name.ifEmpty { if (parsed.urls.size > 1) "画质 ${i + 1}" else parsed.via.ifEmpty { flag } }, TVBoxUrl.vod(fix(u)), ref.site.headers + parsed.headers, subs, r.format, jar) } catch (e: ProviderException) { refused = e; null }
         }
         val first = streams.firstOrNull() ?: throw refused ?: ProviderException.upstream(r.message.ifEmpty { "没有可播放的地址" })
-        return HGResolvedVideo(vid, url = first.url, streams = streams, danmaku = r.danmaku.ifEmpty { null }?.let(fix)?.takeIf { refusal(ref.repo, it, jar) == null })
+        return HGResolvedVideo(vid, url = first.url, streams = streams, danmaku = r.danmaku.ifEmpty { null }?.let(fix)?.takeIf { refusal(it) == null })
     }
 
     private fun chain(repo: RepoRuntime, jar: String): ParseChain {
@@ -348,21 +347,12 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         return synchronized(sessions) { sessions[key]?.takeIf { !it.dead } ?: SpiderSession("解析") { object : Spider {} }.also { sessions[key] = it } }
     }
 
-    /**
-     * Address policy of everything the player opens (contract §4): files never, this device only through the app's own proxy
-     * ([jar]: or a server the trusted jar itself runs in this process), the local network only when the config may. Names are
-     * resolved by the player's own guard.
-     */
-    private fun refusal(repo: RepoRuntime, url: String, jar: Boolean = false): ProviderException? {
+    /** Reject unsupported URL structures and local-file/P2P protocols; destination addresses are not filtered here. */
+    private fun refusal(url: String): ProviderException? {
         val scheme = url.substringBefore(':', "").lowercase()
         if (scheme == "data") return null
         if (!url.contains("://") || scheme in FILES) return ProviderException.unsupported("不支持的播放地址：${url.take(60)}")
-        val host = TVBoxUrl.host(url)
-        if (TVBoxNet.isLoopback(host) || host == "0.0.0.0") return if (TVBoxUrl.isHttp(url) && (jar || url.substringAfter("://").substringBefore('/').substringAfterLast(':') == runningPort.toString())) null else ProviderException.unsupported("不允许访问本机地址")
-        if (repo.allowPrivate) return null
-        // RTSP, RTMP and UDP do not go through a guarded client
-        val blocked = if (NetGuard.isIPLiteral(host)) NetGuard.isBlockedIP(host) else host.endsWith(".local") || !TVBoxUrl.isHttp(url) && NetGuard.resolvesToBlocked(host)
-        return if (blocked) ProviderException.unsupported(LAN_REFUSED) else null
+        return null
     }
 
     private fun stream(repo: RepoRuntime, id: String, name: String, s: TVBoxUrl.Stream, headers: Map<String, String>, subs: List<HGSubtitle>, format: String, jar: Boolean = false): HGStream? {
@@ -370,7 +360,7 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
         val host = TVBoxUrl.host(s.url)
         val ruled = repo.config.headers.filter { host == it.host || host.endsWith("." + it.host) }.fold(emptyMap<String, String>()) { m, r -> m + r.headers }
         TVBoxUrl.p2p(s.url)?.let { throw ProviderException.unsupported("$it 链接需要 P2P 内核，暂不支持") }
-        refusal(repo, s.url, jar)?.let { throw it }
+        refusal(s.url)?.let { throw it }
         val l = s.url.lowercase()
         val path = l.substringBefore('?').substringBefore('#')
         val hls = format.contains("mpegurl", true) || (format.isEmpty() && (path.endsWith(".m3u8") || l.contains(".m3u8")))
@@ -627,7 +617,6 @@ class TVBoxEngine(private val net: TVBoxNet, private val platform: TVBoxPlatform
     }
 
     companion object {
-        const val LAN_REFUSED = "该地址在局域网内，请在 TVBox 设置里打开「允许访问局域网」"
         private val FILES = setOf("file", "content", "asset", "android.resource", "rawresource", "idjcenc")
         private const val PARALLEL = 3
         private const val LIVE_MEMORY_MS = 60_000L
