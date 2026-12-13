@@ -185,12 +185,11 @@ internal fun PlayerWindowEffects(
         onDispose { listener.disable() }
     }
     DisposableEffect(activity, embedded) {
-        if (embedded) return@DisposableEffect onDispose { keepScreenOn(activity, false) }
+        if (embedded) return@DisposableEffect onDispose {}
         val me = Any().also { windowOwner = it }
         onDispose {
             if (windowOwner !== me) return@onDispose
             windowOwner = null
-            keepScreenOn(activity, false)
             activity?.let { act ->
                 val restore = defaultAppOrientation(act)
                 if (act.requestedOrientation != restore) act.requestedOrientation = restore
@@ -221,7 +220,12 @@ internal fun PlayerWindowEffects(
     }
     // Awake only while frames play or the next episode is about to.
     val awake = session.playing || (session.error == null && session.status.isNotEmpty() && session.detail != null)
-    LaunchedEffect(awake, embedded) { keepScreenOn(activity, awake) }
+    // This lifetime is independent of `embedded`: fullscreen toggles preserve the same player session and must not
+    // clear FLAG_KEEP_SCREEN_ON between the old and new window modes.
+    DisposableEffect(activity) {
+        onDispose { keepScreenOn(activity, false) }
+    }
+    LaunchedEffect(awake, activity) { keepScreenOn(activity, awake) }
     // Wide colour gamut for SDR→HDR / native HDR. Not COLOR_MODE_HDR: on a TextureView that would dim the Compose
     // overlays and break the getBitmap() ambient readback. SDR→HDR additionally lifts the window backlight (+0.22 over
     // the user's system brightness, clamped to 0.45..1.0) so the shader's inverse tone mapping reads as a real gain.
