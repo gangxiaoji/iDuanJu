@@ -23,9 +23,10 @@
 ## 核心能力
 
 - **插件系统（idj1）**
-  - 单文件 JS 插件，运行在 QuickJS 沙箱中：只能访问 manifest 声明的域名，禁止内网 / IP 直连，脚本安装时固定 SHA-256，可选 Ed25519 作者签名。
+  - 单文件 JS 插件，运行在 QuickJS 沙箱中；Android 视频媒体 URL 不按 host/IP 类别过滤，仍保留 HTTPS、URL 凭证与标准端口校验；Android `cookieShare` 只按显式规则在 HTTPS 请求中转发；脚本安装时固定 SHA-256，可选 Ed25519 作者签名。
   - 支持 `video` / `shortdrama` / `comic` / `live` 四类插件，支持订阅列表、手动粘贴、链接导入与 M3U 频道列表转换。
   - 插件规范见 [`docs/plugins/SPEC_ZH.md`](docs/plugins/SPEC_ZH.md)。
+  - Android 视频插件的双轨 DASH、相关推荐与账号能力见 [Android 对接指南](docs/plugins/ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md)。
 - **TVBox 配置**：CMS、T4、JS（drpy / CatVod）、Python、JAR 站点，解析、嗅探、弹幕、字幕、直播与 EPG / 回看；点播与直播共用统一的详情页和播放器。JAR 在 Android 本机运行，iOS 通过局域网桥接已配对的 Android 设备（详见 [`docs/unified-player-tvbox.md`](docs/unified-player-tvbox.md)）。
 - **小说与有声阅读**：本地 `TXT` / `EPUB` 导入与阅读书源规则，仿真 / 平滑翻页、滚动阅读、字体与主题切换、离线缓存、听书朗读与视频书播放。
 - **漫画阅读**：条漫沉浸阅读、横向翻页、章节连续加载、阅读进度与收藏。
