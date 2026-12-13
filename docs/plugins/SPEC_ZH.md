@@ -1,6 +1,6 @@
 # i短剧 插件规范 idj1（给写源的人看）
 
-> 版本：idj1 草案 · 2026-11-10（UTC+8）。App 还没有实现，这份是要冻结的格式。
+> 版本：idj1 草案 · 2026-11-10（UTC+8）。这是插件接口规范；各平台支持范围会在对应章节标明。
 > 字段的完整类型标注见同目录 `idj-plugin.d.ts`，可运行的示例见 `manga18fx/`，检查和测试工具见 `harness/idj.mjs`。
 
 ## 1. 一个插件长什么样
@@ -51,7 +51,7 @@ manga18fx/
 | `category` | `{ id, page, filters }` | `{ items, page, hasMore }` | 分类翻页，`page` 从 1 开始 |
 | `search` | `{ keyword, page }` | `{ items, page, hasMore }` | 全局搜索会并发调用所有开着的插件 |
 | `detail` | `{ id }` | 视频：`{ title, cover, desc, lines:[{name, episodes:[{id,name}]}], blocks?, mode?, items? }`；漫画：`{ title, cover, desc, chapters:[{id,name}] }` | 进详情页或二级列表 |
-| `play` | `{ line, episodeId, id }` | `{ streams:[{ url, format, headers, proxy? }], subtitles?, danmaku?, skip? }` | 点播放；`expiresAt` 到期前会再调 |
+| `play` | `{ line, episodeId, id }` | `{ streams:[{ url?, format, headers, proxy?, dash? }], subtitles?, danmaku?, skip? }` | 点播放；`expiresAt` 到期前会再调。Android 双轨 DASH 见 §4 |
 | `pages` | `{ chapterId }` | `{ images:[{ url, transform? }], headers? }` | 漫画进章节 |
 | `danmaku` | `{ episodeKey, episodeId, seriesId, id, line, title, episodeName, ep, url, from, to }` | `{ items:[{ time, text, color?, mode?, likes? }], truncated? }` 等 | 可选；支持独立 `danmaku()` 导出或由 `play()` 直接返回 |
 | `filterPanel` | `{ genre? }` | `{ rows:[{ type, name, selectType?: "single"\|"multi"\|1\|2, items:[{ id, name }] }] }` | 可选；分类找片多维筛选面板（配合 `category({ id: "__filter", filters, offset, sessionId, seenIds })`） |
@@ -139,8 +139,40 @@ return {
 ```
 
 `proxy` 能声明的处理（都由 App 原生代码执行，插件不在播放热路径里跑代码）：`stripFakeHeader`（去假头）、`hlsKey`（覆盖 AES-128 key）、`segmentDecrypt`（分段解密）、`drm: {type:'cenc-ctr', key}`（CENC MP4 解密）、`rewriteHosts`（段地址换 CDN）。
-
 图片同理：`transform: {type:'stripes', segments: 10}` 让 App 原生把打乱的横条拼回去（18comic 这类）；`{type:'aes', ...}` 解密加密图片（黄果封面这类）。
+### 双轨 DASH（Android 宿主）
+
+Android 插件可在 `play()` 的每个 `streams[]` 项声明一组结构化视频轨与音频轨。宿主按协议字段识别，不依赖插件 ID；一个清晰度/视频 representation 对应一项 stream，并配一条音轨。`format: "dash"` 时必须提供非空 `dash` 对象；缺失或为 `null` 时该 stream 项会被丢弃，不会把顶层 `url` 当普通单轨媒体接受。有效结构化流可省略顶层 `url`，实际播放地址由 `dash.video.url` 与 `dash.audio.url` 提供；同一项的 `headers` 会应用于两条轨。
+
+```js
+streams: [{
+  name: '1080P DASH',
+  format: 'dash',
+  headers: { Referer: 'https://example.com/' },
+  dash: {
+    duration: 180,
+    minBufferTime: 1.5,
+    video: {
+      id: 101,
+      url: 'https://cdn.example.com/video.m4s?token=…',
+      backupUrls: ['https://backup.example.com/video.m4s?token=…'],
+      mimeType: 'video/mp4', codecs: 'avc1.640028', bandwidth: 4000000,
+      width: 1920, height: 1080, frameRate: '30',
+      initializationRange: '0-799', indexRange: '800-1599'
+    },
+    audio: {
+      id: 201,
+      url: 'https://cdn.example.com/audio.m4s?token=…',
+      mimeType: 'audio/mp4', codecs: 'mp4a.40.2', bandwidth: 128000,
+      initializationRange: '0-199', indexRange: '200-399'
+    }
+  }
+}]
+```
+
+`dash.duration` 与 `minBufferTime` 是秒；两者须至少为 0.001，且分别不超过 24 小时与 120 秒。两轨都必须提供正整数 `id`/`bandwidth`、`mimeType`、`codecs`、`url`、`initializationRange` 与 `indexRange`；视频轨另须提供正整数 `width`、`height`，以及符合帧率格式的 `frameRate` 字符串。目前视频 MIME 为 `video/mp4`（AVC、HEVC、AV1、VP9），音频 MIME 为 `audio/mp4`（AAC、AC-3、E-AC-3、Opus）。范围采用 `起始字节-结束字节` 的闭区间格式。可选 `backupUrls` 最多保留 20 个候选。
+
+轨道地址必须是绝对 HTTPS URL，不能包含任何 URL userinfo（即使用户名和密码为空）或 fragment，端口只能省略或为 443；这些规则同样适用于备用地址和播放器重定向。宿主不按 hostname/IP 地址类别筛选目标。请在插件 manifest 的 `permissions.media`（或 `permissions.http`）声明实际媒体 CDN 域名。缺轨、字段无效或没有合格地址时，宿主丢弃该 DASH 候选；同一次 `play()` 返回的其他 MP4/HLS fallback 仍可正常使用。旧插件只返回 `url`/`format` 的流保持原有行为。
 
 ### 4.1 三方插件弹幕接口（参考红果插件实现）
 

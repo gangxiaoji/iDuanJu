@@ -114,7 +114,9 @@ data class HGDashInfo(
 
 /** Shared plugin/host validation limits so a parsed DASH item can always be rendered by the host. */
 object HGDashLimits {
+    const val MIN_DURATION_SECONDS = 0.001
     const val MAX_DURATION_SECONDS = 86_400.0
+    const val MIN_MIN_BUFFER_SECONDS = 0.001
     const val MAX_MIN_BUFFER_SECONDS = 120.0
     const val MAX_BANDWIDTH = 100_000_000L
     const val MAX_RANGE = 1_000_000_000_000L

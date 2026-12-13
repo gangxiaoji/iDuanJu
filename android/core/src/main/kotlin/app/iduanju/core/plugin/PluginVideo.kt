@@ -356,14 +356,14 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val rawUrl = PluginOut.url(st.opt("url"))
             val rawFormat = PluginOut.s(st.opt("format"), 20)
             val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
-            // Keep structured dual-track DASH scoped to Bilibili; destination host/IP no longer affects acceptance.
             val rawDash = st.optJSONObject("dash")
-            if (fmt == "dash" && pid == "com.cue.bilibili" && rawDash != null) {
-                val rawVideo = rawDash.optJSONObject("video")
-                val rawAudio = rawDash.optJSONObject("audio")
+            if (fmt == "dash") {
+                val rawVideo = rawDash?.optJSONObject("video")
+                val rawAudio = rawDash?.optJSONObject("audio")
                 val candidateQualityId = diagnosticPositiveInt(st.opt("qualityId")) ?: diagnosticPositiveInt(rawVideo?.opt("id"))
                 val sourceQn = diagnosticPositiveInt(st.opt("dashSourceQn"))?.toString() ?: "unknown"
                 val probeQns = diagnosticProbeQns(st.optJSONArray("dashProbeQns"))
+                val bilibiliDash = pid == "com.cue.bilibili"
                 val parsed = parseDashInfoDiagnostic(
                     rawDash,
                     skipDns = inst.host.fixture != null,
@@ -372,21 +372,31 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 val audioRepId = diagnosticPositiveInt(rawAudio?.opt("id"))?.toString() ?: "invalid"
                 val videoRep = diagnosticDimensions(rawVideo)
                 if (parsed.info == null) {
-                    inst.host.log(
+                    val diagnostic = if (bilibiliDash) {
                         "[DASH] host_candidate rejected resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
                             " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=$videoRepId video_rep=$videoRep" +
                             " audio_rep_id=$audioRepId stage=${parsed.stage ?: "unknown"} reason=${parsed.reason ?: "unknown"}" +
-                            " destination_policy=unrestricted",
-                    )
+                            " destination_policy=unrestricted"
+                    } else {
+                        "[DASH] plugin_candidate rejected resolve_id=$resolveAttempt index=$i video_rep_id=$videoRepId" +
+                            " audio_rep_id=$audioRepId stage=${parsed.stage ?: "unknown"} reason=${parsed.reason ?: "unknown"}" +
+                            " destination_policy=unrestricted"
+                    }
+                    inst.host.log(diagnostic)
                     return@mapIndexedNotNull null
                 }
                 val dash = parsed.info
-                inst.host.log(
+                val diagnostic = if (bilibiliDash) {
                     "[DASH] host_candidate accepted resolve_id=$resolveAttempt index=$i candidate_quality_id=${candidateQualityId ?: "unknown"}" +
                         " source_qn=$sourceQn probe_qns=$probeQns video_rep_id=${dash.video.id}" +
                         " video_rep=${dash.video.width}x${dash.video.height} audio_rep_id=${dash.audio.id}" +
-                        " destination_policy=unrestricted",
-                )
+                        " destination_policy=unrestricted"
+                } else {
+                    "[DASH] plugin_candidate accepted resolve_id=$resolveAttempt index=$i video_rep_id=${dash.video.id}" +
+                        " video_rep=${dash.video.width}x${dash.video.height} audio_rep_id=${dash.audio.id}" +
+                        " destination_policy=unrestricted"
+                }
+                inst.host.log(diagnostic)
                 val video = dash.video
                 val h = PluginOut.headers(st.opt("headers")).toMutableMap()
                 if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
@@ -576,10 +586,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 ?: return DashParseDiagnostic(stage = "manifest.duration", reason = "missing_or_invalid")
             val minBufferTime = raw.opt("minBufferTime").finiteNumber()
                 ?: return DashParseDiagnostic(stage = "manifest.min_buffer_time", reason = "missing_or_invalid")
-            if (duration <= 0.0 || duration > HGDashLimits.MAX_DURATION_SECONDS) {
+            if (duration !in HGDashLimits.MIN_DURATION_SECONDS..HGDashLimits.MAX_DURATION_SECONDS) {
                 return DashParseDiagnostic(stage = "manifest.duration", reason = "outside_allowed_range")
             }
-            if (minBufferTime <= 0.0 || minBufferTime > HGDashLimits.MAX_MIN_BUFFER_SECONDS) {
+            if (minBufferTime !in HGDashLimits.MIN_MIN_BUFFER_SECONDS..HGDashLimits.MAX_MIN_BUFFER_SECONDS) {
                 return DashParseDiagnostic(stage = "manifest.min_buffer_time", reason = "outside_allowed_range")
             }
             val video = parseDashTrackDiagnostic(raw.optJSONObject("video"), video = true)
@@ -600,9 +610,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             val mimeType = PluginOut.s(raw.opt("mimeType") ?: raw.opt("mime_type"), 80).lowercase()
             val codecs = PluginOut.s(raw.opt("codecs") ?: raw.opt("codec"), 100)
             val codecSupported = if (video) {
-                mimeType == "video/mp4" && Regex("^(?:avc1(?:\\.[0-9A-Fa-f]{6})?|avc3(?:\\.[0-9A-Fa-f]{6})?|hev1\\.[A-Za-z0-9.]{1,40}|hvc1\\.[A-Za-z0-9.]{1,40}|av01\\.[A-Za-z0-9.]{1,40}|vp09\\.[A-Za-z0-9.]{1,40})$").matches(codecs)
+                mimeType == "video/mp4" && Regex("^(?:avc1\\.[0-9A-Fa-f]{6}|avc3\\.[0-9A-Fa-f]{6}|hev1\\.[A-Za-z0-9.]{1,80}|hvc1\\.[A-Za-z0-9.]{1,80}|av01\\.[A-Za-z0-9.]{1,80}|vp09\\.[A-Za-z0-9.]{1,80})$").matches(codecs)
             } else {
-                mimeType == "audio/mp4" && Regex("^(?:mp4a\\.40\\.(?:2|5|29)|ac-3|ec-3)$").matches(codecs)
+                mimeType == "audio/mp4" && Regex("^(?:mp4a\\.40\\.(?:2|5|29)|ac-3|ec-3|opus)$", RegexOption.IGNORE_CASE).matches(codecs)
             }
             if (!codecSupported) return reject("track.mime_or_codec", "unsupported")
 
@@ -666,10 +676,11 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         private fun validateDashUrl(raw: String): DashUrlValidation {
             if (raw.length > 2000 || raw.any { it.code < 0x20 || it.code == 0x7f }) return DashUrlValidation(false, "url_invalid")
             val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return DashUrlValidation(false, "url_invalid")
-            val host = uri.host ?: return DashUrlValidation(false, "host_invalid")
+            val host = uri.host?.takeIf(String::isNotBlank) ?: return DashUrlValidation(false, "host_invalid")
             if (!uri.scheme.equals("https", ignoreCase = true)) return DashUrlValidation(false, "scheme_not_https")
             if (uri.rawUserInfo != null) return DashUrlValidation(false, "credentials_present")
             if (uri.port != -1 && uri.port != 443) return DashUrlValidation(false, "port_not_allowed")
+            if (uri.rawFragment != null) return DashUrlValidation(false, "fragment_present")
             return DashUrlValidation(true, "accepted")
         }
 

@@ -169,6 +169,55 @@ class PlayerDashNetworkIntegrationTest {
         }
     }
 
+    @Test fun strictDashRejectsUnsafeRedirectReferencesBeforeFollowing() {
+        val certificate = HeldCertificate.Builder()
+            .commonName("dash.integration.test")
+            .addSubjectAlternativeName("dash.integration.test")
+            .build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+        val locations = listOf(
+            "https://@private.integration.test:443/empty-user/segment.m4s",
+            "https://:@private.integration.test:443/empty-password/segment.m4s",
+            "https://private.integration.test:443/fragment/segment.m4s#ignored",
+        )
+        val server = MockWebServer()
+        server.useHttps(serverTls.sslSocketFactory(), false)
+        locations.forEach { location -> server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", location)) }
+        server.start()
+        try {
+            val targetLookups = AtomicInteger()
+            TVBoxDashMediaGuard.resolverOverrideForTests = dns { host ->
+                when (host) {
+                    "dash.integration.test" -> listOf(InetAddress.getByName("127.0.0.1"))
+                    "private.integration.test" -> { targetLookups.incrementAndGet(); listOf(InetAddress.getByName("127.0.0.1")) }
+                    else -> Dns.SYSTEM.lookup(host)
+                }
+            }
+            PlayerHttp.dashBaseClientForTests = OkHttpClient.Builder()
+                .socketFactory(LoopbackRoutingSocketFactory(server.port))
+                .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+                .hostnameVerifier { host, _ -> host == "dash.integration.test" }
+                .build()
+            val playerClient = PlayerSources.requestClient(
+                lan = false,
+                targetUrl = "https://dash.integration.test/start.mpd",
+                strictDash = true,
+            )
+
+            locations.indices.forEach { index ->
+                assertThrows(IOException::class.java) {
+                    playerClient.newCall(Request.Builder().url("https://dash.integration.test/start-$index.mpd").build())
+                        .execute().use { it.close() }
+                }
+                assertEquals("unsafe redirect reference is rejected before a follow-up request", index + 1, server.requestCount)
+            }
+            assertEquals("redirect targets with normalized-away credentials are never resolved", 0, targetLookups.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun dns(answers: (String) -> List<InetAddress>): Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = answers(hostname)
     }

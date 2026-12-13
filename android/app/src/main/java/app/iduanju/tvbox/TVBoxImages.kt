@@ -6,6 +6,7 @@ import app.iduanju.core.tvbox.TVBoxUrl
 import coil.intercept.Interceptor
 import coil.request.ImageResult
 import java.io.IOException
+import java.net.URI
 import java.net.InetAddress
 import java.net.UnknownHostException
 import okhttp3.Dns
@@ -35,7 +36,12 @@ open class TVBoxAddressGuard(
     @Volatile internal var resolverOverrideForTests: Dns? = null
 
     internal fun acceptsRequest(url: HttpUrl): Boolean = !strictDashPolicy ||
-        (url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty())
+        (url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() && url.fragment == null)
+
+    private fun acceptsRedirectReference(reference: String): Boolean = runCatching {
+        val uri = URI(reference)
+        uri.rawUserInfo == null && uri.rawFragment == null
+    }.getOrDefault(false)
 
     override fun lookup(hostname: String): List<InetAddress> {
         val source = resolverOverrideForTests ?: resolver
@@ -59,6 +65,10 @@ open class TVBoxAddressGuard(
         if (response.code in 300..399) {
             val location = response.header("Location")
             if (!location.isNullOrBlank()) {
+                if (!acceptsRedirectReference(location)) {
+                    response.close()
+                    throw IOException("DASH 重定向地址包含凭据、fragment 或格式无效")
+                }
                 val target = url.resolve(location)
                 if (target == null) {
                     response.close()
@@ -82,5 +92,5 @@ object TVBoxPictureGuard : TVBoxAddressGuard({ IdjApp.instance.tvbox.let { s -> 
 /** Streams, playlists, subtitles and comments of configs without the LAN permission. */
 object TVBoxMediaGuard : TVBoxAddressGuard({ false })
 
-/** Strict direct-only policy is confined to structured Bilibili DASH manifests and their segments. */
+/** Strict direct-only HTTPS/443 policy is confined to validated structured plugin DASH manifests and their segments. */
 object TVBoxDashMediaGuard : TVBoxAddressGuard({ false }, allowOwnLoopback = false, requireHttps443 = true, strictDashPolicy = true)

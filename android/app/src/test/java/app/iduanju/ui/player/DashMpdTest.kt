@@ -20,6 +20,15 @@ class DashMpdTest {
         assertThrows(IllegalArgumentException::class.java) { DashMpd.render(info(86_400.001)) }
     }
 
+    @Test fun durationAndBufferUseTheSharedMinimumPrecision() {
+        assertTrue(DashMpd.render(info(0.001)).contains("mediaPresentationDuration=\"PT0.001S\""))
+        assertTrue(DashMpd.render(info(1.0).copy(minBufferTimeSeconds = 0.001)).contains("minBufferTime=\"PT0.001S\""))
+        assertThrows(IllegalArgumentException::class.java) { DashMpd.render(info(0.0005)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            DashMpd.render(info(1.0).copy(minBufferTimeSeconds = 0.0005))
+        }
+    }
+
     @Test fun acceptsDestinationAddressClassesAndUnresolvedLookingHosts() {
         for (url in listOf(
             "https://cdn.example.net/video.m4s", "https://8.8.8.8/video.m4s", "https://192.168.1.9/video.m4s",
@@ -33,6 +42,8 @@ class DashMpdTest {
         assertFalse(DashMpd.isValidHttpsUrl("http://cdn.example.net/video.m4s"))
         assertFalse(DashMpd.isValidHttpsUrl("https://cdn.example.net:444/video.m4s"))
         assertFalse(DashMpd.isValidHttpsUrl("https://user:pass@cdn.example.net/video.m4s"))
+        assertFalse(DashMpd.isValidHttpsUrl("https://@cdn.example.net/video.m4s"))
+        assertFalse(DashMpd.isValidHttpsUrl("https://:@cdn.example.net/video.m4s"))
         assertFalse(DashMpd.isValidHttpsUrl("https://cdn.example.net/video.m4s#fragment"))
         assertFalse(DashMpd.isValidHttpsUrl("https:///video.m4s"))
     }

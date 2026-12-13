@@ -35,8 +35,8 @@ internal object DashMpd {
     private val frameRatePattern = Regex("[0-9]{1,5}(?:\\.[0-9]{1,6})?(?:/[1-9][0-9]{0,4})?")
 
     internal fun render(info: DashMpdInfo): String {
-        require(info.durationSeconds.isFinite() && info.durationSeconds in 0.001..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
-        require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in 0.001..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
+        require(info.durationSeconds.isFinite() && info.durationSeconds in HGDashLimits.MIN_DURATION_SECONDS..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
+        require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in HGDashLimits.MIN_MIN_BUFFER_SECONDS..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
         val videoUrl = selectValidHttps(info.video)
         val audioUrl = selectValidHttps(info.audio)
         validateTrack(info.video, video = true)

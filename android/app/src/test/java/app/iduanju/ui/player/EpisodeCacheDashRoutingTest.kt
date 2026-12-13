@@ -37,62 +37,39 @@ class EpisodeCacheDashRoutingTest {
         dash = HGDashInfo(duration = 60.0, minBufferTime = 1.5, video = videoTrack, audio = audioTrack),
     )
 
-    @Test fun everyBilibiliStructuredDashUsesTheDualTrackPipeline() {
-        assertTrue(
-            EpisodeCache.usesBilibiliDashPipeline(
-                "plugin:com.cue.bilibili:series:episode",
-                structuredDash,
-            ),
-        )
-        assertTrue("Bilibili 1080p must use strict DASH networking", EpisodeCache.usesStrictBilibiliDashNetwork(
-            "plugin:com.cue.bilibili:series:episode",
-            structuredDash,
-        ))
-        assertTrue(
-            "Bilibili 720p must not fall through to a video-only MP4 route",
-            EpisodeCache.usesBilibiliDashPipeline(
-                "plugin:com.cue.bilibili:series:episode",
-                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
-            ),
+    @Test fun structuredDualTrackDashUsesTheSamePipelineForMultiplePluginIdsAndResolutions() {
+        for (pluginId in listOf("com.cue.bilibili", "com.example.provider", "org.community.source")) {
+            for (height in listOf(720, 1080, 1440)) {
+                val stream = structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = height)))
+                val vid = "plugin:$pluginId:series:episode"
+                assertTrue("$pluginId $height p must use the structured DASH renderer", EpisodeCache.usesStructuredDashPipeline(vid, stream))
+                assertTrue("$pluginId $height p must keep per-hop HTTPS DASH networking", EpisodeCache.usesStrictDashNetwork(vid, stream))
+            }
+        }
+    }
+
+    @Test fun ordinaryAndUnstructuredStreamsStayOnTheirExistingRoutes() {
+        assertFalse(
+            "non-plugin streams do not enter the plugin dual-track pipeline",
+            EpisodeCache.usesStructuredDashPipeline("tvbox:channel:episode", structuredDash),
         )
         assertFalse(
-            "Bilibili 720p must preserve the v1.0.22 network policy",
-            EpisodeCache.usesStrictBilibiliDashNetwork(
-                "plugin:com.cue.bilibili:series:episode",
-                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 720))),
-            ),
-        )
-        assertTrue(
-            "Bilibili 1440p must use the structured dual-track route",
-            EpisodeCache.usesBilibiliDashPipeline(
-                "plugin:com.cue.bilibili:series:episode",
-                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),
-            ),
-        )
-        assertFalse(
-            "Bilibili 1440p must preserve the v1.0.22 network policy",
-            EpisodeCache.usesStrictBilibiliDashNetwork(
-                "plugin:com.cue.bilibili:series:episode",
-                structuredDash.copy(dash = structuredDash.dash!!.copy(video = videoTrack.copy(height = 1440))),
-            ),
-        )
-        assertFalse(
-            "structured DASH from ordinary plugins keeps the v1.0.22 player route",
-            EpisodeCache.usesBilibiliDashPipeline(
+            "ordinary plugin streams remain on their existing media route",
+            EpisodeCache.usesStructuredDashPipeline(
                 "plugin:com.example.provider:series:episode",
-                structuredDash,
+                structuredDash.copy(kind = HGStreamKind.mp4Clear),
             ),
         )
         assertFalse(
-            "unstructured streams from the Bilibili plugin are not treated as DASH",
-            EpisodeCache.usesBilibiliDashPipeline(
-                "plugin:com.cue.bilibili:series:episode",
+            "a DASH label without a validated video/audio pair is not enough",
+            EpisodeCache.usesStructuredDashPipeline(
+                "plugin:com.example.provider:series:episode",
                 structuredDash.copy(dash = null),
             ),
         )
         assertFalse(
-            "TVBox streams do not enter the Bilibili-only route",
-            EpisodeCache.usesBilibiliDashPipeline("tvbox:channel:episode", structuredDash),
+            "TVBox streams do not enter the plugin DASH pipeline",
+            EpisodeCache.usesStrictDashNetwork("tvbox:channel:episode", structuredDash),
         )
     }
 }

@@ -46,7 +46,7 @@ class EpisodeCacheDashRenderIntegrationTest {
         assertTrue(mpd.contains("https://[fd00::44]/audio.m4s"))
     }
 
-    @Test fun bilibili720pAnd1440pRenderDualTrackMpdsWithoutAddressPolicy() {
+    @Test fun bilibili720pAnd1440pRenderDualTrackMpdsWithPerHopHttpsPolicy() {
         for (height in listOf(720, 1440)) {
             val result = EpisodeCache.openDash(
                 "plugin:com.cue.bilibili:series:episode-$height",
@@ -54,7 +54,7 @@ class EpisodeCacheDashRenderIntegrationTest {
                 temporaryFolder.newFolder("bili-$height"),
             )
 
-            assertFalse("Bilibili $height p must not enable the strict DASH network pipeline", result.strictDash)
+            assertTrue("Bilibili $height p must use the same strict DASH network pipeline", result.strictDash)
             assertTrue("Bilibili $height p must generate a local MPD", result.kind == MediaKind.Dash && java.io.File(result.uri).isFile)
             val mpd = java.io.File(result.uri).readText()
             assertTrue("video representation is retained", mpd.contains("https://video.fakeip.example/video.m4s"))
@@ -89,16 +89,18 @@ class EpisodeCacheDashRenderIntegrationTest {
         assertTrue(diagnostic.contains("resolve_id=77"))
     }
 
-    @Test fun ordinaryStructuredSourceAlsoRendersWithoutAddressPolicy() {
+    @Test fun genericPluginStructuredDashRendersBothTracksWithPerHopHttpsPolicy() {
         val result = EpisodeCache.openDash(
             "plugin:com.example.provider:series:episode",
             stream(1080),
             temporaryFolder.newFolder("ordinary-source"),
         )
 
-        assertFalse(result.strictDash)
+        assertTrue(result.strictDash)
         assertTrue(java.io.File(result.uri).isFile)
-        assertTrue(java.io.File(result.uri).readText().contains("<AdaptationSet contentType=\"audio\""))
+        val mpd = java.io.File(result.uri).readText()
+        assertTrue(mpd.contains("<AdaptationSet contentType=\"video\""))
+        assertTrue(mpd.contains("<AdaptationSet contentType=\"audio\""))
     }
 
     private fun stream(height: Int, resolveId: Long? = null, candidateIndex: Int? = null): HGStream {

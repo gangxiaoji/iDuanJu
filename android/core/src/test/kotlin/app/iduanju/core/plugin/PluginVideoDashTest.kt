@@ -176,16 +176,88 @@ class PluginVideoDashTest {
         }
     }
 
-    @Test fun structuredDashAdaptationRemainsBilibiliOnly() {
+    @Test fun structuredDashAdaptationIsAvailableToAnyPluginIdWithoutPerPluginAppRouting() {
+        for (pluginId in listOf("com.example.generic-dash", "org.community.second-source")) {
+            val dash = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).toString())
+            dash.remove("url")
+            val instance = productionInstance(pluginId, JSONObject().put("streams", JSONArray().put(dash)))
+            try {
+                val result = PluginVideo(instance).resolve(
+                    HGEpisode(1, PluginVideo.epVid(pluginId, "series", "episode")),
+                )
+                val stream = result.streams.single()
+                assertEquals("$pluginId is recognized from the declared protocol", HGStreamKind.dash, stream.kind)
+                assertNotNull("video representation is parsed", stream.dash?.video)
+                assertNotNull("audio representation is parsed", stream.dash?.audio)
+                assertEquals("the video track supplies the playback address", stream.dash!!.video.url, stream.url)
+            } finally {
+                instance.close()
+            }
+        }
+    }
+
+    @Test fun genericStructuredDashRejectsAnInvalidPairInsteadOfDowngradingToVideoOnly() {
         val dash = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).toString())
-            .put("url", "https://media.example.net/fallback.mp4")
-        val generic = productionInstance("com.example.generic-dash", JSONObject()
-            .put("streams", JSONArray().put(dash)))
+            .put("url", "https://media.example.net/video-only-fallback.mp4")
+        dash.getJSONObject("dash").remove("audio")
+        val instance = productionInstance("com.example.invalid-dash", JSONObject().put("streams", JSONArray().put(dash)))
         try {
-            val result = PluginVideo(generic).resolve(HGEpisode(1, PluginVideo.epVid("com.example.generic-dash", "series", "episode")))
-            assertTrue("generic plugins do not gain structured DASH adaptation", result.streams.none { it.kind == HGStreamKind.dash })
+            val error = resolveError(instance, "com.example.invalid-dash")
+            assertTrue("a malformed dual-track declaration must not silently become MP4", error.contains("流地址被宿主校验拒绝"))
         } finally {
-            generic.close()
+            instance.close()
+        }
+    }
+
+    @Test fun missingOrNullDashObjectRejectsTheDashCandidateButKeepsAnExplicitMp4Fallback() {
+        for (dashIsNull in listOf(false, true)) {
+            val malformedDash = JSONObject()
+                .put("name", "Malformed DASH")
+                .put("format", "dash")
+                .put("url", "https://media.example.net/malformed-as-mp4.mp4")
+            if (dashIsNull) malformedDash.put("dash", JSONObject.NULL)
+            val fallback = JSONObject()
+                .put("name", "MP4 fallback")
+                .put("format", "mp4")
+                .put("url", "https://media.example.net/fallback.mp4")
+            val hlsFallback = JSONObject()
+                .put("name", "HLS fallback")
+                .put("format", "hls")
+                .put("url", "https://media.example.net/fallback.m3u8")
+            val pluginId = "com.example.missing-dash-$dashIsNull"
+            val instance = productionInstance(
+                pluginId,
+                JSONObject().put("streams", JSONArray().put(malformedDash).put(fallback).put(hlsFallback)),
+            )
+            try {
+                val resolved = PluginVideo(instance).resolve(
+                    HGEpisode(1, PluginVideo.epVid(pluginId, "series", "episode")),
+                )
+                assertEquals("malformed DASH must not be accepted as MP4", "https://media.example.net/fallback.mp4", resolved.url)
+                assertEquals(listOf("MP4 fallback", "HLS fallback"), resolved.streams.map { it.quality })
+                assertEquals(listOf(HGStreamKind.mp4Clear, HGStreamKind.hls), resolved.streams.map { it.kind })
+            } finally {
+                instance.close()
+            }
+        }
+    }
+
+    @Test fun genericStructuredDashDoesNotFilterHostOrIpAddressCategories() {
+        val stream = bilibiliDashStream(1080).apply {
+            getJSONObject("dash").getJSONObject("video").put("baseUrl", "https://192.168.1.20/video.m4s")
+            getJSONObject("dash").getJSONObject("audio").put("baseUrl", "https://[::1]/audio.m4s")
+        }
+        val instance = productionInstance("org.community.ip-literal-source", JSONObject().put("streams", JSONArray().put(stream)))
+        try {
+            NetGuard.resolverOverride = { listOf("192.168.1.20") }
+            val result = PluginVideo(instance).resolve(
+                HGEpisode(1, PluginVideo.epVid("org.community.ip-literal-source", "series", "episode")),
+            )
+            assertEquals(HGStreamKind.dash, result.streams.single().kind)
+            assertEquals("https://192.168.1.20/video.m4s", result.streams.single().dash!!.video.url)
+            assertEquals("https://[::1]/audio.m4s", result.streams.single().dash!!.audio.url)
+        } finally {
+            instance.close()
         }
     }
 
@@ -255,11 +327,32 @@ class PluginVideoDashTest {
         }
     }
 
-    @Test fun sharedPluginDurationLimitAcceptsTwoHoursAndTwentyFourHoursOnly() {
+    @Test fun sharedPluginDurationAndBufferLimitsMatchRendererBoundaries() {
         val dashTemplate = JSONObject(fixture().getJSONArray("streams").getJSONObject(0).getJSONObject("dash").toString())
+        assertNotNull("renderer minimum duration is accepted", PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 0.001), skipDns = true))
+        assertNotNull("renderer minimum buffer time is accepted", PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("minBufferTime", 0.001), skipDns = true))
         assertNotNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 7_200.0), skipDns = true))
         assertNotNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 86_400.0), skipDns = true))
         assertNull(PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 86_400.001), skipDns = true))
+        assertNull("sub-millisecond duration is rejected before playback", PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("duration", 0.0005), skipDns = true))
+        assertNull("sub-millisecond buffer time is rejected before playback", PluginVideo.parseDashInfo(JSONObject(dashTemplate.toString()).put("minBufferTime", 0.0005), skipDns = true))
+    }
+
+    @Test fun genericDashParserMatchesMpdCodecAndAddressValidation() {
+        val template = fixture().getJSONArray("streams").getJSONObject(0).getJSONObject("dash")
+        fun copy() = JSONObject(template.toString())
+
+        val incompleteAvc = copy().apply { getJSONObject("video").put("codecs", "avc1") }
+        assertNull("a codec rejected by the MPD renderer is rejected during plugin parsing", PluginVideo.parseDashInfo(incompleteAvc, skipDns = true))
+
+        val opusAudio = copy().apply { getJSONObject("audio").put("codecs", "opus") }
+        assertNotNull("a codec supported by the MPD renderer is accepted by plugin parsing", PluginVideo.parseDashInfo(opusAudio, skipDns = true))
+
+        val fragmentUrl = copy().apply {
+            getJSONObject("video").put("url", "https://video.example.net/video.m4s#fragment")
+            getJSONObject("video").remove("backupUrl")
+        }
+        assertNull("fragmented media URLs cannot pass parsing and fail later during MPD generation", PluginVideo.parseDashInfo(fragmentUrl, skipDns = true))
     }
 
     @Test fun diagnosticsIdentifyVideoAndAudioFailuresWithoutLeakingUrls() {
@@ -285,6 +378,8 @@ class PluginVideoDashTest {
 
         for ((url, reason) in listOf(
             "https://user:secret@audio.example.net/a" to "credentials_present",
+            "https://@audio.example.net/a" to "credentials_present",
+            "https://:@audio.example.net/a" to "credentials_present",
             "https://audio.example.net:8443/a" to "port_not_allowed",
         )) {
             val invalidUrl = copy().apply { getJSONObject("audio").put("url", url) }

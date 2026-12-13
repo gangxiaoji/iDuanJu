@@ -37,9 +37,9 @@ data class Playable(
     val sniffed: Boolean = false,
     /** May lead into the local network. */
     val lan: Boolean = true,
-    /** Strict direct-only media networking is reserved for the structured Bilibili DASH path. */
+    /** Strict direct-only media networking is reserved for validated structured DASH manifests. */
     val strictDash: Boolean = false,
-    /** Stable, address-free candidate provenance for Bilibili structured-DASH diagnostics. */
+    /** Stable, address-free candidate provenance for structured-DASH diagnostics. */
     val dashResolveId: Long? = null,
     val dashStreamIndex: Int? = null,
     val dashVideoRepresentationId: Int? = null,
@@ -91,11 +91,11 @@ object EpisodeCache {
     internal fun md5(s: String): String = java.security.MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(ep: HGEpisode) = ep.vid + "|" + (ep.media?.hashCode() ?: 0)
 
-    internal fun usesBilibiliDashPipeline(vid: String, stream: HGStream): Boolean =
-        PluginVideo.pluginId(vid) == "com.cue.bilibili" && stream.kind == HGStreamKind.dash && stream.dash != null
+    internal fun usesStructuredDashPipeline(vid: String, stream: HGStream): Boolean =
+        PluginVideo.isPlugin(vid) && stream.kind == HGStreamKind.dash && stream.dash != null
 
-    internal fun usesStrictBilibiliDashNetwork(vid: String, stream: HGStream): Boolean =
-        usesBilibiliDashPipeline(vid, stream) && stream.dash?.video?.height == 1080
+    internal fun usesStrictDashNetwork(vid: String, stream: HGStream): Boolean =
+        usesStructuredDashPipeline(vid, stream)
 
     /** Candidate provenance shared by direct playback and prepared/cache opens. */
     internal fun candidateIndexOf(streams: List<HGStream>, selected: HGStream): Int =
@@ -200,7 +200,7 @@ object EpisodeCache {
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
     suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, candidateIndex: Int = -1, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
-        if (usesBilibiliDashPipeline(vid, s)) {
+        if (usesStructuredDashPipeline(vid, s)) {
             return@withContext openDash(vid, s, candidateIndex = candidateIndex)
         }
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
@@ -223,7 +223,8 @@ object EpisodeCache {
         candidateIndex: Int = -1,
     ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
-        val bilibiliDash = usesBilibiliDashPipeline(vid, s)
+        val structuredDash = usesStructuredDashPipeline(vid, s)
+        val bilibiliDash = structuredDash && PluginVideo.pluginId(vid) == "com.cue.bilibili"
         val resolvedCandidateIndex = s.dashCandidateIndex?.takeIf { it >= 0 } ?: candidateIndex.takeIf { it >= 0 } ?: -1
         fun map(track: app.iduanju.core.hongguo.HGDashTrack) = DashMpdTrack(
             id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
@@ -232,7 +233,7 @@ object EpisodeCache {
             initializationRange = track.initializationRange, indexRange = track.indexRange,
         )
         val manifest = DashMpdInfo(dash.duration, dash.minBufferTime, map(dash.video), map(dash.audio))
-        val strictDash = usesStrictBilibiliDashNetwork(vid, s)
+        val strictDash = usesStrictDashNetwork(vid, s)
         val stem = safeName(vid) + "-" + md5(dash.video.url + "|" + dash.audio.url).take(12)
         val target = File(outputDirectory, "$stem.mpd")
         val temporary = File(outputDirectory, "$stem.mpd.part")

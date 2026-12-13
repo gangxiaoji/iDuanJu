@@ -657,8 +657,8 @@ class PlayerSession internal constructor(
                 play(ep, p, startAt)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
+                val attempted = stream?.takeIf { EpisodeCache.usesStructuredDashPipeline(ep.vid, it) }
                 if (PlayerDashDiagnostics.isBilibiliEpisode(ep.vid)) {
-                    val attempted = stream?.takeIf { EpisodeCache.usesBilibiliDashPipeline(ep.vid, it) }
                     val dash = attempted?.dash
                     val candidate = dash?.let {
                         PlayerDashDiagnostics.candidate(
@@ -670,6 +670,8 @@ class PlayerSession internal constructor(
                         PlayerDashDiagnostics.event("player_load_failed", candidate, null, null, resolveId = attempted?.dashResolveId) +
                             " phase=media_load",
                     )
+                } else if (attempted != null) {
+                    android.util.Log.w("IDJ", "structured DASH media load failed")
                 } else {
                     android.util.Log.w("IDJ", "Player media load failed", e)
                 }
@@ -979,8 +981,13 @@ class PlayerSession internal constructor(
         }
         // A late error of the previous episode while the next one is still being resolved.
         if (queued || !mediaReady) return
-        if (isBilibiliStructuredDash()) recordDashDiagnostic("playback_error", errorCode = e.errorCode)
-        else android.util.Log.w("IDJ", "playback error ${e.errorCodeName}", e)
+        if (isBilibiliStructuredDash()) {
+            recordDashDiagnostic("playback_error", errorCode = e.errorCode)
+        } else if (playable?.let { it.kind == MediaKind.Dash && it.strictDash } == true) {
+            android.util.Log.w("IDJ", "structured DASH playback error ${e.errorCodeName}")
+        } else {
+            android.util.Log.w("IDJ", "playback error ${e.errorCodeName}", e)
+        }
         if (live && e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition(); player.prepare(); return
         }
