@@ -438,7 +438,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                             CastShelf(dd.cast, seriesId = activeSid, inset = 24.dp)
                         }
                         if (dd.recommendations.isNotEmpty()) {
-                            RecommendationsShelf(dd.recommendations, dd.seriesId, onOpenSeries, inset = 24.dp, cardWidth = 176.dp)
+                            RecommendationsShelf(dd.recommendations, dd.seriesId, onOpenSeries, inset = 24.dp)
                         }
                     }
                 }
@@ -1592,7 +1592,6 @@ internal fun RecommendationsShelf(
     currentId: String,
     onOpen: (String) -> Unit,
     inset: Dp = 20.dp,
-    cardWidth: Dp = 176.dp,
 ) {
     val c = IdjThemeColors
     val visible = remember(items, currentId) {
@@ -1601,37 +1600,49 @@ internal fun RecommendationsShelf(
     }
     if (visible.isEmpty()) return
     SectionHeader2("相关推荐", "${visible.size} 个视频", inset = inset, modifier = Modifier.padding(top = 24.dp))
-    LazyRow(
-        Modifier.padding(top = 12.dp),
-        contentPadding = PaddingValues(start = inset, end = inset, top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        items(visible, key = { it.seriesId }) { item ->
-            Column(
-                Modifier.width(cardWidth)
-                    .testTag("detail.recommendation.${item.seriesId}")
-                    .pressClick(0.97f, label = item.title) { onOpen(item.seriesId) },
-            ) {
-                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                    PosterArt(item.cover, Modifier.fillMaxSize(), corner = 12.dp)
-                }
-                Text(
-                    item.title,
-                    color = c.text,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 7.dp),
-                )
-                val meta = listOfNotNull(
-                    item.author?.takeIf { it.isNotBlank() },
-                    item.subtitle?.takeIf { it.isNotBlank() },
-                    item.playCount.takeIf { it > 0L }?.let { "${recommendationCountText(it)} 播放" },
-                ).distinct().joinToString(" · ")
-                if (meta.isNotEmpty()) {
-                    Text(meta, color = c.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+    Column(Modifier.fillMaxWidth().padding(horizontal = inset).padding(top = 8.dp)) {
+        visible.forEachIndexed { index, item ->
+            if (index > 0) {
+                Spacer(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val thumbnailWidth = minOf(maxWidth * 0.46f, 220.dp)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .testTag("detail.recommendation.${item.seriesId}")
+                        .pressClick(0.97f, label = item.title) { onOpen(item.seriesId) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.width(thumbnailWidth)
+                            .aspectRatio(16f / 9f)
+                            .testTag("detail.recommendation.thumbnail.${item.seriesId}"),
+                    ) {
+                        PosterArt(item.cover, Modifier.fillMaxSize(), corner = 10.dp)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            item.title,
+                            color = c.text,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 20.sp,
+                        )
+                        item.author?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        val meta = listOfNotNull(
+                            item.subtitle?.takeIf { it.isNotBlank() },
+                            item.playCount.takeIf { it > 0L }?.let { "${recommendationCountText(it)} 播放" },
+                        ).distinct().joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Text(meta, color = c.secondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
