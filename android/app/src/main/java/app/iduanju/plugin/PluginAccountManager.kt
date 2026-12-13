@@ -370,14 +370,23 @@ class PluginAccountManager(ctx: Context) {
         accumulatedMs: Long,
         force: Boolean = false,
     ) {
-        if (!isLoggedIn(pluginId) || seriesId.isEmpty() || episodeNumber <= 0 || positionMs <= 0L) return
         val plugins = IdjApp.instance.plugins
-        if (!plugins.hasCapability(pluginId, "accountReportProgress") && !plugins.hasCapability(pluginId, "account")) return
+        if (!PluginProgressReportPolicy.isEligibleRequest(
+                pluginId = pluginId,
+                loggedIn = isLoggedIn(pluginId),
+                hasReportCapability = plugins.hasCapability(pluginId, "accountReportProgress"),
+                seriesId = seriesId,
+                episodeId = episodeId,
+                episodeNumber = episodeNumber,
+                positionMs = positionMs,
+                accumulatedMs = accumulatedMs,
+            )
+        ) return
         val key = "$pluginId:$seriesId:$episodeId"
         val now = System.currentTimeMillis()
         synchronized(lastReportedAt) {
             val prev = lastReportedAt[key] ?: 0L
-            if (!force && now - prev < REPORT_THROTTLE_MS) return
+            if (PluginProgressReportPolicy.isThrottled(now, prev, force)) return
             lastReportedAt[key] = now
         }
         scope.launch {
@@ -390,7 +399,7 @@ class PluginAccountManager(ctx: Context) {
                         .put("episodeNumber", episodeNumber)
                         .put("positionMs", positionMs)
                         .put("durationMs", durationMs)
-                        .put("accumulatedMs", maxOf(1000L, accumulatedMs)),
+                        .put("accumulatedMs", accumulatedMs),
                     15.0,
                 )
                 val ok = o.optBoolean("ok", false)
@@ -400,7 +409,7 @@ class PluginAccountManager(ctx: Context) {
                     else if (msg.isNotEmpty()) lastSyncNote[pluginId] = "同步未生效（$msg）"
                 }
             } catch (e: Exception) {
-                plugins.log(pluginId, "上报进度失败：${e.message}")
+                plugins.log(pluginId, "上报进度失败（异常类型=${e.javaClass.simpleName}）")
             }
         }
     }

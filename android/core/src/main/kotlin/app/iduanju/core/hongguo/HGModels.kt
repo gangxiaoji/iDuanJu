@@ -72,6 +72,8 @@ data class HGSeriesDetail(
     var blocks: List<HGDetailBlock> = emptyList(),
     /** Optional secondary list items returned by `detail({ mode: "list", items })`. */
     var nestedItems: List<HGSeries> = emptyList(),
+    /** Optional independent video recommendations returned by an idj1 `detail()` response. */
+    var recommendations: List<HGSeries> = emptyList(),
 )
 
 data class HGPage(

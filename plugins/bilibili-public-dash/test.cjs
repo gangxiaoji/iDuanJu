@@ -67,6 +67,7 @@ function mp4FallbackResponse() {
 function makePlugin(dashOverrides = {}) {
   const requests = [];
   const logs = [];
+  const state = { reportRequests: [], reportCode: 0, reportStatus: 200, sessionAvailable: true, csrfAvailable: true, relatedStatus: 200 };
   const host = {
     crypto: { md5: () => SIGNATURE },
     error(code, message) {
@@ -75,15 +76,34 @@ function makePlugin(dashOverrides = {}) {
       return error;
     },
     log(message) { logs.push(String(message)); },
+    cookie: {
+      get(_url, name) {
+        if (name === 'SESSDATA') return state.sessionAvailable ? 'fixture-session-not-a-real-credential' : '';
+        if (name === 'bili_jct') return state.csrfAvailable ? 'fixture-csrf-not-a-real-credential' : '';
+        return '';
+      },
+    },
     http: {
       async get(url) {
         requests.push(String(url));
         const parsed = new URL(url);
         const pathname = parsed.pathname;
         let payload;
-        if (pathname === '/x/web-interface/view') {
+        if (pathname === '/x/web-interface/archive/related') {
+          if (state.relatedStatus !== 200) return { status: state.relatedStatus, body: '' };
+          payload = { code: 0, data: [
+            { aid: 123456, bvid: 'BV1234567890', title: '当前视频应过滤' },
+            { aid: 123457, bvid: 'BV1234567891', title: '相关视频甲', duration: 125, owner: { name: '推荐作者' }, stat: { view: 23456 } },
+            { aid: 123457, bvid: 'BV1234567891', title: '重复视频' },
+            { aid: 123458, bvid: 'BV1234567892', title: '受限视频应过滤', rights: { pay: 1 } },
+            { id: 123459, goto: 'live', title: '直播卡片应过滤' },
+          ] };
+        } else if (pathname === '/x/web-interface/view') {
           payload = { code: 0, data: {
-            pages: [{ cid: 24680, from: 'vupload' }],
+            aid: 123456,
+            bvid: 'BV1234567890',
+            title: '测试视频详情',
+            pages: [{ cid: 24680, page: 1, from: 'vupload' }, { cid: 24681, page: 2, from: 'vupload' }],
             duration: 180,
             rights: {},
           } };
@@ -106,6 +126,10 @@ function makePlugin(dashOverrides = {}) {
         }
         return { status: 200, body: JSON.stringify(payload) };
       },
+      async post(url, body, options = {}) {
+        state.reportRequests.push({ url: String(url), body: { ...body }, options: { ...options } });
+        return { status: state.reportStatus, body: JSON.stringify({ code: state.reportCode, message: 'fixture response' }) };
+      },
     },
   };
 
@@ -113,7 +137,7 @@ function makePlugin(dashOverrides = {}) {
   const executable = source.replace('export default {', 'globalThis.plugin = {');
   assert.notEqual(executable, source, 'expected plugin default export');
   vm.runInContext(executable, context, { filename: 'main.js' });
-  return { plugin: context.plugin, requests, logs };
+  return { plugin: context.plugin, requests, logs, state };
 }
 
 test('DASH quality dedupe keeps first source, records probes, hides signed URLs, and retains MP4 fallback', async () => {
@@ -166,3 +190,53 @@ for (const testCase of [
     assert.doesNotMatch(diagnosticText, /w_rid=|video-from-qn-127\.m4s|audio\.m4s/);
   });
 }
+
+test('detail recommendations are independent, filtered, deduplicated, and failure-safe', async () => {
+  const { plugin, state, requests } = makePlugin();
+  const detail = await plugin.detail({ id: 'BV1234567890' });
+  assert.equal(detail.title, '测试视频详情');
+  assert.deepEqual(Array.from(detail.recommendations, (item) => item.title), ['相关视频甲']);
+  assert.equal(detail.recommendations[0].author, '推荐作者');
+  assert.equal(detail.recommendations[0].remarks, '2:05');
+  assert.match(requests.at(-1), /\/x\/web-interface\/archive\/related\?bvid=BV1234567890/);
+
+  state.relatedStatus = 500;
+  const withoutRelated = await plugin.detail({ id: 'BV1234567890' });
+  assert.equal(withoutRelated.title, '测试视频详情');
+  assert.equal(withoutRelated.recommendations, undefined);
+});
+
+test('UGC progress report sends actual seconds only for verified logged-in pages', async () => {
+  const { plugin, state } = makePlugin();
+  const args = { seriesId: 'BV1234567890', episodeId: '24681', episodeNumber: 2, positionMs: 98765, durationMs: 180000, accumulatedMs: 4500 };
+  const initialCount = state.reportRequests.length;
+
+  assert.equal((await plugin.accountReportProgress({ ...args, accumulatedMs: 999 })).ok, false);
+  assert.equal((await plugin.accountReportProgress({ ...args, seriesId: 'ss99001', episodeId: '777001' })).ok, false);
+  assert.equal((await plugin.accountReportProgress({ ...args, episodeId: '99999', episodeNumber: 3 })).ok, false);
+  assert.equal((await plugin.accountReportProgress({ ...args, episodeNumber: 1 })).ok, false);
+  assert.equal(state.reportRequests.length, initialCount, 'invalid progress, PGC, CID, and page are never submitted');
+
+  assert.equal((await plugin.accountReportProgress(args)).ok, true);
+  assert.deepEqual(state.reportRequests.at(-1).body, {
+    aid: '123456', cid: '24681', progress: '98', platform: 'android', csrf: 'fixture-csrf-not-a-real-credential',
+  });
+  assert.equal(state.reportRequests.at(-1).options.bodyType, 'form');
+
+  state.sessionAvailable = false;
+  assert.equal((await plugin.accountReportProgress(args)).ok, false);
+  assert.equal(state.reportRequests.length, initialCount + 1);
+  state.sessionAvailable = true;
+  state.csrfAvailable = false;
+  assert.equal((await plugin.accountReportProgress(args)).ok, false);
+  assert.equal(state.reportRequests.length, initialCount + 1);
+  state.csrfAvailable = true;
+
+  state.reportCode = -101;
+  assert.match((await plugin.accountReportProgress(args)).message, /登录已失效/);
+  state.reportCode = -111;
+  assert.match((await plugin.accountReportProgress(args)).message, /CSRF 校验失败/);
+  state.reportCode = 0;
+  state.reportStatus = 503;
+  assert.match((await plugin.accountReportProgress(args)).message, /HTTP 503/);
+});

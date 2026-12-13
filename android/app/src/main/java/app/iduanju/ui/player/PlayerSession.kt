@@ -1239,8 +1239,24 @@ class PlayerSession internal constructor(
         val pluginEp = app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
         if (pluginEp != null && pos > 0L) {
             val (pid, rawSid, rawEid) = pluginEp
-            if (!force) IdjApp.instance.pluginAccounts.reportProgressAsync(pid, rawSid, rawEid, ep.ep, pos, dur, watchedMs[0].coerceAtLeast(1500L), force = false)
-            else if (watchedMs[0] >= 1000L) IdjApp.instance.pluginAccounts.reportProgressAsync(pid, rawSid, rawEid, ep.ep, pos, dur, watchedMs[0], force = true)
+            val eligible = app.iduanju.plugin.PluginProgressReportPolicy.shouldReportFromPlayer(
+                pluginId = pid,
+                seriesId = rawSid,
+                episodeId = rawEid,
+                isLive = d.isLive,
+                queued = queued,
+                mediaReady = mediaReady,
+                playerReady = firstFrame || player.playbackState == Player.STATE_READY,
+                isPlaying = player.isPlaying,
+                positionMs = pos,
+                accumulatedMs = watchedMs[0],
+                force = force,
+            )
+            if (eligible) {
+                IdjApp.instance.pluginAccounts.reportProgressAsync(
+                    pid, rawSid, rawEid, ep.ep, pos, dur, watchedMs[0], force = force,
+                )
+            }
         } else if (app.iduanju.data.Catalog.isHongguo(seriesId) && pos > 0L) {
             if (!force) IdjApp.instance.hgWebAccount.reportProgressAsync(seriesId, ep.vid, ep.ep, pos, watchedMs[0].coerceAtLeast(1500L), force = false)
             else if (watchedMs[0] >= 1000L) IdjApp.instance.hgWebAccount.reportProgressAsync(seriesId, ep.vid, ep.ep, pos, watchedMs[0], force = true)

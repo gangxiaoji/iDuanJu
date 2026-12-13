@@ -2,12 +2,12 @@
   "schema": 1,
   "id": "com.cue.bilibili",
   "name": "Bilibili 公开视频（DASH 本地候选）",
-  "version": "0.1.17",
+  "version": "0.1.19",
   "author": {
     "name": "Cue 试作",
     "contact": "本地原型"
   },
-  "description": "本地 QA 候选：映射 Bilibili DASH 视频/音频 representation，并保留 MP4 清晰度回退。",
+  "description": "本地 QA 候选：DASH 视频/音频、UGC 云端播放进度与详情相关推荐。",
   "type": "video",
   "adult": false,
   "minAppVersion": "1.5",
@@ -41,11 +41,12 @@
     "authQrStart",
     "authQrPoll",
     "accountProfile",
-    "accountLogout"
+    "accountLogout",
+    "accountReportProgress"
   ],
   "integrity": {
     "files": {
-      "main.js": "sha256-YX+R+rcEVU/RPb9MKyVkdQ4Ssiaxj8+b1tUnj5kTOcQ="
+      "main.js": "sha256-veyqq26jzVilL5lY0Zw4LxjVIpZkQk3aA8/Mc1rFuug="
     }
   }
 }

@@ -54,6 +54,31 @@ class PluginVideoDashTest {
         }
     }
 
+    @Test fun detailRecommendationsStayIndependentFromNestedListItems() {
+        val output = JSONObject()
+            .put("title", "当前视频详情")
+            .put("mode", "list")
+            .put("items", JSONArray().put(JSONObject().put("id", "nested-1").put("title", "二级列表条目")))
+            .put("recommendations", JSONArray()
+                .put(JSONObject().put("id", "current").put("title", "当前视频"))
+                .put(JSONObject().put("id", "related-1").put("title", "相关推荐甲").put("author", "推荐作者").put("remarks", "2:05").put("playCount", 23456))
+                .put(JSONObject().put("id", "related-1").put("title", "重复推荐"))
+                .put(JSONObject().put("id", "related-2").put("title", "相关推荐乙")))
+        val inst = instance(output)
+        try {
+            val currentSid = PluginVideo.sid("com.cue.bilibili", "current")
+            val detail = PluginVideo(inst).detail(currentSid)
+            assertEquals(listOf("二级列表条目"), detail.nestedItems.map { it.title })
+            assertEquals(listOf("相关推荐甲", "相关推荐乙"), detail.recommendations.map { it.title })
+            assertEquals(PluginVideo.sid("com.cue.bilibili", "related-1"), detail.recommendations.first().seriesId)
+            assertEquals("推荐作者", detail.recommendations.first().author)
+            assertEquals("2:05", detail.recommendations.first().subtitle)
+            assertEquals(23456L, detail.recommendations.first().playCount)
+        } finally {
+            inst.close()
+        }
+    }
+
     @Test fun realLocalCandidateExecutesAndItsDashesPassThroughHostAdapter() {
         val (result, logs) = runLocalCandidate(missingAudio = false)
         val dashes = result.streams.filter { it.kind == HGStreamKind.dash }

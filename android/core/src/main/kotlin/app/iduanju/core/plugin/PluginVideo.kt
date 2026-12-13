@@ -326,6 +326,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             nestedItems = if (PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)) {
                 PluginOut.objs(o.opt("items"), 120).mapNotNull(::series).distinctBy { it.seriesId }
             } else emptyList(),
+            recommendations = PluginOut.objs(o.opt("recommendations"), 40)
+                .mapNotNull(::series)
+                .filterNot { it.seriesId == seriesSid }
+                .distinctBy { it.seriesId },
         )
     }
 

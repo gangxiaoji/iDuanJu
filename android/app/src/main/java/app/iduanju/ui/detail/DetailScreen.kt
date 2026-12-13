@@ -55,6 +55,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -435,6 +436,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                         }
                         if (dd.cast.isNotEmpty()) {
                             CastShelf(dd.cast, seriesId = activeSid, inset = 24.dp)
+                        }
+                        if (dd.recommendations.isNotEmpty()) {
+                            RecommendationsShelf(dd.recommendations, dd.seriesId, onOpenSeries, inset = 24.dp, cardWidth = 176.dp)
                         }
                     }
                 }
@@ -1123,6 +1127,7 @@ private fun DetailBody(
     }
     if (d.relatedSeries.size > 1) RelatedShelf(d.relatedSeries, d.seriesId, onOpenSeries)
     if (d.cast.isNotEmpty()) CastShelf(d.cast, seriesId = sid, inset = 20.dp)
+    if (d.recommendations.isNotEmpty()) RecommendationsShelf(d.recommendations, d.seriesId, onOpenSeries)
 }
 
 @Composable
@@ -1579,6 +1584,64 @@ private fun RelatedShelf(
             }
         }
     }
+}
+
+@Composable
+internal fun RecommendationsShelf(
+    items: List<HGSeries>,
+    currentId: String,
+    onOpen: (String) -> Unit,
+    inset: Dp = 20.dp,
+    cardWidth: Dp = 176.dp,
+) {
+    val c = IdjThemeColors
+    val visible = remember(items, currentId) {
+        items.filter { it.seriesId != currentId && it.title.isNotBlank() }
+            .distinctBy { it.seriesId }
+    }
+    if (visible.isEmpty()) return
+    SectionHeader2("相关推荐", "${visible.size} 个视频", inset = inset, modifier = Modifier.padding(top = 24.dp))
+    LazyRow(
+        Modifier.padding(top = 12.dp),
+        contentPadding = PaddingValues(start = inset, end = inset, top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(visible, key = { it.seriesId }) { item ->
+            Column(
+                Modifier.width(cardWidth)
+                    .testTag("detail.recommendation.${item.seriesId}")
+                    .pressClick(0.97f, label = item.title) { onOpen(item.seriesId) },
+            ) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                    PosterArt(item.cover, Modifier.fillMaxSize(), corner = 12.dp)
+                }
+                Text(
+                    item.title,
+                    color = c.text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 7.dp),
+                )
+                val meta = listOfNotNull(
+                    item.author?.takeIf { it.isNotBlank() },
+                    item.subtitle?.takeIf { it.isNotBlank() },
+                    item.playCount.takeIf { it > 0L }?.let { "${recommendationCountText(it)} 播放" },
+                ).distinct().joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(meta, color = c.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun recommendationCountText(count: Long): String = when {
+    count >= 100_000_000L -> "%.1f亿".format(count / 100_000_000.0)
+    count >= 10_000L -> "%.1f万".format(count / 10_000.0)
+    else -> count.toString()
 }
 
 private data class SwitchSourceCandidate(

@@ -700,6 +700,45 @@ function listItems(rawItems) {
   return out;
 }
 
+function relatedVideoItems(rawItems, currentVideo) {
+  const rows = Array.isArray(rawItems) ? rawItems : [];
+  const currentAid = String(currentVideo && currentVideo.aid || '');
+  const currentBvid = String(currentVideo && currentVideo.bvid || '').toUpperCase();
+  const seen = Object.create(null);
+  const out = [];
+  for (let i = 0; i < rows.length && out.length < 40; i++) {
+    const raw = rows[i];
+    if (!raw || typeof raw !== 'object' || isRestricted(raw)) continue;
+    const aid = String(raw.aid || '');
+    const bvid = String(raw.bvid || raw.bv_id || '').toUpperCase();
+    if (!aid && !bvid) continue;
+    if ((currentAid && aid === currentAid) || (currentBvid && bvid === currentBvid)) continue;
+    const item = toItem(raw);
+    if (!item) continue;
+    const aidKey = aid ? 'aid:' + aid : '';
+    const bvidKey = bvid ? 'bvid:' + bvid : '';
+    const idKey = 'id:' + item.id.toUpperCase();
+    if ((aidKey && seen[aidKey]) || (bvidKey && seen[bvidKey]) || seen[idKey]) continue;
+    if (aidKey) seen[aidKey] = true;
+    if (bvidKey) seen[bvidKey] = true;
+    seen[idKey] = true;
+    const author = cleanText(raw.author || raw.author_name || (raw.owner && raw.owner.name) || (raw.upper && raw.upper.name));
+    const durationSeconds = Number(raw.duration);
+    let durationText = cleanText(raw.duration);
+    if (isFinite(durationSeconds) && durationSeconds >= 0 && Math.floor(durationSeconds) === durationSeconds) {
+      durationText = Math.floor(durationSeconds / 60) + ':' + String(durationSeconds % 60).padStart(2, '0');
+    }
+    const playCount = Number(raw.stat && raw.stat.view);
+    if (author) item.author = author;
+    if (durationText) item.remarks = durationText;
+    if (isFinite(playCount) && playCount >= 0) item.playCount = playCount;
+    const category = cleanText(raw.tname);
+    if (category) item.tags = [category];
+    out.push(item);
+  }
+  return out;
+}
+
 async function getVideo(id) {
   const parsed = videoKey(id);
   return api('/x/web-interface/view?' + parsed.key + '=' + encodeURIComponent(parsed.value));
@@ -761,6 +800,7 @@ export default {
 
   async detail(arg) {
     const id = String((arg && arg.id) || '').trim();
+    const requestKey = videoKey(id);
     const data = await getVideo(id);
     const rawPages = Array.isArray(data.pages) && data.pages.length
       ? data.pages
@@ -786,6 +826,16 @@ export default {
     };
     const cover = safeImageUrl(data.pic);
     if (cover) result.cover = cover;
+    try {
+      const related = await api(
+        '/x/web-interface/archive/related?' + requestKey.key + '=' + encodeURIComponent(requestKey.value),
+        'detail related',
+      );
+      const recommendations = relatedVideoItems(related, data);
+      if (recommendations.length) result.recommendations = recommendations;
+    } catch (e) {
+      logDiagnostic('detail related: unavailable code=' + String(e && e.code || 'unknown').slice(0, 24));
+    }
     return result;
   },
 
@@ -1099,6 +1149,71 @@ export default {
 
   async accountProfile() {
     return profileData();
+  },
+
+  async accountReportProgress(arg) {
+    const seriesId = String(arg && arg.seriesId || '').trim();
+    if (/^ss[1-9][0-9]*$/i.test(seriesId)) {
+      return { ok: false, message: '当前版本暂不支持番剧或影视剧的云端进度同步。' };
+    }
+    let requestKey;
+    try { requestKey = videoKey(seriesId); }
+    catch (e) { return { ok: false, message: '仅支持已验证的 Bilibili 普通投稿视频。' }; }
+    const cid = String(arg && arg.episodeId || '').trim();
+    const episodeNumber = Number(arg && arg.episodeNumber);
+    const positionMs = Number(arg && arg.positionMs);
+    const durationMs = Number(arg && arg.durationMs);
+    const accumulatedMs = Number(arg && arg.accumulatedMs);
+    if (!/^[1-9][0-9]*$/.test(cid) || !isFinite(episodeNumber) || episodeNumber < 1 ||
+        !isFinite(positionMs) || positionMs <= 0 || !isFinite(accumulatedMs) || accumulatedMs < 1000) {
+      return { ok: false, message: '播放尚未达到有效进度上报条件。' };
+    }
+    const sessdata = host.cookie.get(API + '/', 'SESSDATA');
+    if (!sessdata) return { ok: false, message: 'Bilibili 登录已失效，请先重新登录。' };
+    const csrf = host.cookie.get(API + '/', 'bili_jct');
+    if (!csrf) return { ok: false, message: '缺少 Bilibili CSRF 凭据，请重新登录后再试。' };
+    try {
+      const video = await getVideo(seriesId);
+      if (isRestricted(video)) return { ok: false, message: '受限视频不提交云端进度。' };
+      const aid = String(video.aid || '').trim();
+      if (!/^[1-9][0-9]*$/.test(aid)) return { ok: false, message: '视频详情未返回有效 aid。' };
+      const pages = Array.isArray(video.pages) ? video.pages : [];
+      const page = pages.find(function (p) { return String(p && p.cid || '') === cid; });
+      if (pages.length && !page) return { ok: false, message: '分 P 不属于当前视频，未提交进度。' };
+      if (!pages.length && String(video.cid || '') !== cid) return { ok: false, message: '无法验证当前分 P，未提交进度。' };
+      if (page && Number(page.page) > 0 && Number(page.page) !== Math.floor(episodeNumber)) {
+        return { ok: false, message: '分 P 序号与视频详情不匹配，未提交进度。' };
+      }
+      let progress = Math.floor(positionMs / 1000);
+      if (isFinite(durationMs) && durationMs > 0) progress = Math.min(progress, Math.floor(durationMs / 1000));
+      if (progress < 1) return { ok: false, message: '实际播放进度不足 1 秒，未提交。' };
+      const response = await host.http.post(API + '/x/v2/history/report', {
+        aid: aid,
+        cid: cid,
+        progress: String(progress),
+        platform: 'android',
+        csrf: csrf,
+      }, {
+        bodyType: 'form',
+        responseType: 'text',
+        timeout: 15000,
+        headers: API_HEADERS,
+      });
+      const status = Number(response && response.status);
+      if (status !== 200) return { ok: false, message: 'Bilibili 进度接口 HTTP ' + (status || '未知状态') + '。' };
+      let payload;
+      try { payload = typeof response.body === 'string' ? JSON.parse(response.body) : response.body; }
+      catch (e) { return { ok: false, message: 'Bilibili 进度接口响应格式异常。' }; }
+      const code = Number(payload && payload.code);
+      if (code === 0) return { ok: true, message: '已同步 Bilibili 观看进度。' };
+      if (code === -101) return { ok: false, message: 'Bilibili 登录已失效，请重新登录后同步。' };
+      if (code === -111) return { ok: false, message: 'Bilibili CSRF 校验失败，请重新登录后同步。' };
+      return { ok: false, message: 'Bilibili 未接受本次进度（' + (isFinite(code) ? code : '响应无效') + '）。' };
+    } catch (e) {
+      const code = String(e && e.code || '');
+      if (code === 'E_LOGIN_REQUIRED') return { ok: false, message: 'Bilibili 登录已失效，请重新登录后同步。' };
+      return { ok: false, message: 'Bilibili 进度同步失败，请稍后重试。' };
+    }
   },
 
   async accountLogout() {
