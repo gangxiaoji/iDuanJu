@@ -173,7 +173,7 @@ internal fun CenterTransport(session: PlayerSession, dims: PlayerDimens, visible
 @Composable
 internal fun BottomConsole(
     session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, label: String, enabled: Boolean, seekPreview: SeekPreviewState, backdrop: GlassBackdropState?,
-    alpha: () -> Float, canToggleOrientation: Boolean, onOrientation: () -> Unit, modifier: Modifier = Modifier,
+    alpha: () -> Float, canToggleOrientation: Boolean, onOrientation: () -> Unit, inline: Boolean = false, fullscreen: Boolean = false, modifier: Modifier = Modifier,
 ) {
     val d = session.detail
     Column(modifier.navigationBarsPadding().padding(horizontal = dims.pad).padding(bottom = if (dims.wide) 16.dp else 10.dp)
@@ -199,9 +199,9 @@ internal fun BottomConsole(
             .then(if (dims.wide) Modifier.glassSurface(RoundedCornerShape(26.dp), backdrop = backdrop, dark = true, base = PlayerGlass, shadowRadius = 16.dp, fallbackAlpha = 0.44f)
                 .padding(horizontal = 16.dp, vertical = 10.dp) else Modifier.padding(horizontal = 4.dp))
             // swallow taps on the console background so they never toggle the HUD underneath
-            .pointerInput(Unit) { detectTapGestures { } }) {
+        .pointerInput(Unit) { detectTapGestures { } }) {
             if (session.live) {
-                LiveControls(session, ui, dims, enabled, canToggleOrientation, onOrientation)
+                LiveControls(session, ui, dims, enabled, canToggleOrientation, onOrientation, inline, fullscreen)
             } else if (dims.wide) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -220,7 +220,11 @@ internal fun BottomConsole(
                     PlayerTimeBar(session.clock, dims.tablet, seekPreview, Modifier.weight(1f)) { if (!ui.locked) { session.seekTo(it); ui.showChrome = true } }
                     if (canToggleOrientation) {
                         Spacer(Modifier.width(if (dims.tablet) 12.dp else 8.dp))
-                        HudIcon(if (dims.landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen, if (dims.landscape) "退出全屏" else "横屏全屏", onOrientation)
+                        HudIcon(
+                            if (fullscreen || (!inline && dims.landscape)) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                            when { fullscreen -> "退出全屏"; inline -> "全屏"; dims.landscape -> "退出全屏"; else -> "横屏全屏" },
+                            onOrientation,
+                        )
                     }
                 }
                 if (session.channelList) ReplayControls(session, ui, dims, enabled) else VodControls(session, ui, dims, enabled)
@@ -233,7 +237,7 @@ internal fun BottomConsole(
                 if (session.channelList) {
                     ReplayControls(session, ui, dims, enabled)
                 } else {
-                    PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation)
+                    PortraitDock(session, ui, enabled, canToggleOrientation, onOrientation, inline, fullscreen)
                 }
             }
         }
@@ -252,7 +256,7 @@ internal fun portraitEpisodePillText(queued: Boolean, epIndex: Int, episodeEp: I
 
 /** Airy 44 dp portrait dock: Play/Pause + Episode pill on left; Speed pill + Danmaku + Fullscreen on right. */
 @Composable
-private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit) {
+private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit, inline: Boolean, fullscreen: Boolean) {
     val activeSpeed = if (session.holdLocked) session.holdSpeed else session.speed
     val speedActive = ui.panel == PlayerPanel.Speed || activeSpeed != 1f
     val dm = session.danmakuCapable
@@ -284,6 +288,8 @@ private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean,
             }
         },
         onOrientation = onOrientation,
+        fullscreen = fullscreen,
+        fullscreenLabel = if (inline) "全屏" else "横屏全屏",
     )
 }
 
@@ -305,6 +311,8 @@ internal fun PortraitDockRow(
     onDanmaku: () -> Unit,
     onOrientation: () -> Unit,
     modifier: Modifier = Modifier,
+    fullscreen: Boolean = false,
+    fullscreenLabel: String = "横屏全屏",
 ) {
     val pc = IdjDarkColors
     Row(modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -372,8 +380,8 @@ internal fun PortraitDockRow(
         )
         if (canToggleOrientation) {
             CircleBtn(
-                icon = Icons.Filled.Fullscreen,
-                label = "横屏全屏",
+                icon = if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                label = if (fullscreen) "退出全屏" else fullscreenLabel,
                 enabled = enabled,
                 size = 38.dp,
                 iconSize = 21.dp,

@@ -547,7 +547,6 @@ fun RootScreen(initialRoute: String? = null) {
                                 DetailScreen(
                                     seriesId = sid,
                                     onBack = { nav.popBackStack() },
-                                    onPlay = { s, ep -> nav.navigate(Routes.player(s, ep)) },
                                     onOpenSeries = { nav.navigate(Routes.detail(it)) },
                                 )
                             }
