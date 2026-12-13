@@ -11,10 +11,11 @@ class AppReleaseTest {
         draft: Boolean = false,
         repo: String = AppRelease.REPO,
         assetName: String? = null,
+        releaseName: String = "iDuanJu 独立版 $tag",
     ): String {
         val version = AppRelease.parseVersion(tag)?.joinToString(".") ?: "invalid"
         val name = assetName ?: "iDuanJu-$version-android.apk"
-        return """{"tag_name":"$tag","name":"n $tag","draft":$draft,"prerelease":true,
+        return """{"tag_name":"$tag","name":"$releaseName","draft":$draft,"prerelease":true,
             "body":"### 修复\n- **a**\n\n### 校验\n```\nSHA256 x\n```","html_url":"https://github.com/$repo/releases/tag/$tag",
             "assets":[${if (apk) """{"name":"$name","size":123,"digest":"sha256:ABCD","browser_download_url":"https://github.com/$repo/releases/download/$tag/$name"}""" else """{"name":"x.ipa"}"""}]}"""
     }
@@ -32,6 +33,7 @@ class AppReleaseTest {
     @Test fun picksNewestExactIndependentAndroidReleaseOnly() {
         val json = "[" + listOf(
             rel("v1.5b3-45d3971", apk = false),
+            rel("v1.5.99-android", releaseName = "iDuanJu Android 1.5.99"),
             rel("v1.5.3-android"),
             rel("v1.5.10-android", apk = false),
             rel("v1.6.0-android", draft = true),
@@ -52,6 +54,7 @@ class AppReleaseTest {
             rel("v1.0.24-release", repo = "my-name-is-alan/iDuanJu"),
             rel("v1.0.24-release-android", repo = "my-name-is-alan/iDuanJu"),
             rel("v1.0.25-android", repo = "my-name-is-alan/iDuanJu"),
+            rel("v1.0.28-android", releaseName = "iDuanJu Android 1.0.28"),
             rel("v1.0.26-android", assetName = "iDuanJu-1.0.26-android.apk"),
             rel("v1.0.27-android", assetName = "iDuanJu-1.0.27-release-android.apk"),
             rel("v1.0.23-android"),

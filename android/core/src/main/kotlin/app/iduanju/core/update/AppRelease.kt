@@ -24,7 +24,7 @@ data class AppRelease(
         val match = ANDROID_TAG.matchEntire(tag) ?: return false
         val tagVersion = parseVersion(match.groupValues[1]) ?: return false
         val expectedName = "iDuanJu-${tagVersion.joinToString(".")}-android.apk"
-        return version == tagVersion && apkName == expectedName &&
+        return name.contains("独立版") && version == tagVersion && apkName == expectedName &&
             htmlUrl == "https://github.com/$REPO/releases/tag/$tag" &&
             apkUrl == "https://github.com/$REPO/releases/download/$tag/$expectedName"
     }
