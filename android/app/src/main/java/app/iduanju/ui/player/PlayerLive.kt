@@ -152,7 +152,10 @@ internal fun LiveProgramLine(session: PlayerSession, modifier: Modifier = Modifi
 
 /** Live console: 频道 · 线路 · 画面 · 音轨字幕 (no time line, speed or auto-next). */
 @Composable
-internal fun LiveControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit) {
+internal fun LiveControls(
+    session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, enabled: Boolean, canToggleOrientation: Boolean, onOrientation: () -> Unit,
+    inline: Boolean = false, fullscreen: Boolean = false,
+) {
     val n = session.streams.size
     val i = session.streams.indexOfFirst { it.streamId == session.stream?.streamId }
     val lineValue = if (n > 1 && i >= 0) "${i + 1}/$n" else null
@@ -166,14 +169,22 @@ internal fun LiveControls(session: PlayerSession, ui: PlayerUi, dims: PlayerDime
         LandChip(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, enabled && n > 0) { if (n > 1) ui.toggle(PlayerPanel.Quality) else session.retry() }
         LandChip(Icons.Filled.AspectRatio, "画面", if (ui.fill) "铺满" else "适应", ui.fill, enabled) { ui.applyFill(!ui.fill) }
         LandChip(Icons.Filled.ClosedCaption, "音轨字幕", null, ui.panel == PlayerPanel.Tracks, enabled) { ui.toggle(PlayerPanel.Tracks) }
-        if (canToggleOrientation) HudIcon(Icons.Filled.FullscreenExit, "退出全屏", onOrientation)
+        if (canToggleOrientation) HudIcon(
+            if (fullscreen || (!inline && dims.landscape)) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+            when { fullscreen -> "退出全屏"; inline -> "全屏"; dims.landscape -> "退出全屏"; else -> "全屏" },
+            onOrientation,
+        )
     } else Row(Modifier.fillMaxWidth()) {
         ActionBtn(Icons.AutoMirrored.Filled.FormatListBulleted, "频道", null, ui.panel == PlayerPanel.Channels, false, enabled) { openChannels() }
         if (guide) ActionBtn(Icons.Filled.EventNote, "节目单", null, ui.panel == PlayerPanel.Guide, false, enabled) { ui.toggle(PlayerPanel.Guide) }
         ActionBtn(Icons.Filled.SwapHoriz, "线路", lineValue, ui.panel == PlayerPanel.Quality, false, enabled && n > 0) { if (n > 1) ui.toggle(PlayerPanel.Quality) else session.retry() }
         ActionBtn(Icons.Filled.AspectRatio, "画面", if (ui.fill) "铺满" else "适应", false, ui.fill, enabled) { ui.applyFill(!ui.fill) }
-        ActionBtn(Icons.Filled.ClosedCaption, "音轨字幕", null, ui.panel == PlayerPanel.Tracks, false, enabled) { ui.toggle(PlayerPanel.Tracks) }
-        if (canToggleOrientation) ActionBtn(Icons.Filled.Fullscreen, "全屏", null, false, false, enabled, onOrientation)
+        ActionBtn(Icons.Filled.ClosedCaption, "音轨字幕", null, false, false, enabled) { ui.toggle(PlayerPanel.Tracks) }
+        if (canToggleOrientation) ActionBtn(
+            if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+            if (fullscreen) "退出全屏" else "全屏",
+            null, false, false, enabled, onOrientation,
+        )
     }
 }
 

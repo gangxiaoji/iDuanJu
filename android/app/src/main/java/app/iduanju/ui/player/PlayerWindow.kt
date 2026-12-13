@@ -221,7 +221,7 @@ internal fun PlayerWindowEffects(
     }
     // Awake only while frames play or the next episode is about to.
     val awake = session.playing || (session.error == null && session.status.isNotEmpty() && session.detail != null)
-    LaunchedEffect(awake) { keepScreenOn(activity, awake) }
+    LaunchedEffect(awake, embedded) { keepScreenOn(activity, awake) }
     // Wide colour gamut for SDR→HDR / native HDR. Not COLOR_MODE_HDR: on a TextureView that would dim the Compose
     // overlays and break the getBitmap() ambient readback. SDR→HDR additionally lifts the window backlight (+0.22 over
     // the user's system brightness, clamped to 0.45..1.0) so the shader's inverse tone mapping reads as a real gain.

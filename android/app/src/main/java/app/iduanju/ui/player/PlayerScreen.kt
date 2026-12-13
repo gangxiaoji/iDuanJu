@@ -2,6 +2,7 @@ package app.iduanju.ui.player
 
 import android.app.Activity
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,10 +24,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import app.iduanju.BuildConfig
 import app.iduanju.PipHost
 import app.iduanju.ui.UiEvidence
@@ -87,6 +95,8 @@ private fun PlayerContent(
 
     val session = remember(seriesId, queue?.player) { PlayerSession(ctx.applicationContext, seriesId, startEp, queue, scope, startLineId = lineId) }
     val ui = remember(seriesId) { PlayerUi(ctx.applicationContext) }
+    var inlineFullscreen by remember(seriesId) { mutableStateOf(false) }
+    var restoreManualLandscape by remember(seriesId) { mutableStateOf<Boolean?>(null) }
     val enhance = remember(session) { EnhanceState(ctx.applicationContext, session) }
     val nextDrama = remember(session) { NextDramaController(ctx.applicationContext, session) }
     val hud = remember { GestureHud() }
@@ -94,9 +104,31 @@ private fun PlayerContent(
     val pip = remember(session, activity) { PlayerPip(ctx, activity, session, ui) }
     val switchSeries by rememberUpdatedState(onSwitchSeries)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(Unit) {
-        if (!inline) app.iduanju.IdjApp.instance.musicPlayer.enterImmersive("video")
-        onDispose { if (!inline) app.iduanju.IdjApp.instance.musicPlayer.leaveImmersive("video") }
+    val enterInlineFullscreen = {
+        if (inline && !inlineFullscreen) {
+            restoreManualLandscape = ui.manualLandscape
+            ui.panel = null
+            ui.channelDrawer = false
+            ui.showChrome = true
+            inlineFullscreen = true
+            val portraitMedia = isPortraitMedia(session)
+            setLandscape(activity, ui, !portraitMedia, lockPortraitAutoRotate = !dims.tablet && portraitMedia)
+        }
+    }
+    val exitInlineFullscreen = {
+        if (inlineFullscreen) {
+            inlineFullscreen = false
+            ui.manualLandscape = restoreManualLandscape
+            restoreManualLandscape = null
+            ui.showChrome = true
+            ui.panel = null
+            ui.channelDrawer = false
+        }
+    }
+    DisposableEffect(inline, inlineFullscreen) {
+        val immersive = !inline || inlineFullscreen
+        if (immersive) app.iduanju.IdjApp.instance.musicPlayer.enterImmersive("video")
+        onDispose { if (immersive) app.iduanju.IdjApp.instance.musicPlayer.leaveImmersive("video") }
     }
     DisposableEffect(session, lifecycleOwner, activity) {
         session.beforePrepare = { enhance.sync(activity); enhance.install() }
@@ -140,7 +172,8 @@ private fun PlayerContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(inPip) { if (!inPip) session.syncPlayingState() }
-    PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet, embedded = inline)
+    PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet, embedded = inline && !inlineFullscreen)
+    BackHandler(enabled = inlineFullscreen, onBack = exitInlineFullscreen)
     PlayerMediaSessionEffects(session, ctx, label)
     if (!inline) pip.Effects(inPip)
     nextDrama.Effects(paused = ui.panel != null)
@@ -164,8 +197,9 @@ private fun PlayerContent(
     // Live streams do not expose playback speed controls.
     LaunchedEffect(session.live) { if (session.live && ui.panel == PlayerPanel.Speed) ui.panel = null }
 
+    val stageInline = inline && !inlineFullscreen
     val padCapable = !inline && !inPip && dims.tablet && dims.landscape && metrics.widthDp >= 840 && !session.channelList && isPortraitMedia(session) && session.detail != null
-    val playerStage: @Composable (Modifier) -> Unit = { stageModifier -> PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, inline, onBack, { pip.enter() }, onSwitchSeries, {
+    val playerStage: @Composable (Modifier) -> Unit = { stageModifier -> PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, stageInline, if (inlineFullscreen) exitInlineFullscreen else onBack, { pip.enter() }, onSwitchSeries, {
             val text = if (session.channelList) session.episode?.title.orEmpty() else session.detail?.title.orEmpty()
             if (text.isNotEmpty()) {
                 // 泛型 getSystemService(Class) 是 API 23 才有的，Android 5 上要用字符串版本
@@ -173,7 +207,8 @@ private fun PlayerContent(
                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("title", text))
                 session.hint = if (session.channelList) "已复制频道名" else "已复制剧名"
             }
-        }, stageModifier) }
+        }, stageModifier, inlinePlayer = inline, inlineFullscreen = inlineFullscreen,
+        onToggleFullscreen = { if (inlineFullscreen) exitInlineFullscreen() else enterInlineFullscreen() }) }
     if (inline) {
         val ratio = session.videoAspect.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.45f, 2.4f)
             ?: if (isPortraitMedia(session)) 9f / 16f else 16f / 9f
@@ -181,7 +216,19 @@ private fun PlayerContent(
             modifier.fillMaxWidth().aspectRatio(ratio).background(Color.Black).clipToBounds()
                 .testTag("player.inline.surface.$seriesId"),
         ) {
-            playerStage(Modifier.fillMaxSize())
+            if (!inlineFullscreen) playerStage(Modifier.fillMaxSize())
+        }
+        if (inlineFullscreen) {
+            Dialog(
+                onDismissRequest = exitInlineFullscreen,
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
+            ) {
+                FullscreenDialogWindowEffects()
+                Box(Modifier.fillMaxSize().background(Color.Black).testTag("player.inline.fullscreen.$seriesId")) {
+                    // The dialog only moves the stage; PlayerContent and its PlayerSession stay mounted underneath.
+                    playerStage(Modifier.fillMaxSize())
+                }
+            }
         }
     } else {
         Row(modifier.fillMaxSize().background(Color.Black)) {
@@ -198,9 +245,26 @@ private fun Activity?.isInPipMode(): Boolean {
 }
 
 @Composable
+private fun FullscreenDialogWindowEffects() {
+    val view = LocalView.current
+    androidx.compose.runtime.SideEffect {
+        (view.parent as? DialogWindowProvider)?.window?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerStage(
     session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, hud: GestureHud, seekPreview: SeekPreviewState, dims: PlayerDimens,
     inPip: Boolean, label: String, activity: Activity?, padCapable: Boolean, inline: Boolean, onBack: () -> Unit, onPip: () -> Unit, onSwitchSeries: (String) -> Unit, onCopyTitle: () -> Unit, modifier: Modifier,
+    inlinePlayer: Boolean = inline, inlineFullscreen: Boolean = false, onToggleFullscreen: () -> Unit = {},
 ) {
     BoxWithConstraints(modifier.background(Color.Black).clipToBounds()) {
         val aspect = if (constraints.maxHeight > 0) constraints.maxWidth.toFloat() / constraints.maxHeight else 0.5625f
@@ -240,9 +304,14 @@ private fun PlayerStage(
             if (!inline && !ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
             if (!ui.locked && ui.panel != PlayerPanel.Danmaku) BottomConsole(
                 session, ui, dims, label, chromeOn, seekPreview, backdrop, alpha,
-                // A tablet held in landscape has nothing to exit; only offer the toggle where it can act.
-                canToggleOrientation = !inline && canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape),
-                onOrientation = { setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session)) },
+                // Embedded playback enters a same-session fullscreen window; fullscreen playback exits back to detail.
+                canToggleOrientation = inlinePlayer || inlineFullscreen || (!inline && canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape)),
+                onOrientation = {
+                    if (inlinePlayer || inlineFullscreen) onToggleFullscreen()
+                    else setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session))
+                },
+                inline = inlinePlayer,
+                fullscreen = inlineFullscreen,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
