@@ -60,6 +60,23 @@ internal class PlayerDimens(val metrics: LayoutMetrics) {
     val side: Dp get() = if (tablet) 48.dp else 44.dp
 }
 
+internal enum class PlayerChromeProfile(val densityScale: Float) {
+    Standard(1f), CompactInline(0.82f),
+}
+
+/** Shrink chrome only in a bounded, horizontal inline video; fullscreen and portrait keep the standard profile. */
+internal fun playerChromeProfile(
+    inlinePlayer: Boolean,
+    fullscreen: Boolean,
+    aspectRatio: Float,
+    widthDp: Float,
+    heightDp: Float,
+): PlayerChromeProfile = if (
+    inlinePlayer && !fullscreen && aspectRatio.isFinite() && aspectRatio >= 1.5f &&
+    widthDp.isFinite() && widthDp > 0f && widthDp <= 640f &&
+    heightDp.isFinite() && heightDp > 0f && heightDp <= 360f
+) PlayerChromeProfile.CompactInline else PlayerChromeProfile.Standard
+
 /** A tablet already in sensor landscape has nothing to exit; phones and portrait layouts always expose the toggle. */
 internal fun canTogglePlayerOrientation(tablet: Boolean, landscape: Boolean, manualLandscape: Boolean?): Boolean =
     !(tablet && landscape && manualLandscape != true)

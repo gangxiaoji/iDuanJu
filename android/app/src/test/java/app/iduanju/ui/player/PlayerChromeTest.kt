@@ -27,6 +27,17 @@ class PlayerChromeTest {
     }
 
     @Test
+    fun compactChromeAppliesOnlyToSmallHorizontalInlineWindow() {
+        assertEquals(PlayerChromeProfile.CompactInline, playerChromeProfile(true, false, 16f / 9f, 393f, 221f))
+        assertEquals(0.82f, PlayerChromeProfile.CompactInline.densityScale)
+        assertEquals(PlayerChromeProfile.Standard, playerChromeProfile(true, false, 9f / 16f, 221f, 393f))
+        assertEquals(PlayerChromeProfile.Standard, playerChromeProfile(true, true, 16f / 9f, 393f, 221f))
+        assertEquals(PlayerChromeProfile.Standard, playerChromeProfile(false, false, 16f / 9f, 393f, 221f))
+        assertEquals(PlayerChromeProfile.Standard, playerChromeProfile(true, false, 16f / 9f, 800f, 450f))
+        assertEquals(PlayerChromeProfile.Standard, playerChromeProfile(true, false, 1.4f, 393f, 280f))
+    }
+
+    @Test
     fun playerOrientationUsesFixedLandscapeAndPortraitPhoneDefault() {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, defaultAppOrientation(smallestScreenWidthDp = 412))
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, defaultAppOrientation(smallestScreenWidthDp = 600))

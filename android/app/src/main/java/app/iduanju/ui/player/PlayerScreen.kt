@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -269,6 +270,11 @@ private fun PlayerStage(
     BoxWithConstraints(modifier.background(Color.Black).clipToBounds()) {
         val aspect = if (constraints.maxHeight > 0) constraints.maxWidth.toFloat() / constraints.maxHeight else 0.5625f
         val height = constraints.maxHeight.toFloat()
+        val chromeProfile = playerChromeProfile(inlinePlayer, inlineFullscreen, aspect, maxWidth.value, maxHeight.value)
+        val baseDensity = LocalDensity.current
+        val chromeDensity = remember(baseDensity, chromeProfile) {
+            Density(baseDensity.density * chromeProfile.densityScale, baseDensity.fontScale)
+        }
         // Never wrap live video + danmaku in a full-screen offscreen backdrop; player chrome uses smoked translucent surfaces.
         val backdrop: GlassBackdropState? = null
         Box(Modifier.fillMaxSize()) {
@@ -290,56 +296,60 @@ private fun PlayerStage(
         if (inPip) return@BoxWithConstraints
 
         PlayerStatus(session, backdrop)
-        hud.Overlay(true, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = if (dims.landscape) 54.dp else 62.dp))
+        CompositionLocalProvider(LocalDensity provides chromeDensity) {
+            Box(Modifier.fillMaxSize()) {
+                hud.Overlay(true, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = if (dims.landscape) 54.dp else 62.dp))
 
-        val chromeOn = ui.showChrome && !ui.locked
-        val fade = animateFloatAsState(if (ui.showChrome || ui.panel != null) 1f else 0f, DS.panel(), label = "chrome")
-        val alpha = { fade.value }
-        // Composed only while visible or fading, so a hidden HUD costs nothing.
-        val present by remember { derivedStateOf { fade.value > 0.005f } }
-        if (present) {
-            val locked by rememberUpdatedState(ui.locked)
-            val danmakuOpen by rememberUpdatedState(ui.panel == PlayerPanel.Danmaku)
-            ChromeScrims({ if (locked) 0f else fade.value }, { if (locked || danmakuOpen) 0f else fade.value }, dims)
-            if (!inline && !ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
-            if (!ui.locked && ui.panel != PlayerPanel.Danmaku) BottomConsole(
-                session, ui, dims, label, chromeOn, seekPreview, backdrop, alpha,
-                // Embedded playback enters a same-session fullscreen window; fullscreen playback exits back to detail.
-                canToggleOrientation = inlinePlayer || inlineFullscreen || (!inline && canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape)),
-                onOrientation = {
-                    if (inlinePlayer || inlineFullscreen) onToggleFullscreen()
-                    else setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session))
-                },
-                inline = inlinePlayer,
-                fullscreen = inlineFullscreen,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-        // Lock on the left edge (landscape / tablet); while locked it is the only control (kept even if the device
-        // rotated to phone portrait while locked, so it can always be undone).
-        if (!inline && (dims.wide || ui.locked) && ui.panel == null && present) Box(Modifier.align(Alignment.CenterStart).padding(start = dims.pad).graphicsLayer { this.alpha = fade.value }) {
-            CircleBtn(if (ui.locked) Icons.Filled.Lock else Icons.Filled.LockOpen, if (ui.locked) "解锁" else "锁屏", ui.showChrome, dims.button, dims.buttonIcon,
-                tint = if (ui.locked) IdjDarkColors.accent else Color.White) {
-                ui.locked = !ui.locked
-                ui.showChrome = true
-                session.hint = if (ui.locked) "已锁定屏幕" else "已解锁"
+                val chromeOn = ui.showChrome && !ui.locked
+                val fade = animateFloatAsState(if (ui.showChrome || ui.panel != null) 1f else 0f, DS.panel(), label = "chrome")
+                val alpha = { fade.value }
+                // Composed only while visible or fading, so a hidden HUD costs nothing.
+                val present by remember { derivedStateOf { fade.value > 0.005f } }
+                if (present) {
+                    val locked by rememberUpdatedState(ui.locked)
+                    val danmakuOpen by rememberUpdatedState(ui.panel == PlayerPanel.Danmaku)
+                    ChromeScrims({ if (locked) 0f else fade.value }, { if (locked || danmakuOpen) 0f else fade.value }, dims)
+                    if (!inline && !ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
+                    if (!ui.locked && ui.panel != PlayerPanel.Danmaku) BottomConsole(
+                        session, ui, dims, label, chromeOn, seekPreview, backdrop, alpha,
+                        // Embedded playback enters a same-session fullscreen window; fullscreen playback exits back to detail.
+                        canToggleOrientation = inlinePlayer || inlineFullscreen || (!inline && canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape)),
+                        onOrientation = {
+                            if (inlinePlayer || inlineFullscreen) onToggleFullscreen()
+                            else setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session))
+                        },
+                        inline = inlinePlayer,
+                        fullscreen = inlineFullscreen,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+                // Lock on the left edge (landscape / tablet); while locked it is the only control (kept even if the device
+                // rotated to phone portrait while locked, so it can always be undone).
+                if (!inline && (dims.wide || ui.locked) && ui.panel == null && present) Box(Modifier.align(Alignment.CenterStart).padding(start = dims.pad).graphicsLayer { this.alpha = fade.value }) {
+                    CircleBtn(if (ui.locked) Icons.Filled.Lock else Icons.Filled.LockOpen, if (ui.locked) "解锁" else "锁屏", ui.showChrome, dims.button, dims.buttonIcon,
+                        tint = if (ui.locked) IdjDarkColors.accent else Color.White) {
+                        ui.locked = !ui.locked
+                        ui.showChrome = true
+                        session.hint = if (ui.locked) "已锁定屏幕" else "已解锁"
+                    }
+                }
+                val ready = session.status.isEmpty() && session.error == null && session.firstFrame
+                CenterTransport(
+                    session,
+                    dims,
+                    ui.showChrome && ready && !session.centerSuppressed && !ui.locked && ui.panel == null && !ui.channelDrawer && !nextDrama.countdownOn && !session.holding,
+                    backdrop,
+                    Modifier.align(Alignment.Center),
+                )
+                // Immersive playback stays completely clean; timeline is shown only when full controls are visible.
+                // Floating seek-bar thumbnail above the thumb while scrubbing; draw-only, no touches.
+                if (!session.live) SeekPreviewOverlay(state = seekPreview, extractor = session.seekExtractor, durationProvider = { session.clock.dur },
+                    coverUrl = session.detail?.cover.orEmpty(), portraitVideo = isPortraitMedia(session))
+                nextDrama.CountdownCard(!ui.locked, ui.panel != null, backdrop, Modifier.align(Alignment.Center).padding(horizontal = 24.dp))
+                if (session.channelList) ChannelDrawer(session, ui, dims, ui.channelDrawer && !ui.locked, backdrop, Modifier.align(Alignment.CenterEnd))
+                PanelHost(session, ui, enhance, nextDrama, dims, inPip, null, onSwitchSeries, onCopyTitle)
             }
         }
-        val ready = session.status.isEmpty() && session.error == null && session.firstFrame
-        CenterTransport(
-            session,
-            dims,
-            ui.showChrome && ready && !session.centerSuppressed && !ui.locked && ui.panel == null && !ui.channelDrawer && !nextDrama.countdownOn && !session.holding,
-            backdrop,
-            Modifier.align(Alignment.Center),
-        )
-        // Immersive playback stays completely clean; timeline is shown only when full controls are visible.
-        // Floating seek-bar thumbnail above the thumb while scrubbing; draw-only, no touches.
-        if (!session.live) SeekPreviewOverlay(state = seekPreview, extractor = session.seekExtractor, durationProvider = { session.clock.dur },
-            coverUrl = session.detail?.cover.orEmpty(), portraitVideo = isPortraitMedia(session))
-        nextDrama.CountdownCard(!ui.locked, ui.panel != null, backdrop, Modifier.align(Alignment.Center).padding(horizontal = 24.dp))
-        if (session.channelList) ChannelDrawer(session, ui, dims, ui.channelDrawer && !ui.locked, backdrop, Modifier.align(Alignment.CenterEnd))
-        PanelHost(session, ui, enhance, nextDrama, dims, inPip, null, onSwitchSeries, onCopyTitle)
     }
 }
 
