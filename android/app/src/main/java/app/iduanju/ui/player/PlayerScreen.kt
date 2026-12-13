@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,11 +48,36 @@ import kotlinx.coroutines.delay
 @Composable
 fun PlayerScreen(seriesId: String, startEp: Int, onBack: () -> Unit, queue: VideoQueueSession? = null, onSwitchSeries: (String) -> Unit = {}) {
     // The player is dark in both themes.
-    IdjTheme(dark = true) { PlayerContent(seriesId, startEp, onBack, queue, onSwitchSeries) }
+    IdjTheme(dark = true) {
+        PlayerContent(seriesId, startEp, onBack, queue, onSwitchSeries, inline = false, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** Same playback engine in a bounded detail-page surface; it never takes over orientation or system bars. */
+@Composable
+fun InlinePlayer(
+    seriesId: String,
+    startEp: Int,
+    lineId: String? = null,
+    modifier: Modifier = Modifier,
+    onSwitchSeries: (String) -> Unit = {},
+) {
+    IdjTheme(dark = true) {
+        PlayerContent(seriesId, startEp, onBack = {}, queue = null, onSwitchSeries = onSwitchSeries, inline = true, lineId = lineId, modifier = modifier)
+    }
 }
 
 @Composable
-private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, queue: VideoQueueSession?, onSwitchSeries: (String) -> Unit) {
+private fun PlayerContent(
+    seriesId: String,
+    startEp: Int,
+    onBack: () -> Unit,
+    queue: VideoQueueSession?,
+    onSwitchSeries: (String) -> Unit,
+    inline: Boolean,
+    lineId: String? = null,
+    modifier: Modifier = Modifier,
+) {
     val ctx = LocalContext.current
     val activity = ctx as? Activity
     val scope = rememberCoroutineScope()
@@ -59,7 +85,7 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     val dims = remember(metrics) { PlayerDimens(metrics) }
     val inPip by PipHost.isInPip
 
-    val session = remember(seriesId, queue?.player) { PlayerSession(ctx.applicationContext, seriesId, startEp, queue, scope) }
+    val session = remember(seriesId, queue?.player) { PlayerSession(ctx.applicationContext, seriesId, startEp, queue, scope, startLineId = lineId) }
     val ui = remember(seriesId) { PlayerUi(ctx.applicationContext) }
     val enhance = remember(session) { EnhanceState(ctx.applicationContext, session) }
     val nextDrama = remember(session) { NextDramaController(ctx.applicationContext, session) }
@@ -69,8 +95,8 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     val switchSeries by rememberUpdatedState(onSwitchSeries)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(Unit) {
-        app.iduanju.IdjApp.instance.musicPlayer.enterImmersive("video")
-        onDispose { app.iduanju.IdjApp.instance.musicPlayer.leaveImmersive("video") }
+        if (!inline) app.iduanju.IdjApp.instance.musicPlayer.enterImmersive("video")
+        onDispose { if (!inline) app.iduanju.IdjApp.instance.musicPlayer.leaveImmersive("video") }
     }
     DisposableEffect(session, lifecycleOwner, activity) {
         session.beforePrepare = { enhance.sync(activity); enhance.install() }
@@ -79,7 +105,9 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
         session.hasSurface = { enhance.textureView?.isAvailable == true }
         session.inForeground = {
             val pipNow = PipHost.isInPip.value || activity.isInPipMode()
-            pipNow || lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+            pipNow || lifecycleOwner.lifecycle.currentState.isAtLeast(
+                if (inline) androidx.lifecycle.Lifecycle.State.RESUMED else androidx.lifecycle.Lifecycle.State.STARTED,
+            )
         }
         nextDrama.onSwitchSeries = { switchSeries(it) }
         session.start()
@@ -88,7 +116,7 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     LaunchedEffect(queue?.index, queue?.loading, queue?.failure, queue?.detail) { queue?.let(session::onQueue) }
     LaunchedEffect(session.fixture) {
         if (!session.fixture) return@LaunchedEffect
-        if (UiEvidence.landscape) setLandscape(activity, ui, true)
+        if (!inline && UiEvidence.landscape) setLandscape(activity, ui, true)
         if (UiEvidence.switchEpisode) { delay(6_000); session.next() }
     }
 
@@ -96,9 +124,10 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     DisposableEffect(lifecycleOwner, session, activity) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE, androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     val pipNow = PipHost.isInPip.value || activity.isInPipMode()
-                    if (!pipNow && !session.queued && !PlayerPrefs.getBackgroundPlay(ctx)) {
+                    val pauseNow = if (inline) event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE else event == androidx.lifecycle.Lifecycle.Event.ON_STOP
+                    if (pauseNow && !pipNow && !session.queued && !PlayerPrefs.getBackgroundPlay(ctx)) {
                         session.player.playWhenReady = false
                         session.player.pause()
                     }
@@ -111,10 +140,18 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(inPip) { if (!inPip) session.syncPlayingState() }
-    PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet)
+    PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet, embedded = inline)
     PlayerMediaSessionEffects(session, ctx, label)
-    pip.Effects(inPip)
+    if (!inline) pip.Effects(inPip)
     nextDrama.Effects(paused = ui.panel != null)
+
+    LaunchedEffect(inline, startEp, lineId, session.detail) {
+        if (!inline || session.detail == null) return@LaunchedEffect
+        val requestedLine = lineId?.let { id -> session.lines.indexOfFirst { it.id == id && it.episodes.isNotEmpty() } } ?: -1
+        if (requestedLine >= 0 && requestedLine != session.currentLineIndex) session.selectLine(requestedLine)
+        val requestedEpisode = session.episodes.indexOfFirst { it.ep == startEp }
+        if (requestedEpisode >= 0 && requestedEpisode != session.epIndex) session.select(requestedEpisode)
+    }
 
     // First-frame handoff never outlives two seconds.
     LaunchedEffect(session.handoff) { if (session.handoff != null) { delay(2_000); session.handoff = null } }
@@ -127,9 +164,8 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
     // Live streams do not expose playback speed controls.
     LaunchedEffect(session.live) { if (session.live && ui.panel == PlayerPanel.Speed) ui.panel = null }
 
-    val padCapable = !inPip && dims.tablet && dims.landscape && metrics.widthDp >= 840 && !session.channelList && isPortraitMedia(session) && session.detail != null
-    Row(Modifier.fillMaxSize().background(Color.Black)) {
-        PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, onBack, { pip.enter() }, onSwitchSeries, {
+    val padCapable = !inline && !inPip && dims.tablet && dims.landscape && metrics.widthDp >= 840 && !session.channelList && isPortraitMedia(session) && session.detail != null
+    val playerStage: @Composable (Modifier) -> Unit = { stageModifier -> PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, inline, onBack, { pip.enter() }, onSwitchSeries, {
             val text = if (session.channelList) session.episode?.title.orEmpty() else session.detail?.title.orEmpty()
             if (text.isNotEmpty()) {
                 // 泛型 getSystemService(Class) 是 API 23 才有的，Android 5 上要用字符串版本
@@ -137,8 +173,21 @@ private fun PlayerContent(seriesId: String, startEp: Int, onBack: () -> Unit, qu
                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("title", text))
                 session.hint = if (session.channelList) "已复制频道名" else "已复制剧名"
             }
-        }, Modifier.weight(1f).fillMaxHeight())
-        if (padCapable && ui.padDrawerOpen) PadDrawer(session, ui, onSwitchSeries)
+        }, stageModifier) }
+    if (inline) {
+        val ratio = session.videoAspect.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.45f, 2.4f)
+            ?: if (isPortraitMedia(session)) 9f / 16f else 16f / 9f
+        Box(
+            modifier.fillMaxWidth().aspectRatio(ratio).background(Color.Black).clipToBounds()
+                .testTag("player.inline.surface.$seriesId"),
+        ) {
+            playerStage(Modifier.fillMaxSize())
+        }
+    } else {
+        Row(modifier.fillMaxSize().background(Color.Black)) {
+            playerStage(Modifier.weight(1f).fillMaxHeight())
+            if (padCapable && ui.padDrawerOpen) PadDrawer(session, ui, onSwitchSeries)
+        }
     }
 }
 
@@ -151,7 +200,7 @@ private fun Activity?.isInPipMode(): Boolean {
 @Composable
 private fun PlayerStage(
     session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, hud: GestureHud, seekPreview: SeekPreviewState, dims: PlayerDimens,
-    inPip: Boolean, label: String, activity: Activity?, padCapable: Boolean, onBack: () -> Unit, onPip: () -> Unit, onSwitchSeries: (String) -> Unit, onCopyTitle: () -> Unit, modifier: Modifier,
+    inPip: Boolean, label: String, activity: Activity?, padCapable: Boolean, inline: Boolean, onBack: () -> Unit, onPip: () -> Unit, onSwitchSeries: (String) -> Unit, onCopyTitle: () -> Unit, modifier: Modifier,
 ) {
     BoxWithConstraints(modifier.background(Color.Black).clipToBounds()) {
         val aspect = if (constraints.maxHeight > 0) constraints.maxWidth.toFloat() / constraints.maxHeight else 0.5625f
@@ -188,18 +237,18 @@ private fun PlayerStage(
             val locked by rememberUpdatedState(ui.locked)
             val danmakuOpen by rememberUpdatedState(ui.panel == PlayerPanel.Danmaku)
             ChromeScrims({ if (locked) 0f else fade.value }, { if (locked || danmakuOpen) 0f else fade.value }, dims)
-            if (!ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
+            if (!inline && !ui.locked) TopBar(session, ui, enhance, dims, label, chromeOn, padCapable, alpha, onBack, onPip)
             if (!ui.locked && ui.panel != PlayerPanel.Danmaku) BottomConsole(
                 session, ui, dims, label, chromeOn, seekPreview, backdrop, alpha,
                 // A tablet held in landscape has nothing to exit; only offer the toggle where it can act.
-                canToggleOrientation = canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape),
+                canToggleOrientation = !inline && canTogglePlayerOrientation(dims.tablet, dims.landscape, ui.manualLandscape),
                 onOrientation = { setLandscape(activity, ui, !dims.landscape, !dims.tablet && isPortraitMedia(session)) },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
         // Lock on the left edge (landscape / tablet); while locked it is the only control (kept even if the device
         // rotated to phone portrait while locked, so it can always be undone).
-        if ((dims.wide || ui.locked) && ui.panel == null && present) Box(Modifier.align(Alignment.CenterStart).padding(start = dims.pad).graphicsLayer { this.alpha = fade.value }) {
+        if (!inline && (dims.wide || ui.locked) && ui.panel == null && present) Box(Modifier.align(Alignment.CenterStart).padding(start = dims.pad).graphicsLayer { this.alpha = fade.value }) {
             CircleBtn(if (ui.locked) Icons.Filled.Lock else Icons.Filled.LockOpen, if (ui.locked) "解锁" else "锁屏", ui.showChrome, dims.button, dims.buttonIcon,
                 tint = if (ui.locked) IdjDarkColors.accent else Color.White) {
                 ui.locked = !ui.locked

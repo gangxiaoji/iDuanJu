@@ -143,16 +143,17 @@ internal fun PlayerWindowEffects(
     ctx: Context,
     landscape: Boolean,
     isTablet: Boolean = false,
+    embedded: Boolean = false,
 ) {
     // Keep phones in portrait while video aspect is still unknown before first frame so portrait streams never
     // rotate landscape -> portrait mid-load when system auto-rotate is enabled.
     val lockPortraitAutoRotate = !isTablet && (isPortraitMedia(session) || (session.videoAspect <= 0f && !session.firstFrame))
-    LaunchedEffect(ui.locked, ui.manualLandscape, lockPortraitAutoRotate, activity) {
+    if (!embedded) LaunchedEffect(ui.locked, ui.manualLandscape, lockPortraitAutoRotate, activity) {
         requestOrientation(activity, ui.locked, ui.manualLandscape, lockPortraitAutoRotate)
     }
     // Only run the hardware orientation sensor for landscape-capable playback while waiting for the device to align
     // with a manual toggle. For portrait media, keep manual landscape stable until the user exits fullscreen.
-    val watchSensor = ui.manualLandscape != null && !ui.locked && !lockPortraitAutoRotate
+    val watchSensor = !embedded && ui.manualLandscape != null && !ui.locked && !lockPortraitAutoRotate
     val lockPortraitLatest by rememberUpdatedState(lockPortraitAutoRotate)
     DisposableEffect(activity, watchSensor) {
         if (!watchSensor) return@DisposableEffect onDispose {}
@@ -183,7 +184,8 @@ internal fun PlayerWindowEffects(
         if (listener.canDetectOrientation()) listener.enable()
         onDispose { listener.disable() }
     }
-    DisposableEffect(activity) {
+    DisposableEffect(activity, embedded) {
+        if (embedded) return@DisposableEffect onDispose { keepScreenOn(activity, false) }
         val me = Any().also { windowOwner = it }
         onDispose {
             if (windowOwner !== me) return@onDispose
@@ -204,11 +206,12 @@ internal fun PlayerWindowEffects(
             }
         }
     }
-    BackHandler(enabled = !ui.locked && landscape && ui.manualLandscape == true) { setLandscape(activity, ui, false, lockPortraitAutoRotate) }
+    BackHandler(enabled = !embedded && !ui.locked && landscape && ui.manualLandscape == true) { setLandscape(activity, ui, false, lockPortraitAutoRotate) }
     BackHandler(enabled = ui.panel != null) { ui.panel = null }
     BackHandler(enabled = ui.channelDrawer) { ui.channelDrawer = false }
-    val hideBars = landscape || (!ui.showChrome && ui.panel == null)
-    LaunchedEffect(hideBars) {
+    val hideBars = !embedded && (landscape || (!ui.showChrome && ui.panel == null))
+    LaunchedEffect(hideBars, embedded) {
+        if (embedded) return@LaunchedEffect
         val w = activity?.window ?: return@LaunchedEffect
         val ic = WindowCompat.getInsetsController(w, w.decorView)
         ic.isAppearanceLightStatusBars = false
@@ -224,10 +227,12 @@ internal fun PlayerWindowEffects(
     // the user's system brightness, clamped to 0.45..1.0) so the shader's inverse tone mapping reads as a real gain.
     LaunchedEffect(enhance.sdrToHdr, session.nativeHdr, enhance.failed) {
         val w = activity?.window ?: return@LaunchedEffect
-        applyWindowColorMode(w, (enhance.sdrToHdr && !enhance.failed) || session.nativeHdr)
-        val boost = enhance.hdrOn
-        w.attributes = w.attributes.apply {
-            screenBrightness = if (boost) (systemBrightness(ctx) + 0.22f).coerceIn(0.45f, 1.0f) else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (!embedded) {
+            applyWindowColorMode(w, (enhance.sdrToHdr && !enhance.failed) || session.nativeHdr)
+            val boost = enhance.hdrOn
+            w.attributes = w.attributes.apply {
+                screenBrightness = if (boost) (systemBrightness(ctx) + 0.22f).coerceIn(0.45f, 1.0f) else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
         }
     }
     LaunchedEffect(enhance.level, enhance.sdrToHdr, session.nativeHdr, enhance.failed, enhance.textureView) { enhance.sync(activity) }

@@ -70,6 +70,7 @@ import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.components.*
+import app.iduanju.ui.player.InlinePlayer
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -124,11 +125,15 @@ object EpisodeGroups {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> Unit, onOpenSeries: (String) -> Unit = {}) {
+fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) -> Unit = {}) {
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val lib = ia.library
     var activeSid by remember(seriesId) { mutableStateOf(seriesId) }
+    var inlinePlaybackRequest by remember(seriesId) { mutableStateOf<Pair<String, Int?>>(seriesId to null) }
+    LaunchedEffect(activeSid) {
+        if (inlinePlaybackRequest.first != activeSid) inlinePlaybackRequest = activeSid to null
+    }
     var d by remember(seriesId) { mutableStateOf<HGSeriesDetail?>(null) }
     var err by remember(seriesId) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -155,6 +160,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                     source = "本地样例",
                     relatedSeries = (1..3).map { HGSeries(seriesId = if (it == 1) activeSid else "sample-$it", title = "本地系列样例 $it", episodeCount = 48) },
                     cast = (1..5).map { app.iduanju.core.hongguo.HGCelebrity(id = "sample-$it", name = "样例演员 $it", role = "饰 样例") },
+                    recommendations = if (activeSid == "ui-color-bars") listOf(
+                        HGSeries(seriesId = "ui-inline-related-1", title = "本地推荐样例", subtitle = "2:05", author = "界面验证", playCount = 12_345L),
+                    ) else emptyList(),
                 )
             } else {
                 val base = app.iduanju.data.Catalog.load(activeSid)
@@ -235,9 +243,12 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
     val play: (String, Int) -> Unit = { s, ep ->
-        if (live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
-        onPlay(s, ep)
+        if (s == activeSid && live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
+        inlinePlaybackRequest = s to ep
+        if (s != activeSid) activeSid = s
     }
+    val inlineStartEp = if (inlinePlaybackRequest.first == activeSid) inlinePlaybackRequest.second ?: startEp else startEp
+    val inlineLineId = d?.lines?.getOrNull(lineIndex)?.id
     val playTitle = when {
         live -> "观看直播"
         resume == null -> "开始播放"
@@ -307,45 +318,27 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                                     .weight(0.38f)
                                     .widthIn(min = 320.dp, max = 420.dp)
                                     .fillMaxHeight()
-                                    .verticalScroll(rememberScrollState()),
+                                .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                val total = episodeCountText(dd)
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(3f / 4f)
-                                        .heightIn(max = 430.dp)
-                                        .continuitySharedElement("poster-$activeSid")
-                                        .shadow(20.dp, RoundedCornerShape(20.dp), ambientColor = Color.Black.copy(0.45f), spotColor = Color.Black.copy(0.45f)),
-                                ) {
-                                    PosterArt(dd.cover, Modifier.fillMaxSize(), corner = 20.dp)
-                                }
-                                if (dd.source.isNotBlank()) {
-                                    SourceBadgePill(dd.source, canSwitchSource) { switchSourceOpen = true }
-                                }
-                                Text(
-                                    dd.title,
-                                    color = c.text,
-                                    fontSize = 26.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    lineHeight = 32.sp,
-                                    modifier = Modifier.continuitySharedElement("title-$activeSid"),
+                                DetailInlineHero(
+                                    d = dd,
+                                    sid = activeSid,
+                                    coverHint = dd.cover,
+                                    titleHint = dd.title,
+                                    startEp = inlineStartEp,
+                                    lineId = inlineLineId,
+                                    eps = eps,
+                                    playTitle = playTitle,
+                                    resumeFraction = resumeFraction,
+                                    canSwitchSource = canSwitchSource,
+                                    onSwitchSource = { switchSourceOpen = true },
+                                    onOpenSeries = onOpenSeries,
+                                    onPlay = play,
+                                    showActions = true,
+                                    topInset = false,
+                                    horizontalPadding = 0.dp,
                                 )
-                                val meta = listOfNotNull(
-                                    if (dd.episodeLabel.isEmpty()) total.takeIf { it.isNotEmpty() } else DS.spaced(dd.episodeLabel),
-                                    dd.author.ifEmpty { null },
-                                ).joinToString(" · ")
-                                if (meta.isNotEmpty()) Text(meta, color = c.secondary, fontSize = 13.5.sp)
-                                InlineStatsRow(dd)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (dd.blocks.isEmpty() && dd.nestedItems.isEmpty()) {
-                                        PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { play(activeSid, startEp) }
-                                    }
-                                    Heart(activeSid, dd, 48.dp)
-                                    if (canSwitchSource) SwitchSourceButton(48.dp) { switchSourceOpen = true }
-                                    ShareButton(dd.title, 48.dp)
-                                }
                             }
                             Column(
                                 Modifier
@@ -387,15 +380,24 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                             .navigationBarsPadding()
                             .padding(top = 56.dp, bottom = 48.dp),
                     ) {
-                        TabletPortraitHero(
+                        DetailInlineHero(
                             d = dd,
                             sid = activeSid,
+                            coverHint = dd.cover,
+                            titleHint = dd.title,
+                            collapseProgress = if (reduceMotion) 0f else collapseProgress,
                             playTitle = playTitle,
                             resumeFraction = resumeFraction,
-                            startEp = startEp,
+                            startEp = inlineStartEp,
+                            lineId = inlineLineId,
+                            eps = eps,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
+                            onOpenSeries = onOpenSeries,
                             onPlay = play,
+                            showActions = true,
+                            topInset = false,
+                            horizontalPadding = 24.dp,
                         )
                         if (dd.nestedItems.isNotEmpty()) {
                             RichNestedListSection(
@@ -451,14 +453,24 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onPlay: (String, Int) -> 
                             .navigationBarsPadding()
                             .padding(bottom = 110.dp),
                     ) {
-                        DetailHero(
+                        DetailInlineHero(
                             d = d,
                             sid = activeSid,
                             coverHint = remember(activeSid) { app.iduanju.data.Catalog.peekCover(activeSid) },
                             titleHint = remember(activeSid) { app.iduanju.data.Catalog.peekTitle(activeSid) },
                             collapseProgress = if (reduceMotion) 0f else collapseProgress,
+                            startEp = inlineStartEp,
+                            lineId = inlineLineId,
+                            eps = eps,
+                            playTitle = playTitle,
+                            resumeFraction = resumeFraction,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
+                            onOpenSeries = onOpenSeries,
+                            onPlay = play,
+                            showActions = false,
+                            topInset = true,
+                            horizontalPadding = 20.dp,
                         )
                         val dd = d
                         when {
@@ -657,7 +669,111 @@ private fun PrimaryPlayButton(
     }
 }
 
-/** Cinema Editorial Hero: adapts between 3:4 portrait short dramas and 16:9 widescreen single-episode videos. */
+/** Detail-page video stays in the same scroll column as the synopsis, episodes and recommendations. */
+@Composable
+private fun DetailInlineHero(
+    d: HGSeriesDetail?,
+    sid: String,
+    coverHint: String = "",
+    titleHint: String = "",
+    collapseProgress: Float = 0f,
+    startEp: Int,
+    lineId: String?,
+    eps: List<HGEpisode>,
+    playTitle: String,
+    resumeFraction: Float,
+    canSwitchSource: Boolean,
+    onSwitchSource: () -> Unit,
+    onOpenSeries: (String) -> Unit,
+    onPlay: (String, Int) -> Unit,
+    showActions: Boolean,
+    topInset: Boolean,
+    horizontalPadding: Dp,
+) {
+    val c = IdjThemeColors
+    val coverUrl = d?.cover?.takeIf { it.isNotEmpty() } ?: coverHint
+    val displayTitle = d?.title?.takeIf { it.isNotEmpty() } ?: titleHint
+    val topModifier = if (topInset) Modifier.statusBarsPadding().padding(top = 56.dp) else Modifier
+
+    Column(Modifier.fillMaxWidth().then(topModifier).padding(horizontal = horizontalPadding)) {
+        Box(Modifier.fillMaxWidth().testTag("detail.inline-player.$sid")) {
+            if (d != null && eps.isNotEmpty()) {
+                InlinePlayer(
+                    seriesId = sid,
+                    startEp = startEp,
+                    lineId = lineId,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
+                    onSwitchSeries = onOpenSeries,
+                )
+            } else {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (coverUrl.isNotBlank()) PosterArt(coverUrl, Modifier.fillMaxSize(), corner = 14.dp)
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(0.12f), Color.Black.copy(0.66f)))))
+                    Text(
+                        if (d == null) "正在加载详情…" else "暂无可播放内容",
+                        color = Color.White.copy(0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(top = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            val srcLabel = d?.source?.takeIf { it.isNotBlank() }
+            if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
+            Text(
+                displayTitle,
+                color = c.text,
+                fontSize = if (horizontalPadding == 0.dp) 25.sp else 22.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 29.sp,
+                modifier = Modifier
+                    .continuitySharedElement("title-$sid")
+                    .graphicsLayer {
+                        val t = collapseProgress.coerceIn(0f, 1f)
+                        val s = 1f - 0.10f * t
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        scaleX = s
+                        scaleY = s
+                        translationY = -10f * t
+                        alpha = (1f - (t / 0.82f)).coerceIn(0f, 1f)
+                    }
+                    .copyOnLongPress(displayTitle),
+            )
+            if (d != null) {
+                val total = episodeCountText(d)
+                val meta = listOfNotNull(
+                    if (d.episodeLabel.isEmpty()) total.takeIf { it.isNotEmpty() } else DS.spaced(d.episodeLabel),
+                    d.author.ifEmpty { null },
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) Text(meta, color = c.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                InlineStatsRow(d)
+            }
+        }
+        if (showActions && d != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
+                    PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
+                }
+                Heart(sid, d, 48.dp)
+                if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
+                ShareButton(d.title, 48.dp)
+            }
+        }
+    }
+}
+
+/** Legacy poster hero remains available for transitions and specialized previews. */
 @Composable
 private fun DetailHero(
     d: HGSeriesDetail?,
