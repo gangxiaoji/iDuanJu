@@ -67,6 +67,11 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
     val pid get() = m.id
     private val media get() = DomainPolicy(m.mediaDomains + m.httpDomains + extraDomains + inst.host.currentExtraDomains())
     var categories: List<CMSCategory> = emptyList(); private set
+    private val seriesCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, HGSeries>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HGSeries>?): Boolean = size > 1000
+        }
+    )
 
     private fun transformOf(v: Any?): JSONObject? {
         val o = v as? JSONObject ?: return null
@@ -106,7 +111,8 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             isNew = o.optBoolean("isNew", false),
             tags = tags,
             rank = o.optInt("rank", 0),
-        )
+            isLive = m.type == PluginType.live || o.optBoolean("isLive", false),
+        ).also { seriesCache[it.seriesId] = it }
     }
 
     private fun page(v: Any?, p: Int): HGPage {
@@ -255,11 +261,51 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         return page(inst.call("search", arg), p)
     }
 
-    fun detail(seriesSid: String): HGSeriesDetail {
+    fun detail(series: HGSeries): HGSeriesDetail {
+        seriesCache[series.seriesId] = series
+        return detail(series.seriesId)
+    }
+
+    fun detail(seriesSid: String, page: Int = 1, cursor: String? = null): HGSeriesDetail {
         val id = parseSid(seriesSid)?.second ?: throw ProviderException.invalid("插件条目 id 无效")
-        val o = inst.call("detail", JSONObject().put("id", id)) as? JSONObject ?: JSONObject()
-        val title = PluginOut.s(o.opt("title"), 200)
-        val tags = PluginOut.strings(o.opt("tags"))
+        val cached = seriesCache[seriesSid]
+        val hintTitle = cached?.title.orEmpty()
+        val hintCover = cached?.cover.orEmpty()
+        val hintDesc = cached?.subtitle.orEmpty()
+        val hintTags = cached?.tags.orEmpty()
+        val isLivePlugin = m.type == PluginType.live
+
+        fun synthesizedLiveDetail(title: String = hintTitle, cover: String = hintCover, desc: String = hintDesc, tags: List<String> = hintTags): HGSeriesDetail {
+            val resolvedTitle = title.ifBlank { id }
+            if (ContentFilter.isBlocked(listOf(resolvedTitle) + tags)) throw ProviderException.unsupported("该内容已被过滤")
+            return HGSeriesDetail(
+                seriesId = seriesSid,
+                title = resolvedTitle,
+                cover = cover,
+                desc = desc,
+                totalEps = 1,
+                episodes = listOf(HGEpisode(1, epVid(pid, id, id), title = resolvedTitle)),
+                tags = tags,
+                episodeLabel = "直播",
+                source = m.name,
+                isLive = true,
+            )
+        }
+
+        if (isLivePlugin && ("detail" !in m.capabilities || !inst.has("detail"))) {
+            return synthesizedLiveDetail()
+        }
+        val safePage = page.coerceAtLeast(1)
+        val arg = JSONObject().put("id", id).put("page", safePage)
+        if (!cursor.isNullOrEmpty()) arg.put("cursor", cursor)
+        val o = try {
+            inst.call("detail", arg) as? JSONObject ?: JSONObject()
+        } catch (e: PluginException) {
+            if (isLivePlugin && e.code == "E_UNSUPPORTED") return synthesizedLiveDetail()
+            throw e
+        }
+        val title = PluginOut.s(o.opt("title"), 200).ifEmpty { if (isLivePlugin) hintTitle.ifBlank { id } else "" }
+        val tags = PluginOut.strings(o.opt("tags")).ifEmpty { if (isLivePlugin) hintTags else emptyList() }
         if (ContentFilter.isBlocked(listOf(title) + tags)) throw ProviderException.unsupported("该内容已被过滤")
         val rawLines = PluginOut.objs(o.opt("lines"), 20)
         val playLines = rawLines.mapIndexedNotNull { li, line ->
@@ -270,7 +316,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             }.mapIndexed { i, e -> e.copy(ep = i + 1) }
             if (lineEps.isEmpty()) null else HGPlayLine(id = "l$li", name = lineName, episodes = lineEps)
         }
-        val eps = playLines.firstOrNull()?.episodes.orEmpty()
+        val eps = playLines.firstOrNull()?.episodes ?: PluginOut.objs(o.opt("episodes"), 3000).mapIndexedNotNull { i, e ->
+            val eid = PluginOut.s(e.opt("id"), 2000)
+            if (eid.isEmpty()) null else HGEpisode(i + 1, epVid(pid, id, eid), e.optInt("duration"), PluginOut.s(e.opt("name"), 80).ifEmpty { "第${i + 1}集" })
+        }
         val cast = PluginOut.objs(o.opt("cast"), 40).mapNotNull { c ->
             val cname = PluginOut.s(c.opt("name"), 80)
             if (cname.isEmpty()) null else HGCelebrity(
@@ -288,24 +337,42 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         }
         val actorNames = if (cast.isNotEmpty()) cast.map { it.name } else PluginOut.strings(o.opt("actors"))
         val epLabel = PluginOut.s(o.opt("episodeLabel"), 40)
+        val isListMode = PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)
+        val nestedItems = if (isListMode) PluginOut.objs(o.opt("items"), 2000).mapNotNull(::series).distinctBy { it.seriesId } else emptyList()
+        val nestedTotal = if (isListMode) maxOf(o.optInt("total", 0), o.optInt("totalCount", 0), nestedItems.size) else 0
+        val nestedHasMore = isListMode && o.optBoolean("hasMore", false)
+        val nestedNextPage = if (isListMode) maxOf(safePage + 1, o.optInt("nextPage", safePage + 1)) else safePage + 1
+        val nestedNextCursor = if (isListMode) PluginOut.s(o.opt("nextCursor") ?: o.opt("cursor"), 500).ifEmpty { null } else null
+        val blocks = parseBlocks(
+            raw = o.opt("blocks"), media = media, pid = pid, learnedUA = inst.host.learnedUA,
+            skipDns = inst.host.fixture != null, log = { inst.host.log(it) },
+            onCheckHost = { h -> allowsMediaHost(h) },
+        )
+        val isLiveDetail = isLivePlugin || o.optBoolean("isLive", false)
+        val parsedEps = if (playLines.isNotEmpty()) playLines.first().episodes else eps
+        val resolvedEps = if (isLiveDetail && parsedEps.isEmpty() && nestedItems.isEmpty() && blocks.isEmpty()) {
+            listOf(HGEpisode(1, epVid(pid, id, id), title = title.ifBlank { id }))
+        } else parsedEps
         return HGSeriesDetail(
             seriesId = seriesSid,
             title = title,
-            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))),
-            desc = org.jsoup.parser.Parser.unescapeEntities(PluginOut.s(o.opt("desc"), 4000), false).replace(Regex("[\\s\\u00a0]+"), " ").trim(),
+            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))).ifEmpty { if (isLiveDetail) hintCover else "" },
+            desc = org.jsoup.parser.Parser.unescapeEntities(PluginOut.s(o.opt("desc"), 4000), false).replace(Regex("[\\s\\u00a0]+"), " ").trim().ifEmpty { if (isLiveDetail) hintDesc else "" },
             author = PluginOut.s(o.opt("director") ?: o.opt("author"), 80),
             actors = actorNames,
             onlineTime = o.optLong("onlineTime", 0L),
-            totalEps = maxOf(o.optInt("totalEps", 0), eps.size),
-            episodes = eps,
+            totalEps = maxOf(o.optInt("totalEps", 0), resolvedEps.size),
+            episodes = resolvedEps,
             relatedSeries = seasons,
             cast = cast,
             tags = tags,
             favoriteCount = o.optLong("favoriteCount", 0L),
             episodeLabel = epLabel.ifEmpty {
                 when {
-                    eps.size > 1 -> "共${eps.size}集"
-                    m.type == PluginType.shortdrama -> if (eps.isNotEmpty()) "共${eps.size}集" else "短剧"
+                    nestedItems.isNotEmpty() -> "共 $nestedTotal 部作品"
+                    isLiveDetail -> if (resolvedEps.size > 1) "共${resolvedEps.size}个频道" else "直播"
+                    resolvedEps.size > 1 -> "共${resolvedEps.size}集"
+                    m.type == PluginType.shortdrama -> if (resolvedEps.isNotEmpty()) "共${resolvedEps.size}集" else "短剧"
                     else -> "长视频"
                 }
             },
@@ -314,18 +381,13 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             hotText = PluginOut.s(o.opt("hotText"), 40),
             source = m.name,
             lines = playLines,
-            blocks = parseBlocks(
-                raw = o.opt("blocks"),
-                media = media,
-                pid = pid,
-                learnedUA = inst.host.learnedUA,
-                skipDns = inst.host.fixture != null,
-                log = { inst.host.log(it) },
-                onCheckHost = { h -> allowsMediaHost(h) },
-            ),
-            nestedItems = if (PluginOut.s(o.opt("mode"), 20).equals("list", ignoreCase = true)) {
-                PluginOut.objs(o.opt("items"), 120).mapNotNull(::series).distinctBy { it.seriesId }
-            } else emptyList(),
+            isLive = isLiveDetail,
+            blocks = blocks,
+            nestedItems = nestedItems,
+            nestedHasMore = nestedHasMore,
+            nestedTotal = nestedTotal,
+            nestedNextPage = nestedNextPage,
+            nestedNextCursor = nestedNextCursor,
             recommendations = PluginOut.objs(o.opt("recommendations"), 40)
                 .mapNotNull(::series)
                 .filterNot { it.seriesId == seriesSid }
@@ -345,7 +407,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
 
     fun resolve(ep: HGEpisode): HGResolvedVideo {
         val resolveAttempt = dashResolveSequence.incrementAndGet()
-        val (_, sidRaw, eid) = parseEp(ep.vid) ?: throw ProviderException.invalid("插件剧集 id 无效")
+        val (_, sidRaw, eid) = parseEp(ep.vid)
+            ?: parseSid(ep.vid)?.let { (pluginId, rawSid) -> Triple(pluginId, rawSid, rawSid) }
+            ?: throw ProviderException.invalid("插件剧集 id 无效")
         val o = inst.call("play", JSONObject().put("line", ep.page ?: "").put("episodeId", eid).put("id", sidRaw)) as? JSONObject ?: JSONObject()
         val rawStreams = PluginOut.objs(o.opt("streams"), 12)
         val pluginStreamCandidates = rawStreams.count { st ->
@@ -747,7 +811,8 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         if (caption != null && ContentFilter.isBlocked(listOf(caption))) continue
                         out += HGDetailBlock.Image(id = "b$idx", url = ref, caption = caption)
                     }
-                    "video" -> {
+                    "video", "audio" -> {
+                        val isAudio = PluginOut.s(item.opt("type"), 20).equals("audio", ignoreCase = true)
                         val u = PluginOut.url(item.opt("url"))
                         val uri = runCatching { java.net.URI(u) }.getOrNull()
                         val host = uri?.host
@@ -758,7 +823,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                             continue
                         }
                         val fmt = PluginOut.s(item.opt("format"), 16).lowercase().ifEmpty {
-                            if (u.lowercase().contains(".m3u8")) "hls" else "mp4"
+                            if (u.lowercase().contains(".m3u8")) "hls" else if (isAudio) "mp3" else "mp4"
                         }
                         val posterUrl = PluginOut.url(item.opt("poster"))
                         val posterRef = if (posterUrl.isNotEmpty()) {
@@ -774,13 +839,10 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                         }
                         val caption = PluginOut.s(item.opt("caption"), 300).ifEmpty { null }
                         if (caption != null && ContentFilter.isBlocked(listOf(caption))) continue
-                        out += HGDetailBlock.Video(
-                            id = "b$idx",
-                            url = u,
-                            format = fmt,
-                            poster = posterRef,
-                            headers = hdrs,
-                            caption = caption,
+                        out += if (isAudio) HGDetailBlock.Audio(
+                            id = "b$idx", url = u, format = fmt, poster = posterRef, headers = hdrs, caption = caption,
+                        ) else HGDetailBlock.Video(
+                            id = "b$idx", url = u, format = fmt, poster = posterRef, headers = hdrs, caption = caption,
                         )
                     }
                 }

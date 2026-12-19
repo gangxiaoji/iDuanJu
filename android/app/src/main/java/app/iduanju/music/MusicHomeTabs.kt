@@ -161,6 +161,10 @@ internal fun DiscoverTab(
     onSearchSubmit: () -> Unit,
     searching: Boolean,
     searchResults: List<MusicTrack>,
+    searchPage: Int,
+    searchHasMore: Boolean,
+    loadingMoreSearch: Boolean,
+    onLoadMoreSearch: () -> Unit,
     searchPlaceholder: String,
     heroTracks: List<MusicTrack>,
     charts: List<MusicChart>,
@@ -245,6 +249,34 @@ internal fun DiscoverTab(
             }
             itemsIndexed(searchResults, key = { _, t -> t.id }) { idx, track ->
                 TrackRowItem(rank = idx + 1, track = track, onClick = { onPlayTrack(track, searchResults) })
+            }
+            item("search_more") {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        loadingMoreSearch -> Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(16.dp), color = YMColors.accent, strokeWidth = 2.dp)
+                            Text("正在加载第 ${searchPage + 1} 页…", fontSize = 12.5.sp, color = sec)
+                        }
+                        searchHasMore -> Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(YMColors.fill)
+                                .ymDashedRim(CircleShape, YMColors.border, strokeWidth = 1.dp, dashOn = 5.dp, dashOff = 4.dp)
+                                .clickable(onClick = onLoadMoreSearch)
+                                .padding(horizontal = 20.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("加载更多", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg)
+                        }
+                        else -> Text("已显示全部 ${searchResults.size} 首搜索结果", fontSize = 12.sp, color = sec)
+                    }
+                }
             }
         } else if (!hasPlugins) {
             item("empty_music_plugins") {
@@ -1402,4 +1434,3 @@ internal fun TrackRowItem(rank: Int, track: MusicTrack, onClick: () -> Unit) {
         }
     }
 }
-

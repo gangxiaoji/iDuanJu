@@ -25,6 +25,26 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+data class MusicSearchPageResult(
+    val tracks: List<MusicTrack>,
+    val hasMore: Boolean,
+    val queriedSources: Int,
+)
+
+internal fun mergeMusicSearchBuckets(localNas: List<MusicTrack>, buckets: List<List<MusicTrack>>): List<MusicTrack> {
+    val interleaved = ArrayList<MusicTrack>()
+    val maxSize = buckets.maxOfOrNull { it.size } ?: 0
+    for (index in 0 until maxSize) {
+        for (bucket in buckets) if (index < bucket.size) interleaved += bucket[index]
+    }
+    return (localNas + interleaved).distinctBy { it.id }
+}
+
+internal fun appendUniqueMusicTracks(existing: List<MusicTrack>, incoming: List<MusicTrack>): List<MusicTrack> {
+    val seen = existing.mapTo(HashSet()) { it.id }
+    return existing + incoming.filter { seen.add(it.id) }
+}
+
 /**
  * 100% client-side serverless music provider hub for Android (direct upstream only, Proxy.NO_PROXY).
  * Direct upstream HTTP clients for NetEase, QQ Music, Kugou (HTTP), LRCLIB, iTunes,
@@ -898,38 +918,67 @@ object MusicProviderHub {
 
     // ── Multi-Source Search ─────────────────────────────────────────────────────────────────────────
 
+    suspend fun searchPage(
+        query: String,
+        page: Int = 1,
+        limitPerSource: Int = 50,
+        enabledSources: List<MusicSourceKind>,
+        nasTracks: List<MusicTrack>,
+        cookies: Map<MusicSourceKind, String> = emptyMap(),
+    ): MusicSearchPageResult = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext MusicSearchPageResult(emptyList(), false, 0)
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limitPerSource.coerceAtLeast(1)
+        val qLower = clean.lowercase(Locale.ROOT)
+        val localNas = if (safePage == 1) {
+            nasTracks.filter {
+                it.title.lowercase(Locale.ROOT).contains(qLower) ||
+                    it.artist.lowercase(Locale.ROOT).contains(qLower) ||
+                    it.album.lowercase(Locale.ROOT).contains(qLower)
+            }
+        } else {
+            emptyList()
+        }
+        val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins("search")
+        val mfPlugins = app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins("search")
+        val queriedSources = plugins.size + mfPlugins.size + if (nasTracks.isNotEmpty()) 1 else 0
+        val results = coroutineScope {
+            val idjTasks = plugins.map { rec ->
+                async {
+                    runCatching { PluginMusic(rec.id).searchPage(clean, safePage, safeLimit) }
+                        .getOrDefault(emptyList<MusicTrack>() to false)
+                }
+            }
+            val mfTasks = mfPlugins.map { mf ->
+                async {
+                    runCatching { MusicFreeRuntime.searchPage(mf, clean, safePage, safeLimit) }
+                        .getOrDefault(emptyList<MusicTrack>() to false)
+                }
+            }
+            (idjTasks + mfTasks).awaitAll()
+        }
+        val merged = mergeMusicSearchBuckets(localNas, results.map { it.first }.filter { it.isNotEmpty() })
+        MusicSearchPageResult(
+            tracks = merged,
+            hasMore = results.any { it.second } && merged.isNotEmpty(),
+            queriedSources = queriedSources,
+        )
+    }
+
     suspend fun searchAll(
         query: String,
         enabledSources: List<MusicSourceKind>,
         nasTracks: List<MusicTrack>,
         cookies: Map<MusicSourceKind, String> = emptyMap(),
-    ): List<MusicTrack> = withContext(Dispatchers.IO) {
-        val clean = query.trim()
-        if (clean.isEmpty()) return@withContext emptyList()
-        val qLower = clean.lowercase(Locale.ROOT)
-        val localNas = nasTracks.filter {
-            it.title.lowercase(Locale.ROOT).contains(qLower) ||
-                it.artist.lowercase(Locale.ROOT).contains(qLower) ||
-                it.album.lowercase(Locale.ROOT).contains(qLower)
-        }
-        val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins("search")
-        val mfPlugins = app.iduanju.IdjApp.instance.musicFreeStore.enabledPlugins("search")
-        val buckets = coroutineScope {
-            val idjTasks = plugins.map { rec ->
-                async { runCatching { PluginMusic(rec.id).search(clean, 18) }.getOrDefault(emptyList()) }
-            }
-            val mfTasks = mfPlugins.map { mf ->
-                async { runCatching { MusicFreeRuntime.search(mf, clean, 1, 18) }.getOrDefault(emptyList()) }
-            }
-            (idjTasks + mfTasks).awaitAll().filter { it.isNotEmpty() }
-        }
-        val online = ArrayList<MusicTrack>()
-        val maxLen = buckets.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until maxLen) {
-            for (b in buckets) if (i < b.size) online += b[i]
-        }
-        (localNas + online).distinctBy { it.id }
-    }
+    ): List<MusicTrack> = searchPage(
+        query = query,
+        page = 1,
+        limitPerSource = 50,
+        enabledSources = enabledSources,
+        nasTracks = nasTracks,
+        cookies = cookies,
+    ).tracks
 
     internal fun searchNetEase(query: String, cookie: String?): List<MusicTrack> {
         val url = "https://music.163.com/api/search/get/web?s=${enc(query)}&type=1&limit=15&offset=0"

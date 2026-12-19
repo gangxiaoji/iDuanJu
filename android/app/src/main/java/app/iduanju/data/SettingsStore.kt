@@ -14,6 +14,107 @@ data class HomeFolder(
     val locked: Boolean = false,
 )
 
+/** Shared tab ordering and labels for phone navigation, tablet rails, TV rails and Sync v2. */
+object BottomTabPrefs {
+    const val KEY_HOME = "home"
+    const val KEY_TVBOX = "tvbox"
+    const val KEY_DISCOVER = "discover"
+    const val KEY_MUSIC = "music"
+    const val KEY_NOVEL = "novel"
+    const val KEY_PROFILE = "profile"
+    const val MAX_LABEL_LENGTH = 12
+
+    // Keep the existing Android order; TVBox is only shown when its existing visibility switch is on.
+    val DEFAULT_ORDER: List<String> = listOf(KEY_HOME, KEY_TVBOX, KEY_DISCOVER, KEY_MUSIC, KEY_NOVEL, KEY_PROFILE)
+    val DEFAULT_LABELS: Map<String, String> = mapOf(
+        KEY_HOME to "首页", KEY_TVBOX to "TVBox", KEY_DISCOVER to "找剧",
+        KEY_MUSIC to "音乐", KEY_NOVEL to "小说", KEY_PROFILE to "我的",
+    )
+    private val TV_CANONICAL_KEYS = listOf(KEY_HOME, KEY_DISCOVER, KEY_PROFILE)
+
+    fun routeForKey(key: String): String? = when (key) {
+        KEY_HOME -> "home"
+        KEY_TVBOX -> "tvbox"
+        KEY_DISCOVER -> "category"
+        KEY_MUSIC -> "music"
+        KEY_NOVEL -> "novel"
+        KEY_PROFILE -> "profile"
+        else -> null
+    }
+
+    fun keyForRoute(route: String): String? = when (route) {
+        "home" -> KEY_HOME
+        "tvbox" -> KEY_TVBOX
+        "category" -> KEY_DISCOVER
+        "music" -> KEY_MUSIC
+        "novel" -> KEY_NOVEL
+        "profile" -> KEY_PROFILE
+        else -> null
+    }
+
+    fun orderedKeys(savedOrder: List<String>, showMusic: Boolean, showNovel: Boolean, showTVBox: Boolean): List<String> {
+        val visible = buildList {
+            add(KEY_HOME)
+            if (showTVBox) add(KEY_TVBOX)
+            add(KEY_DISCOVER)
+            if (showMusic) add(KEY_MUSIC)
+            if (showNovel) add(KEY_NOVEL)
+            add(KEY_PROFILE)
+        }
+        if (savedOrder.isEmpty()) return visible
+        val visibleSet = visible.toHashSet()
+        val out = ArrayList<String>(visible.size)
+        for (raw in savedOrder) {
+            val key = raw.trim()
+            if (key in visibleSet && key !in out) out.add(key)
+        }
+        visible.filterNot { it in out }.forEach(out::add)
+        return out
+    }
+
+    fun orderedTvTabKeys(savedOrder: List<String>): List<String> {
+        if (savedOrder.isEmpty()) return TV_CANONICAL_KEYS
+        val out = ArrayList<String>(TV_CANONICAL_KEYS.size)
+        for (raw in savedOrder) {
+            val key = raw.trim()
+            if (key in TV_CANONICAL_KEYS && key !in out) out.add(key)
+        }
+        TV_CANONICAL_KEYS.filterNot { it in out }.forEach(out::add)
+        return out
+    }
+
+    fun displayLabel(labels: Map<String, String>, key: String, defaultLabel: String = DEFAULT_LABELS[key] ?: key): String =
+        labels[key]?.trim()?.take(MAX_LABEL_LENGTH)?.takeIf(String::isNotEmpty) ?: defaultLabel
+
+    fun sanitizeOrder(raw: List<String>): List<String> = raw.map(String::trim).filter(String::isNotEmpty).distinct()
+
+    /** Preserve hidden Android tabs and desktop-only keys such as `comic` and `telegram`. */
+    fun mergeOrderPreservingForeign(existingOrder: List<String>, newVisibleOrder: List<String>): List<String> {
+        val cleanNew = sanitizeOrder(newVisibleOrder)
+        val visibleSet = cleanNew.toHashSet()
+        val extras = existingOrder.map(String::trim).filter { it.isNotEmpty() && it !in visibleSet }.distinct()
+        return cleanNew + extras
+    }
+
+    fun updateLabel(existingLabels: Map<String, String>, key: String, label: String?): Map<String, String> {
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) return existingLabels
+        val cleanLabel = label?.trim().orEmpty().take(MAX_LABEL_LENGTH)
+        val next = LinkedHashMap(existingLabels)
+        if (cleanLabel.isEmpty() || cleanLabel == DEFAULT_LABELS[cleanKey]) next.remove(cleanKey) else next[cleanKey] = cleanLabel
+        return next
+    }
+
+    /** Do not truncate desktop-only labels while loading or round-tripping shared preferences. */
+    fun sanitizeLabels(raw: Map<String, String>): Map<String, String> = LinkedHashMap<String, String>().apply {
+        raw.forEach { (rawKey, value) ->
+            val key = rawKey.trim()
+            val label = if (key in DEFAULT_LABELS) value.trim().take(MAX_LABEL_LENGTH) else value
+            if (key.isNotEmpty() && label.isNotEmpty()) put(key, label)
+        }
+    }
+}
+
 /** Public hygiene: optional player device override "did,iid" — never hard-coded. */
 class SettingsStore(ctx: Context) {
     private val sp = ctx.getSharedPreferences("idj", Context.MODE_PRIVATE)
@@ -28,6 +129,12 @@ class SettingsStore(ctx: Context) {
         private set
     var showTVBoxTab by mutableStateOf(sp.getBoolean("stv.home.showTVBox", false))
         private set
+    var autoRefreshSubscriptions by mutableStateOf(sp.getBoolean(KEY_AUTO_REFRESH_SUBS, true))
+        private set
+    private val bottomTabOrderState = mutableStateOf(readStringList(KEY_BOTTOM_TAB_ORDER))
+    val bottomTabOrder: List<String> get() = bottomTabOrderState.value
+    private val bottomTabLabelsState = mutableStateOf(BottomTabPrefs.sanitizeLabels(readRawStringMap(KEY_BOTTOM_TAB_LABELS)))
+    val bottomTabLabels: Map<String, String> get() = bottomTabLabelsState.value
     var enableCMS by mutableStateOf(sp.getBoolean("stv.sources.enableCMS", false))
         private set
     /** Default OFF: prevents untrusted TVBox spider JARs from executing native code or writing .so files unless opted in. */
@@ -54,6 +161,50 @@ class SettingsStore(ctx: Context) {
     fun updateShowNovelTab(on: Boolean) { showNovelTab = on; sp.edit().putBoolean("stv.home.showNovel", on).apply() }
     fun updateShowMusicTab(on: Boolean) { showMusicTab = on; sp.edit().putBoolean("stv.home.showMusic", on).apply() }
     fun updateShowTVBoxTab(on: Boolean) { showTVBoxTab = on; sp.edit().putBoolean("stv.home.showTVBox", on).apply() }
+    fun updateAutoRefreshSubscriptions(on: Boolean) { autoRefreshSubscriptions = on; sp.edit().putBoolean(KEY_AUTO_REFRESH_SUBS, on).apply() }
+    fun orderedBottomTabKeys(
+        showMusic: Boolean = showMusicTab,
+        showNovel: Boolean = showNovelTab,
+        showTVBox: Boolean = showTVBoxTab,
+    ): List<String> = BottomTabPrefs.orderedKeys(bottomTabOrder, showMusic, showNovel, showTVBox)
+
+    fun bottomTabDisplayLabel(key: String, defaultLabel: String = BottomTabPrefs.DEFAULT_LABELS[key] ?: key): String =
+        BottomTabPrefs.displayLabel(bottomTabLabels, key, defaultLabel)
+
+    fun setBottomTabOrder(order: List<String>) {
+        val baseOrder = bottomTabOrderState.value.ifEmpty { BottomTabPrefs.DEFAULT_ORDER }
+        val merged = BottomTabPrefs.mergeOrderPreservingForeign(baseOrder, order)
+        if (merged == bottomTabOrderState.value) return
+        bottomTabOrderState.value = merged
+        writeStringList(KEY_BOTTOM_TAB_ORDER, merged)
+    }
+
+    fun replaceBottomTabOrderFromSync(order: List<String>) {
+        val clean = BottomTabPrefs.sanitizeOrder(order)
+        bottomTabOrderState.value = clean
+        writeStringList(KEY_BOTTOM_TAB_ORDER, clean)
+    }
+
+    fun setBottomTabLabel(key: String, label: String?) {
+        val next = BottomTabPrefs.updateLabel(bottomTabLabelsState.value, key, label)
+        if (next == bottomTabLabelsState.value) return
+        bottomTabLabelsState.value = next
+        writeRawStringMap(KEY_BOTTOM_TAB_LABELS, next)
+    }
+
+    fun replaceBottomTabLabelsFromSync(labels: Map<String, String>) {
+        val clean = BottomTabPrefs.sanitizeLabels(labels)
+        bottomTabLabelsState.value = clean
+        writeRawStringMap(KEY_BOTTOM_TAB_LABELS, clean)
+    }
+
+    fun resetBottomTabs() {
+        bottomTabOrderState.value = emptyList()
+        bottomTabLabelsState.value = emptyMap()
+        // Explicit empty values are portable reset markers; removing these keys would retain stale cloud values.
+        writeStringList(KEY_BOTTOM_TAB_ORDER, emptyList())
+        writeRawStringMap(KEY_BOTTOM_TAB_LABELS, emptyMap())
+    }
     fun updateEnableCMS(on: Boolean) { enableCMS = on; sp.edit().putBoolean("stv.sources.enableCMS", on).apply() }
     fun updateAllowTVBoxJar(on: Boolean) { allowTVBoxJar = on; sp.edit().putBoolean("stv.tvbox.allowJar", on).apply() }
     fun updateBlockTVBoxJarSo(on: Boolean) { blockTVBoxJarSo = on; sp.edit().putBoolean("stv.tvbox.blockJarSo", on).apply() }
@@ -123,9 +274,12 @@ class SettingsStore(ctx: Context) {
         showNovelTab = sp.getBoolean("stv.home.showNovel", true)
         showMusicTab = sp.getBoolean("stv.home.showMusic", true)
         showTVBoxTab = sp.getBoolean("stv.home.showTVBox", false)
+        autoRefreshSubscriptions = sp.getBoolean(KEY_AUTO_REFRESH_SUBS, true)
         enableCMS = sp.getBoolean("stv.sources.enableCMS", false)
         allowTVBoxJar = sp.getBoolean("stv.tvbox.allowJar", false)
         blockTVBoxJarSo = sp.getBoolean("stv.tvbox.blockJarSo", true)
+        bottomTabOrderState.value = readStringList(KEY_BOTTOM_TAB_ORDER)
+        bottomTabLabelsState.value = BottomTabPrefs.sanitizeLabels(readRawStringMap(KEY_BOTTOM_TAB_LABELS))
         homeOrder = readStringList(KEY_HOME_ORDER)
         homeHidden = readStringList(KEY_HOME_HIDDEN).toSet() - "hongguo"
         homeFolders = readFolders()
@@ -360,12 +514,34 @@ class SettingsStore(ctx: Context) {
         sp.edit().putString(key, obj.toString()).apply()
     }
 
+    private fun readRawStringMap(key: String): Map<String, String> = runCatching {
+        val obj = org.json.JSONObject(sp.getString(key, "{}") ?: "{}")
+        LinkedHashMap<String, String>().apply {
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val mapKey = iter.next()
+                val value = obj.optString(mapKey)
+                if (mapKey.isNotBlank() && value.isNotEmpty()) put(mapKey, value)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun writeRawStringMap(key: String, map: Map<String, String>) {
+        val obj = org.json.JSONObject()
+        map.forEach { (mapKey, value) -> obj.put(mapKey, value) }
+        sp.edit().putString(key, obj.toString()).apply()
+    }
+
     companion object {
         private const val KEY_HOME_ORDER = "stv.home.sourceOrder"
         private const val KEY_HOME_HIDDEN = "stv.home.hiddenSources"
         private const val KEY_HOME_FOLDERS = "stv.home.folders"
         private const val KEY_HOME_ALIASES = "stv.home.sourceAliases"
         private const val KEY_PINNED_SEARCH = "stv.search.pinnedSources"
+        const val KEY_AUTO_REFRESH_SUBS = "stv.plugins.autoRefreshSubs"
+        const val KEY_LAST_AUTO_REFRESH_SUBS_AT = "stv.plugins.lastAutoRefreshSubsAt"
+        const val KEY_BOTTOM_TAB_ORDER = "stv.home.bottomTabOrder"
+        const val KEY_BOTTOM_TAB_LABELS = "stv.home.bottomTabLabels"
 
         fun normalizeHomeKey(raw: String): String {
             val t = raw.trim()

@@ -15,6 +15,7 @@ data class HGSeries(
     var isNew: Boolean = false,
     var tags: List<String> = emptyList(),
     var rank: Int = 0,
+    var isLive: Boolean = false,
 )
 
 data class HGEpisode(val ep: Int, val vid: String, val duration: Int = 0, val title: String = "", val page: String? = null, val media: String? = null)
@@ -39,6 +40,14 @@ sealed interface HGDetailBlock {
         override val id: String,
         val url: String,
         val format: String = "mp4",
+        val poster: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+        val caption: String? = null,
+    ) : HGDetailBlock
+    data class Audio(
+        override val id: String,
+        val url: String,
+        val format: String = "mp3",
         val poster: String? = null,
         val headers: Map<String, String> = emptyMap(),
         val caption: String? = null,
@@ -72,6 +81,11 @@ data class HGSeriesDetail(
     var blocks: List<HGDetailBlock> = emptyList(),
     /** Optional secondary list items returned by `detail({ mode: "list", items })`. */
     var nestedItems: List<HGSeries> = emptyList(),
+    /** Pagination state for secondary list details; ignored by ordinary VOD and other providers. */
+    var nestedHasMore: Boolean = false,
+    var nestedTotal: Int = 0,
+    var nestedNextPage: Int = 2,
+    var nestedNextCursor: String? = null,
     /** Optional independent video recommendations returned by an idj1 `detail()` response. */
     var recommendations: List<HGSeries> = emptyList(),
 )

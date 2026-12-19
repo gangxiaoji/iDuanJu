@@ -119,7 +119,7 @@ private fun MineWorkbenchHeader(subTab: Int, pluginCount: Int, onSelect: (Int) -
     val c = IdjThemeColors
     val lib = IdjApp.instance.library
     val plugins = IdjApp.instance.plugins.plugins
-    val enabled = plugins.count { it.enabled && (it.type == "video" || it.type == "shortdrama") }
+    val enabled = plugins.count { it.enabled && (it.type == "video" || it.type == "shortdrama" || it.type == "live") }
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,

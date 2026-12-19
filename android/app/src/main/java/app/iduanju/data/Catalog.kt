@@ -65,7 +65,13 @@ object Catalog {
     fun isCMS(sid: String) = sid.startsWith("cms:")
     fun isTVBox(sid: String) = TVBoxId.isVod(sid)
     /** A live channel list: no timeline, no progress, never cached. */
-    fun isLive(sid: String) = TVBoxId.isLive(sid)
+    fun isLive(sid: String): Boolean {
+        if (TVBoxId.isLive(sid)) return true
+        val pluginId = PluginVideo.pluginId(sid) ?: return false
+        val store = IdjApp.instance.plugins
+        return store.plugins.firstOrNull { it.id == pluginId }?.type == "live" ||
+            store.manifest(pluginId)?.type == app.iduanju.core.plugin.PluginType.live
+    }
     fun isHongguo(sid: String) = !isDirectVideo(sid) && !TVBoxId.isTVBox(sid) && !isCMS(sid) && !PluginVideo.isPlugin(sid) &&
         !app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) && !TGVideo.isTG(sid)
 
@@ -121,11 +127,13 @@ object Catalog {
     private fun plugin(sid: String): PluginVideo = PluginVideo.pluginId(sid)?.let { IdjApp.instance.plugins.video(it) }
         ?: throw ProviderException.invalid("插件已删除")
 
-    private inline fun <T> friendly(f: () -> T): T = try { f() } catch (e: PluginException) { throw ProviderException(e.friendly) }
+    private inline fun <T> friendly(f: () -> T): T = try { f() } catch (e: PluginException) { throw ProviderException(e.friendly, e.code) }
 
     private fun cachedDetail(sid: String): HGSeriesDetail? {
         val hit = detailCache[sid] ?: return null
-        if (System.currentTimeMillis() - hit.second < DETAIL_TTL_MS && hit.first.episodes.isNotEmpty()) return hit.first
+        if (System.currentTimeMillis() - hit.second < DETAIL_TTL_MS &&
+            (hit.first.episodes.isNotEmpty() || hit.first.nestedItems.isNotEmpty() || hit.first.blocks.isNotEmpty())
+        ) return hit.first
         detailCache.remove(sid, hit)
         return null
     }
@@ -162,7 +170,9 @@ object Catalog {
                     }
                 }
             }
-            if (loaded.episodes.isNotEmpty() && !isLive(sid)) detailCache[sid] = loaded to System.currentTimeMillis()
+            if (!loaded.isLive && (loaded.episodes.isNotEmpty() || loaded.nestedItems.isNotEmpty() || loaded.blocks.isNotEmpty())) {
+                detailCache[sid] = loaded to System.currentTimeMillis()
+            }
             rememberPreview(sid, loaded.title, loaded.cover)
             loaded
         }
@@ -174,6 +184,21 @@ object Catalog {
      */
     suspend fun load(sid: String): HGSeriesDetail =
         if (TVBoxId.isTVBox(sid)) runInterruptible(Dispatchers.IO) { detail(sid, web = false) } else withContext(Dispatchers.IO) { detail(sid, web = false) }
+
+    /** Load and merge one plugin secondary-list page; ordinary providers and stale screens are left unchanged. */
+    fun loadNestedNextPage(sid: String, current: HGSeriesDetail): HGSeriesDetail {
+        if (!PluginVideo.isPlugin(sid) || !current.nestedHasMore) return current
+        val page = friendly { plugin(sid).detail(sid, current.nestedNextPage, current.nestedNextCursor) }
+        val merged = current.copy(
+            nestedItems = (current.nestedItems + page.nestedItems).distinctBy { it.seriesId },
+            nestedHasMore = page.nestedHasMore,
+            nestedTotal = maxOf(current.nestedTotal, page.nestedTotal, current.nestedItems.size + page.nestedItems.size),
+            nestedNextPage = page.nestedNextPage,
+            nestedNextCursor = page.nestedNextCursor,
+        )
+        if (!merged.isLive) detailCache[sid] = merged to System.currentTimeMillis()
+        return merged
+    }
 
     /** Second-pass official web enrichment for Hongguo (cast / tags / rating), mirroring iOS Catalog.enriched. */
     fun enrich(sid: String, base: HGSeriesDetail): HGSeriesDetail? {

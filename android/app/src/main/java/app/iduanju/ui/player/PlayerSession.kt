@@ -165,8 +165,13 @@ class PlayerSession internal constructor(
     /** Episodes of the current line (the default line's when the title has one). */
     val episodes: List<HGEpisode> get() = line?.episodes?.takeIf { it.isNotEmpty() } ?: detail?.episodes.orEmpty()
     val episode: HGEpisode? get() = episodes.getOrNull(epIndex)
+    private val livePlugin: Boolean = app.iduanju.core.plugin.PluginVideo.pluginId(seriesId)?.let { pid ->
+        val store = IdjApp.instance.plugins
+        store.plugins.firstOrNull { it.id == pid }?.type == "live" ||
+            store.manifest(pid)?.type == app.iduanju.core.plugin.PluginType.live
+    } == true
     /** A live channel list: episodes are channels, navigation wraps around, nothing is resumed. */
-    val channelList: Boolean get() = detail?.isLive == true
+    val channelList: Boolean get() = detail?.isLive == true || livePlugin
     /** 回看: the finished programme being played instead of the live signal. */
     var replay by mutableStateOf<Programme?>(null)
         private set

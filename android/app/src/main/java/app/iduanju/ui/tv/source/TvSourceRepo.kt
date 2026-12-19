@@ -102,7 +102,7 @@ object TvSourceRepo {
 
     fun enabled(): List<TvSource> {
         val real = IdjApp.instance.plugins.videoPlugins(IdjApp.instance.cms.adultUnlocked)
-            .filter { it.enabled && (it.type == "video" || it.type == "shortdrama") }
+            .filter { it.enabled && (it.type == "video" || it.type == "shortdrama" || it.type == "live") }
             .map { PluginTvSource(it) }
         return real.ifEmpty { fixtureLoader?.invoke().orEmpty() }
     }

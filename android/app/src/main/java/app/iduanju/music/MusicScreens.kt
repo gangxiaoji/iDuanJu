@@ -188,8 +188,13 @@ fun MusicHomePage(
     var loadingFM by remember { mutableStateOf(false) }
     var loadingCharts by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
+    var searchActiveQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    var searchPage by remember { mutableIntStateOf(1) }
+    var searchHasMore by remember { mutableStateOf(false) }
+    var loadingMoreSearch by remember { mutableStateOf(false) }
+    var searchGeneration by remember { mutableIntStateOf(0) }
     var showYueqian by remember { mutableStateOf(false) }
     var yueqianHook by remember { mutableStateOf("谁都只得那双手 靠拥抱亦难任你拥有") }
     var archiveIndex by remember { mutableIntStateOf(0) }
@@ -298,6 +303,78 @@ fun MusicHomePage(
             .filter { it.coverURL.isNotBlank() }
             .take(5)
     }
+
+    fun clearMusicSearch(clearInput: Boolean = false) {
+        searchGeneration++
+        if (clearInput) searchText = ""
+        searchActiveQuery = ""
+        searchResults = emptyList()
+        searching = false
+        searchPage = 1
+        searchHasMore = false
+        loadingMoreSearch = false
+    }
+
+    fun submitMusicSearch() {
+        val query = searchText.trim()
+        if (query.isEmpty()) {
+            clearMusicSearch()
+            return
+        }
+        val generation = ++searchGeneration
+        searchActiveQuery = query
+        searchResults = emptyList()
+        searchPage = 1
+        searchHasMore = false
+        loadingMoreSearch = false
+        searching = true
+        scope.launch {
+            try {
+                val result = MusicProviderHub.searchPage(
+                    query = query,
+                    page = 1,
+                    limitPerSource = 50,
+                    enabledSources = store.enabledOnlineSources,
+                    nasTracks = store.nasTracks,
+                    cookies = store.cookieMap(),
+                )
+                if (generation == searchGeneration) {
+                    searchResults = result.tracks
+                    searchHasMore = result.hasMore
+                }
+            } finally {
+                if (generation == searchGeneration) searching = false
+            }
+        }
+    }
+
+    fun loadMoreMusicSearch() {
+        val query = searchActiveQuery.trim()
+        if (query.isEmpty() || searching || loadingMoreSearch || !searchHasMore) return
+        val generation = searchGeneration
+        val nextPage = searchPage + 1
+        loadingMoreSearch = true
+        scope.launch {
+            try {
+                val result = MusicProviderHub.searchPage(
+                    query = query,
+                    page = nextPage,
+                    limitPerSource = 50,
+                    enabledSources = store.enabledOnlineSources,
+                    nasTracks = store.nasTracks,
+                    cookies = store.cookieMap(),
+                )
+                if (generation == searchGeneration) {
+                    searchResults = appendUniqueMusicTracks(searchResults, result.tracks)
+                    searchPage = nextPage
+                    searchHasMore = result.hasMore
+                }
+            } finally {
+                if (generation == searchGeneration) loadingMoreSearch = false
+            }
+        }
+    }
+
     val searchPlaceholder = remember(enabledSourcesKey, store.nasConfigs.size) {
         val names = installedMusicPlugins.map { it.name }.toMutableList()
         if (store.nasConfigs.isNotEmpty()) names += "个人 NAS"
@@ -348,23 +425,22 @@ fun MusicHomePage(
                     bottomPad = extraBottom,
                     searchText = searchText,
                     onSearchTextChange = {
+                        searchGeneration++
                         searchText = it
-                        if (it.isBlank()) searchResults = emptyList()
+                        searchActiveQuery = ""
+                        searchResults = emptyList()
+                        searchPage = 1
+                        searchHasMore = false
+                        searching = false
+                        loadingMoreSearch = false
                     },
-                    onSearchSubmit = {
-                        scope.launch {
-                            searching = true
-                            searchResults = MusicProviderHub.searchAll(
-                                searchText,
-                                store.enabledOnlineSources,
-                                store.nasTracks,
-                                store.cookieMap(),
-                            )
-                            searching = false
-                        }
-                    },
+                    onSearchSubmit = { submitMusicSearch() },
                     searching = searching,
                     searchResults = searchResults,
+                    searchPage = searchPage,
+                    searchHasMore = searchHasMore,
+                    loadingMoreSearch = loadingMoreSearch,
+                    onLoadMoreSearch = { loadMoreMusicSearch() },
                     searchPlaceholder = searchPlaceholder,
                     heroTracks = heroTracks,
                     charts = visibleCharts,
@@ -554,4 +630,3 @@ fun MusicHomePage(
         )
     }
 }
-

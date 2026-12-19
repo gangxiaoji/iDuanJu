@@ -745,6 +745,20 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
             val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
             st.setPinnedSearchSourcesBulk(list)
         }
+        hp.optJSONArray("bottomTabOrder")?.let { arr ->
+            val order = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            st.replaceBottomTabOrderFromSync(order)
+        }
+        hp.optJSONObject("bottomTabLabels")?.let { obj ->
+            val labels = LinkedHashMap<String, String>()
+            val iter = obj.keys()
+            while (iter.hasNext()) {
+                val key = iter.next()
+                val value = obj.optString(key)
+                if (key.isNotBlank() && value.isNotEmpty()) labels[key] = value
+            }
+            st.replaceBottomTabLabelsFromSync(labels)
+        }
         if (hp.has("showChannelsTab")) st.updateShowChannelsTab(hp.optBoolean("showChannelsTab", true))
         if (hp.has("showMangaTab")) st.updateShowMangaTab(hp.optBoolean("showMangaTab", true))
         if (hp.has("showNovelTab")) st.updateShowNovelTab(hp.optBoolean("showNovelTab", true))
@@ -1275,4 +1289,3 @@ private fun AppBackup.mergeLegadoSources(ctx: Context, incRaw: String) {
     addAll(curRaw)
     if (out.length() > 0) sp.edit().putString("sources", out.toString()).commit()
 }
-

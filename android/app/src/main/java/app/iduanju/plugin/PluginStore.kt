@@ -3,6 +3,7 @@ package app.iduanju.plugin
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import app.iduanju.core.plugin.*
+import app.iduanju.data.SettingsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -60,12 +61,14 @@ class PluginStore(private val ctx: Context,
     private val sp = ctx.getSharedPreferences("idj", Context.MODE_PRIVATE)
     private val root = File(ctx.filesDir, "plugins")
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autoRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     val plugins = mutableStateListOf<Installed>()
     private val live = HashMap<String, PluginVideo>()
     private val danmakuCaps = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val manifestCache = java.util.concurrent.ConcurrentHashMap<String, PluginManifest>()
     private val capsCache = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
     private val extraDomainsCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    private val lastVerifyUrl = java.util.concurrent.ConcurrentHashMap<String, String>()
     val logs = HashMap<String, ArrayDeque<String>>()
 
     init {
@@ -113,7 +116,7 @@ class PluginStore(private val ctx: Context,
 
     fun videoPlugins(adultUnlocked: Boolean, capability: String? = null): List<Installed> =
         visible(adultUnlocked).filter {
-            (it.type == "video" || it.type == "shortdrama") && (capability == null || hasCapability(it.id, capability))
+            isPlayableVideoType(it.type) && (capability == null || hasCapability(it.id, capability))
         }
 
     fun musicPlugins(capability: String? = null): List<Installed> =
@@ -499,6 +502,35 @@ class PluginStore(private val ctx: Context,
         log(id, "已移除授权域名 $normalized")
     }
 
+    private fun requestCloudflareVerification(id: String, title: String, host: PluginHost, url: String): Boolean {
+        lastVerifyUrl[id] = url
+        val probeUrls = authorizedCookieProbeUrls(id)
+        val completed = app.iduanju.ui.components.SiteVerifyHost.requestUserVerificationBlocking(
+            title = title,
+            url = url,
+            extraCookieUrls = probeUrls,
+            onSyncedPerUrl = { perUrl, _ ->
+                VerifiedCookieSources.importAllowedCookies(perUrl, { u -> host.allowed(u) }) { u, raw ->
+                    host.importCookies(u, raw)
+                }
+            },
+        ) { _, ua ->
+            if (ua.isNotBlank()) host.learnedUA = ua
+        }
+        if (completed) lastVerifyUrl.remove(id, url)
+        return completed
+    }
+
+    /** Opens the same Cloudflare WebView used by challenge detection, on the caller's IO thread. */
+    fun verifyCloudflare(id: String): Boolean {
+        val m = manifest(id) ?: throw PluginException("E_INTERNAL", "插件未安装")
+        if (!m.cloudflare) throw PluginException("E_UNSUPPORTED", "插件未声明 Cloudflare 验证")
+        val host = video(id).inst.host
+        val url = lastVerifyUrl[id] ?: authorizedCookieProbeUrls(id).firstOrNull()
+            ?: throw PluginException("E_CF_REQUIRED", "找不到可验证的授权站点")
+        return requestCloudflareVerification(id, m.name, host, url)
+    }
+
     /** Loaded video/shortdrama provider (lazily creates the QuickJS instance on the caller's IO thread). */
     fun video(id: String): PluginVideo = synchronized(live) {
         live[id]?.takeIf { it.inst.broken == null }?.let { return it }
@@ -508,20 +540,7 @@ class PluginStore(private val ctx: Context,
         val initialExtra = extraDomains(id)
         val host = PluginHost(b.manifest, File(root, id), extraDomains = initialExtra, log = { log(id, it) }).apply {
             onVerifyRequired = { url ->
-                val probeUrls = authorizedCookieProbeUrls(id)
-                app.iduanju.ui.components.SiteVerifyHost.requestUserVerificationBlocking(
-                    title = b.manifest.name,
-                    url = url,
-                    extraCookieUrls = probeUrls,
-                    onSyncedPerUrl = { perUrl, _ ->
-                        for ((u, raw) in perUrl) {
-                            if (allowed(u) && raw.isNotBlank()) importCookies(u, raw)
-                        }
-                    },
-                ) { rawCookies, ua ->
-                    importCookies(url, rawCookies)
-                    if (ua.isNotBlank()) learnedUA = ua
-                }
+                requestCloudflareVerification(id, b.manifest.name, this, url)
             }
             onDomainPermissionRequired = { reqHost ->
                 app.iduanju.ui.components.DomainAuthHost.requestApprovalBlocking(
@@ -577,12 +596,16 @@ class PluginStore(private val ctx: Context,
         onMainSync { existing = subscriptions.firstOrNull { it.url == u } }
         val base = existing ?: return null
         val updated = PluginSubscription.refreshPreservingLastGood(base) { subscriptionLoader(u) }
+        var committed = false
         onMainSync {
             val idx = subscriptions.indexOfFirst { it.url == u }
-            if (idx >= 0) subscriptions[idx] = updated else subscriptions.add(updated)
-            saveSubs()
+            if (idx >= 0 && subscriptions[idx] === base) {
+                subscriptions[idx] = updated
+                saveSubs()
+                committed = true
+            }
         }
-        return updated
+        return updated.takeIf { committed }
     }
 
     fun refreshSubscriptions() {
@@ -604,10 +627,39 @@ class PluginStore(private val ctx: Context,
             pool.shutdownNow()
         }
         onMainSync {
+            val merged = mergeSubscriptionRefreshResults(subscriptions.toList(), snap, updated)
             subscriptions.clear()
-            subscriptions.addAll(updated)
+            subscriptions.addAll(merged)
             saveSubs()
         }
+    }
+
+    /** Run a silent refresh at most once per six hours, only when enabled and subscriptions exist. */
+    fun autoRefreshSubscriptionsIfNeeded(): Boolean {
+        var hasSubscriptions = false
+        onMainSync { hasSubscriptions = subscriptions.isNotEmpty() }
+        val nowMs = System.currentTimeMillis()
+        val lastRefreshMs = sp.getLong(SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT, 0L)
+        if (!shouldAutoRefreshSubscriptions(
+                enabled = sp.getBoolean(SettingsStore.KEY_AUTO_REFRESH_SUBS, true),
+                hasSubscriptions = hasSubscriptions,
+                nowMs = nowMs,
+                lastRefreshMs = lastRefreshMs,
+                inFlight = autoRefreshInFlight.get(),
+            ) || !autoRefreshInFlight.compareAndSet(false, true)
+        ) return false
+
+        Thread({
+            try {
+                refreshSubscriptions()
+                sp.edit().putLong(SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT, System.currentTimeMillis()).apply()
+            } catch (e: Exception) {
+                android.util.Log.w("PluginStore", "自动刷新订阅失败", e)
+            } finally {
+                autoRefreshInFlight.set(false)
+            }
+        }, "idj-subscription-auto-refresh").apply { isDaemon = true }.start()
+        return true
     }
 
     fun removeFailedSubscriptions(): Int {
@@ -683,9 +735,36 @@ class PluginStore(private val ctx: Context,
 
     companion object {
         private val NATIVE_BUNDLED_SKIP_IDS = setOf("com.iduanju.hongguo", "com.iduanju.huangguo")
+        const val AUTO_REFRESH_SUBS_INTERVAL_MS = 6L * 60 * 60 * 1000
         const val KEY = "stv.plugins.index"
         const val SUBS = "stv.plugins.subscriptions"
         const val ALLOW_INSECURE = "stv.plugins.allowInsecureURLs"
+
+        internal fun shouldAutoRefreshSubscriptions(
+            enabled: Boolean,
+            hasSubscriptions: Boolean,
+            nowMs: Long,
+            lastRefreshMs: Long,
+            inFlight: Boolean,
+        ): Boolean = enabled && hasSubscriptions && !inFlight &&
+            (lastRefreshMs <= 0L || (nowMs >= lastRefreshMs && nowMs - lastRefreshMs >= AUTO_REFRESH_SUBS_INTERVAL_MS))
+
+        internal fun mergeSubscriptionRefreshResults(
+            current: List<PluginSubscription>,
+            snapshot: List<PluginSubscription>,
+            refreshed: List<PluginSubscription>,
+        ): List<PluginSubscription> {
+            val originalByUrl = snapshot.associateBy { it.url }
+            val refreshedByUrl = refreshed.associateBy { it.url }
+            return current.map { currentSubscription ->
+                val original = originalByUrl[currentSubscription.url]
+                val replacement = refreshedByUrl[currentSubscription.url]
+                if (original === currentSubscription && replacement != null) replacement else currentSubscription
+            }
+        }
+
+        fun isPlayableVideoType(type: String): Boolean = type == "video" || type == "shortdrama" || type == "live"
+        fun isVodType(type: String): Boolean = type == "video" || type == "shortdrama"
         private val KNOWN_OPTIONAL_EXPORTS = listOf(
             "danmaku", "filterPanel", "peopleRank", "person", "suggestions",
             "charts", "playlists", "playlistDetail", "daily", "fm", "lyrics", "artist", "album", "accountPlaylists",

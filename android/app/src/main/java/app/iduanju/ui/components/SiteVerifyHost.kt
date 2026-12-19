@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.iduanju.plugin.VerifiedCookieSources
 import app.iduanju.ui.theme.IdjThemeColors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -120,32 +121,15 @@ fun SiteVerifyHostOverlay() {
     fun completeWithCurrentCookies() {
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
-        val merged = LinkedHashMap<String, String>()
-        val perUrl = LinkedHashMap<String, String>()
-        fun collect(u: String?) {
-            if (u.isNullOrBlank()) return
-            val raw = runCatching { cm.getCookie(u) }.getOrNull().orEmpty()
-            if (raw.isNotBlank()) perUrl[u] = raw
-            for (seg in raw.split(';')) {
-                val t = seg.trim()
-                val eq = t.indexOf('=')
-                if (eq > 0) {
-                    val k = t.substring(0, eq).trim()
-                    val v = t.substring(eq + 1).trim()
-                    if (k.isNotEmpty()) merged[k] = v
-                }
-            }
-        }
-        collect(req.url)
-        val currentUrl = runCatching { webView?.url }.getOrNull()
-        if (!currentUrl.isNullOrBlank() && currentUrl != req.url) collect(currentUrl)
-        for (extra in req.extraCookieUrls) {
-            collect(extra)
-        }
-        val cookies = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val snapshot = VerifiedCookieSources.collect(
+            challengeUrl = req.url,
+            currentUrl = runCatching { webView?.url }.getOrNull(),
+            extraCookieUrls = req.extraCookieUrls,
+            getCookie = { u -> cm.getCookie(u) },
+        )
         val ua = runCatching { webView?.settings?.userAgentString }.getOrNull().orEmpty()
-        req.finishPerUrl?.invoke(perUrl)
-        req.finish(cookies, ua)
+        req.finishPerUrl?.invoke(snapshot.bySourceUrl)
+        req.finish(snapshot.challengeCookies, ua)
     }
 
     Dialog(

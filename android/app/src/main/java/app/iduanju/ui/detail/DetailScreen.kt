@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -69,8 +70,13 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.data.WatchProgress
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.iduanju.ui.components.*
 import app.iduanju.ui.player.InlinePlayer
+import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -136,8 +142,13 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     }
     var d by remember(seriesId) { mutableStateOf<HGSeriesDetail?>(null) }
     var err by remember(seriesId) { mutableStateOf<String?>(null) }
+    var errorCode by remember(seriesId) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var switchSourceOpen by remember { mutableStateOf(false) }
+    var nestedLoadingMore by remember(activeSid) { mutableStateOf(false) }
+    var nestedLoadError by remember(activeSid) { mutableStateOf<String?>(null) }
+    var verifyingSite by remember(activeSid) { mutableStateOf(false) }
+    val detailScope = rememberCoroutineScope()
 
     val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
         collectSwitchableSources(ia, activeSid)
@@ -146,6 +157,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
 
     LaunchedEffect(activeSid, reload) {
         err = null
+        errorCode = null
         try {
             if (app.iduanju.BuildConfig.DEBUG && activeSid in listOf("ui-color-bars", "ui-detail-sparse", "ui-detail-full")) {
                 d = HGSeriesDetail(
@@ -176,7 +188,50 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             throw e
         } catch (e: Exception) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            errorCode = (e as? app.iduanju.core.util.ProviderException)?.code
             err = e.message ?: "加载失败"
+        }
+    }
+    val loadMoreNested: () -> Unit = {
+        val current = d
+        val targetSid = activeSid
+        if (current != null && current.nestedHasMore && !nestedLoadingMore) {
+            nestedLoadingMore = true
+            nestedLoadError = null
+            detailScope.launch {
+                try {
+                    val updated = withContext(Dispatchers.IO) {
+                        app.iduanju.data.Catalog.loadNestedNextPage(targetSid, current)
+                    }
+                    if (activeSid == targetSid && d?.seriesId == current.seriesId) d = updated
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    nestedLoadError = e.message ?: "加载失败"
+                } finally {
+                    if (activeSid == targetSid) nestedLoadingMore = false
+                }
+            }
+        }
+    }
+    val verifyCloudflare: () -> Unit = {
+        val targetSid = activeSid
+        val pluginId = app.iduanju.core.plugin.PluginVideo.pluginId(targetSid)
+        if (pluginId != null && !verifyingSite) {
+            verifyingSite = true
+            detailScope.launch {
+                try {
+                    val completed = withContext(Dispatchers.IO) { ia.plugins.verifyCloudflare(pluginId) }
+                    if (completed && activeSid == targetSid) reload++
+                    else if (!completed && activeSid == targetSid) err = "验证未完成，可再次点击「立即验证」"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    err = e.message ?: "验证失败"
+                } finally {
+                    verifyingSite = false
+                }
+            }
         }
     }
     val metrics = LocalLayoutMetrics.current
@@ -364,6 +419,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
                                     showActions = false,
+                                    nestedLoadingMore = nestedLoadingMore,
+                                    nestedLoadError = nestedLoadError,
+                                    onLoadMoreNested = loadMoreNested,
                                     onActions = { actionsBottom = it },
                                 )
                             }
@@ -399,9 +457,14 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             topInset = false,
                             horizontalPadding = 24.dp,
                         )
-                        if (dd.nestedItems.isNotEmpty()) {
+                        if (dd.nestedItems.isNotEmpty() || dd.nestedHasMore) {
                             RichNestedListSection(
                                 items = dd.nestedItems,
+                                total = dd.nestedTotal,
+                                hasMore = dd.nestedHasMore,
+                                loadingMore = nestedLoadingMore,
+                                loadError = nestedLoadError,
+                                onLoadMore = loadMoreNested,
                                 horizontalPadding = 24.dp,
                                 onOpenSeries = onOpenSeries,
                             )
@@ -490,8 +553,24 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 startEp = startEp,
                                 canSwitchSource = canSwitchSource,
                                 onSwitchSource = { switchSourceOpen = true },
+                                nestedLoadingMore = nestedLoadingMore,
+                                nestedLoadError = nestedLoadError,
+                                onLoadMoreNested = loadMoreNested,
                             ) { actionsBottom = it }
-                            err != null -> ErrorState(err!!, Modifier.padding(top = 12.dp)) { reload++ }
+                            err != null -> Column(
+                                Modifier.fillMaxWidth().padding(top = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ErrorState(err!!, Modifier.fillMaxWidth()) { reload++ }
+                                val pluginId = app.iduanju.core.plugin.PluginVideo.pluginId(activeSid)
+                                if (errorCode == "E_CF_REQUIRED" && pluginId != null) {
+                                    Button(onClick = verifyCloudflare, enabled = !verifyingSite) {
+                                        if (verifyingSite) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        else Text("立即验证")
+                                    }
+                                }
+                            }
                             else -> Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SkeletonBlock(Modifier.fillMaxWidth().height(50.dp), 25.dp)
                                 repeat(3) { i -> SkeletonBlock(Modifier.fillMaxWidth(if (i == 2) 0.6f else 1f).height(15.dp), 4.dp) }
@@ -1166,6 +1245,9 @@ private fun DetailBody(
     startEp: Int,
     canSwitchSource: Boolean = false,
     onSwitchSource: () -> Unit = {},
+    nestedLoadingMore: Boolean = false,
+    nestedLoadError: String? = null,
+    onLoadMoreNested: () -> Unit = {},
     showActions: Boolean = true,
     onActions: (Float) -> Unit,
 ) {
@@ -1178,7 +1260,7 @@ private fun DetailBody(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
+            if (d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore) {
                 PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
             }
             Heart(sid, d, 48.dp)
@@ -1220,9 +1302,14 @@ private fun DetailBody(
             }
         }
     }
-    if (d.nestedItems.isNotEmpty()) {
+    if (d.nestedItems.isNotEmpty() || d.nestedHasMore) {
         RichNestedListSection(
             items = d.nestedItems,
+            total = d.nestedTotal,
+            hasMore = d.nestedHasMore,
+            loadingMore = nestedLoadingMore,
+            loadError = nestedLoadError,
+            onLoadMore = onLoadMoreNested,
             horizontalPadding = 20.dp,
             onOpenSeries = onOpenSeries,
         )
@@ -1249,6 +1336,11 @@ private fun DetailBody(
 @Composable
 private fun RichNestedListSection(
     items: List<HGSeries>,
+    total: Int,
+    hasMore: Boolean,
+    loadingMore: Boolean,
+    loadError: String?,
+    onLoadMore: () -> Unit,
     horizontalPadding: Dp,
     onOpenSeries: (String) -> Unit,
 ) {
@@ -1257,6 +1349,12 @@ private fun RichNestedListSection(
         Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val count = total.takeIf { it > 0 } ?: items.size
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("二级列表", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text("${items.size} / $count", color = c.tertiary, fontSize = 12.sp)
+        }
         items.forEach { item ->
             Row(
                 Modifier.fillMaxWidth()
@@ -1286,6 +1384,15 @@ private fun RichNestedListSection(
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.tertiary, modifier = Modifier.size(18.dp))
             }
         }
+        if (!loadError.isNullOrBlank()) {
+            Text("加载失败：$loadError", color = c.secondary, fontSize = 12.sp)
+        }
+        if (hasMore) {
+            OutlinedButton(onClick = onLoadMore, enabled = !loadingMore, modifier = Modifier.fillMaxWidth()) {
+                if (loadingMore) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Text(if (loadError.isNullOrBlank()) "加载更多" else "重试加载")
+            }
+        }
     }
 }
 
@@ -1300,6 +1407,7 @@ private fun RichDetailBlocksSection(
 ) {
     val c = IdjThemeColors
     var lightboxUrl by remember { mutableStateOf<String?>(null) }
+    var activeAudioPlayerId by remember { mutableStateOf<String?>(null) }
 
     Column(
         Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 16.dp),
@@ -1415,6 +1523,14 @@ private fun RichDetailBlocksSection(
                         }
                     }
                 }
+                is HGDetailBlock.Audio -> {
+                    val playerId = block.id.ifBlank { block.url }
+                    InlineBlockAudioPlayer(
+                        block = block,
+                        isActive = activeAudioPlayerId == playerId,
+                        onActivate = { activeAudioPlayerId = playerId },
+                    )
+                }
             }
         }
     }
@@ -1438,6 +1554,105 @@ private fun RichDetailBlocksSection(
             }
         }
     }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun InlineBlockAudioPlayer(
+    block: HGDetailBlock.Audio,
+    isActive: Boolean,
+    onActivate: () -> Unit,
+) {
+    val c = IdjThemeColors
+    val context = LocalContext.current
+    var isPlaying by remember(block.id) { mutableStateOf(false) }
+    var posMs by remember(block.id) { mutableLongStateOf(0L) }
+    var durMs by remember(block.id) { mutableLongStateOf(0L) }
+    val exoPlayer = remember(isActive, block.url, block.headers) {
+        if (!isActive) null else {
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(PlayerSources.http(block.headers, lan = false, targetUrl = block.url)))
+                .build().apply {
+                    setMediaItem(MediaItem.fromUri(block.url))
+                    playWhenReady = true
+                    prepare()
+                }
+        }
+    }
+    DisposableEffect(exoPlayer) {
+        if (exoPlayer == null) {
+            isPlaying = false
+            posMs = 0L
+            durMs = 0L
+            onDispose {}
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            }
+            exoPlayer.addListener(listener)
+            onDispose { exoPlayer.removeListener(listener); exoPlayer.release() }
+        }
+    }
+    LaunchedEffect(exoPlayer, isActive) {
+        while (exoPlayer != null && isActive) {
+            posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (exoPlayer.duration > 0L) durMs = exoPlayer.duration
+            kotlinx.coroutines.delay(400)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card)
+            .border(0.8.dp, c.hairline, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape).background(c.accent).clickable {
+                if (isActive && exoPlayer != null) {
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                } else onActivate()
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (isActive && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                null,
+                tint = c.onAccent,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                block.caption?.takeIf { it.isNotBlank() } ?: "音频 · ${block.format.uppercase()}",
+                color = c.text,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(formatAudioClock(posMs / 1000L), color = c.tertiary, fontSize = 11.sp)
+                Slider(
+                    value = if (durMs > 0L) (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                    onValueChange = { fraction ->
+                        if (durMs > 0L && exoPlayer != null) {
+                            val target = (fraction * durMs).toLong()
+                            posMs = target
+                            exoPlayer.seekTo(target)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).height(24.dp),
+                    colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
+                )
+                Text(formatAudioClock(durMs / 1000L), color = c.tertiary, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+private fun formatAudioClock(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
 }
 
 @Stable

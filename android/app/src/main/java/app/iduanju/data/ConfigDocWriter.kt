@@ -77,8 +77,8 @@ internal object ConfigDocWriter {
     private fun writeHomePrefs(portable: JSONObject, merged: SyncDocument) {
         val home = portable.optJSONObject(ConfigSyncNames.HOME_PREFS) ?: JSONObject().also { portable.put(ConfigSyncNames.HOME_PREFS, it) }
         val values = merged.groups[ConfigSyncNames.HOME_PREFS]?.values.orEmpty()
-        val stale = home.keys().asSequence().filter { it != ConfigSyncNames.HOME_FOLDERS && it !in values }.toList()
-        stale.forEach { home.remove(it) }
+        // homePrefs is an open cross-platform object. Missing keys are not deletes (the group is partial);
+        // preserve unknown desktop fields and apply only values carried by the merged Sync v2 document.
         values.forEach { (key, value) -> CanonicalJson.putInto(home, key, value) }
         home.put(ConfigSyncNames.HOME_FOLDERS, toArray(merged.collections[ConfigSyncNames.HOME_FOLDER_ITEMS.name]))
     }
