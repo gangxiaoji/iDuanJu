@@ -283,6 +283,7 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
         app.manga.reloadFromPrefs()
         app.tg.reloadFromPrefs()
         app.settings.reloadFromPrefs()
+        restoreLegacyHomeFoldersFromAndroidPrefs(root, app.settings)
         app.musicStore.reloadFromPrefs()
         app.lxMusicStore.reloadFromDisk()
         app.musicFreeStore.reloadFromDisk()
@@ -313,6 +314,19 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
             pulled = pulled.toList(),
         )
     }
+}
+
+/** Legacy Android-only backups have no portable homeFolders; apply their snapshot via the store monitor. */
+internal fun restoreLegacyHomeFoldersFromAndroidPrefs(root: JSONObject, settings: SettingsStore): Boolean {
+    if (root.optJSONObject("portable")?.optJSONObject("homePrefs")?.optJSONArray("homeFolders") != null) return false
+    val encoded = root.optString("androidPrefsBase64", "")
+    if (encoded.isBlank()) return false
+    val allPrefs = runCatching { JSONObject(String(AppBackup.unb64(encoded), Charsets.UTF_8)) }.getOrNull() ?: return false
+    val entry = allPrefs.optJSONObject(SyncPrefKeys.PREFS_IDJ)?.optJSONObject(SettingsStore.KEY_HOME_FOLDERS) ?: return false
+    if (entry.optString("t") != "s") return false
+    val folders = runCatching { JSONArray(entry.optString("v")) }.getOrNull() ?: return false
+    settings.replaceFoldersFromSync(SettingsStore.parseHomeFolders(folders))
+    return true
 }
 
 /** 首页结构指纹：状态快照在主线程读，插件脚本摘要交给 IO 线程，主线程不做文件 I/O。 */
@@ -938,6 +952,7 @@ private fun AppBackup.mergeAndroidPrefs(ctx: Context, allPrefs: JSONObject) {
         while (keys.hasNext()) {
             val k = keys.next()
             if (!shouldBackupPrefKey(name, k)) continue
+            if (name == SyncPrefKeys.PREFS_IDJ && k == SettingsStore.KEY_HOME_FOLDERS) continue
             val entry = incoming.optJSONObject(k) ?: continue
             val type = entry.optString("t")
             when {

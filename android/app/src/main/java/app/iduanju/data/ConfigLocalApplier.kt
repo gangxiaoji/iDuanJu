@@ -61,7 +61,8 @@ internal object ConfigLocalApplier {
     private fun removeNativeKeys(ctx: Context, local: SyncDocument, merged: SyncDocument) {
         for (prefName in AppBackup.BACKUP_PREFS) {
             val group = ConfigSyncNames.nativeGroup(prefName)
-            val stale = local.groups[group]?.values?.keys.orEmpty() - merged.groups[group]?.values?.keys.orEmpty()
+            val stale = (local.groups[group]?.values?.keys.orEmpty() - merged.groups[group]?.values?.keys.orEmpty())
+                .filterNot { SyncPrefKeys.isPortableOwned(prefName, it) }
             if (stale.isEmpty()) continue
             val editor = ctx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit()
             stale.forEach { editor.remove(it) }

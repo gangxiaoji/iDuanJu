@@ -113,6 +113,7 @@ import app.iduanju.core.cms.CMSSite
 import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.core.hongguo.HGSeries
+import app.iduanju.data.SettingsStore
 import app.iduanju.data.WatchProgress
 import app.iduanju.plugin.PluginStore
 import app.iduanju.ui.Routes
@@ -455,9 +456,14 @@ private fun ChannelWorkbenchBody(
                             val shorts = allItems.filter { homeBucketOf(it) == HomeChannelBucket.SHORTDRAMA }.map { it.key }
                             val videos = allItems.filter { homeBucketOf(it) == HomeChannelBucket.VIDEO }.map { it.key }
                             val cms = allItems.filter { homeBucketOf(it) == HomeChannelBucket.CMS }.map { it.key }
-                            if (shorts.size >= 2) settings.createFolder("短剧", "bolt", shorts)
-                            if (videos.size >= 2) settings.createFolder("影视", "film", videos)
-                            if (cms.size >= 2) settings.createFolder("采集站", "server", cms)
+                            fun createUnownedGroup(name: String, icon: String, candidates: List<String>) {
+                                val owned = settings.homeFolders.flatMap { it.sourceKeys }.toSet()
+                                val unowned = candidates.map(SettingsStore::normalizeHomeKey).distinct().filterNot { it in owned }
+                                if (unowned.isNotEmpty()) settings.tryCreateFolderWithMovePlan(name, icon, unowned)
+                            }
+                            if (shorts.size >= 2) createUnownedGroup("短剧", "bolt", shorts)
+                            if (videos.size >= 2) createUnownedGroup("影视", "film", videos)
+                            if (cms.size >= 2) createUnownedGroup("采集站", "server", cms)
                         }
                         .padding(horizontal = 9.dp, vertical = 4.dp),
                 ) {

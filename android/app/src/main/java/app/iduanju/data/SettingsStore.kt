@@ -354,6 +354,9 @@ class SettingsStore(ctx: Context) {
         val normKeySet = normKeys.toSet()
         val confirmed = confirmedSourceKeys.map(::normalizeHomeKey).filter { it in normKeySet }.distinct()
         val normalizedMovePlan = movePlan.mapKeys { normalizeHomeKey(it.key) }.filterKeys { it in normKeySet }
+        check(movePlanMatchesCurrentOwners(null, normKeySet, emptySet(), normalizedMovePlan)) {
+            "Folder source ownership changed; a new confirmation is required."
+        }
         val fid = "f_" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         val cleanedExisting = homeFolders.mapNotNull { f ->
             val remove = normalizedMovePlan.filterValues { f.id in it }.keys
@@ -501,6 +504,8 @@ class SettingsStore(ctx: Context) {
     @Synchronized
     fun setFolderLastActive(folderId: String, sourceKey: String) {
         val norm = normalizeHomeKey(sourceKey)
+        val currentFolder = homeFolders.firstOrNull { it.id == folderId } ?: return
+        if (norm !in currentFolder.sourceKeys) return
         val next = homeFolders.map { f ->
             if (f.id == folderId && f.lastActiveKey != norm) f.copy(lastActiveKey = norm) else f
         }
@@ -620,7 +625,7 @@ class SettingsStore(ctx: Context) {
     companion object {
         private const val KEY_HOME_ORDER = "stv.home.sourceOrder"
         private const val KEY_HOME_HIDDEN = "stv.home.hiddenSources"
-        private const val KEY_HOME_FOLDERS = "stv.home.folders"
+        internal const val KEY_HOME_FOLDERS = "stv.home.folders"
         private const val KEY_HOME_ALIASES = "stv.home.sourceAliases"
         private const val KEY_PINNED_SEARCH = "stv.search.pinnedSources"
         const val KEY_AUTO_REFRESH_SUBS = "stv.plugins.autoRefreshSubs"

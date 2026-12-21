@@ -688,12 +688,41 @@ class AdultHistoryBackupRestoreE2ETest {
         val pending = pendingHomeFolderMove(selectedDraft, oldPlan)
 
         // Simulate a concurrent sync write that adds a second owner after the confirmation panel opened.
-        val concurrentOwner = app.settings.createFolder(
+        val concurrentOwner = HomeFolder(
+            id = "sync-owner-$suffix",
             name = "同步新增 owner $suffix",
             sourceKeys = listOf(movingKey),
+            lastActiveKey = movingKey,
             confirmedSourceKeys = listOf(movingKey),
         )
+        app.settings.replaceFoldersFromSync(app.settings.homeFolders + concurrentOwner)
         val beforeStaleConfirmation = app.settings.homeFolders.toList()
+        val idjPrefs = app.getSharedPreferences("idj", Context.MODE_PRIVATE)
+        val folderPrefsBefore = idjPrefs.getString(SettingsStore.KEY_HOME_FOLDERS, null)
+        val orderPrefsBefore = idjPrefs.getString("stv.home.sourceOrder", null)
+        val hiddenPrefsBefore = idjPrefs.getString("stv.home.hiddenSources", null)
+
+        val directStaleFailure = runCatching {
+            app.settings.createFolder(
+                name = "直接创建过期计划 $suffix",
+                sourceKeys = listOf(movingKey),
+                movePlan = oldPlan,
+            )
+        }.exceptionOrNull()
+        assertTrue("direct create must reject a stale owner snapshot", directStaleFailure is IllegalStateException)
+        assertEquals(beforeStaleConfirmation, app.settings.homeFolders)
+        assertEquals(folderPrefsBefore, idjPrefs.getString(SettingsStore.KEY_HOME_FOLDERS, null))
+        assertEquals(orderPrefsBefore, idjPrefs.getString("stv.home.sourceOrder", null))
+        assertEquals(hiddenPrefsBefore, idjPrefs.getString("stv.home.hiddenSources", null))
+
+        val directEmptyPlanFailure = runCatching {
+            app.settings.createFolder(name = "直接创建空计划 $suffix", sourceKeys = listOf(movingKey))
+        }.exceptionOrNull()
+        assertTrue("direct create must reject an empty plan when another folder owns the key", directEmptyPlanFailure is IllegalStateException)
+        assertEquals(beforeStaleConfirmation, app.settings.homeFolders)
+        assertEquals(folderPrefsBefore, idjPrefs.getString(SettingsStore.KEY_HOME_FOLDERS, null))
+        assertEquals(orderPrefsBefore, idjPrefs.getString("stv.home.sourceOrder", null))
+        assertEquals(hiddenPrefsBefore, idjPrefs.getString("stv.home.hiddenSources", null))
 
         assertNull(
             "a create-folder confirmation must reject an owner snapshot that is now stale",
@@ -733,12 +762,15 @@ class AdultHistoryBackupRestoreE2ETest {
             adult = true,
             confirmedSourceKeys = listOf(sourceKey),
         )
-        val second = app.settings.createFolder(
+        val second = HomeFolder(
+            id = "ambiguous-$suffix",
             name = "歧义成人来源 B $suffix",
             sourceKeys = listOf(sourceKey),
+            lastActiveKey = sourceKey,
             adult = true,
             confirmedSourceKeys = listOf(sourceKey),
         )
+        app.settings.replaceFoldersFromSync(app.settings.homeFolders + second)
         val legacyRow = progress(MacCMS.sid(siteKey, "ambiguous-legacy"), "", updatedAt = 885L).copy(homeGroupAdult = false)
         app.library.record(legacyRow)
 
@@ -937,6 +969,143 @@ class AdultHistoryBackupRestoreE2ETest {
         assertEquals(1, archivedMatches.size)
         assertTrue(archivedMatches.single().optBoolean("homeGroupAdult"))
         assertEquals(54.0, archivedMatches.single().optDouble("sec"), 0.001)
+    }
+
+    @Test
+    fun legacyNativeOnlyBackupRestoresFoldersThroughSettingsStoreBoundary() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val context: Context = app
+        val suffix = System.nanoTime().toString()
+        val archivedKey = "plugin:legacy-native-$suffix"
+        val archivedFolder = HomeFolder(
+            id = "legacy-native-folder-$suffix",
+            name = "旧 native",
+            sourceKeys = listOf(archivedKey),
+            lastActiveKey = archivedKey,
+            confirmedSourceKeys = listOf(archivedKey),
+        )
+        val localFolder = app.settings.createFolder(
+            name = "本机待替换文件夹 $suffix",
+            sourceKeys = listOf("plugin:local-before-restore-$suffix"),
+        )
+
+        val archiveRoot = AppBackup.parseArchive(AppBackup.createBackupData(context))
+        val nativePrefs = JSONObject(String(AppBackup.unb64(archiveRoot.getString("androidPrefsBase64")), Charsets.UTF_8))
+        val idjPrefs = nativePrefs.optJSONObject("idj") ?: JSONObject().also { nativePrefs.put("idj", it) }
+        idjPrefs.put(
+            SettingsStore.KEY_HOME_FOLDERS,
+            JSONObject().put("t", "s").put("v", SettingsStore.homeFoldersToJson(listOf(archivedFolder)).toString()),
+        )
+        archiveRoot.put("androidPrefsBase64", AppBackup.b64(nativePrefs.toString().toByteArray(Charsets.UTF_8)))
+        archiveRoot.getJSONObject("portable").getJSONObject("homePrefs").remove("homeFolders")
+        val legacyNativeOnlyArchive = AppBackup.encodeArchive(archiveRoot.toString().toByteArray(Charsets.UTF_8))
+
+        app.settings.replaceFoldersFromSync(listOf(localFolder))
+        AppBackup.restore(context, legacyNativeOnlyArchive)
+
+        assertEquals(listOf(archivedFolder), app.settings.homeFolders)
+        assertEquals(
+            SettingsStore.homeFoldersToJson(listOf(archivedFolder)).toString(),
+            context.getSharedPreferences("idj", Context.MODE_PRIVATE).getString(SettingsStore.KEY_HOME_FOLDERS, null),
+        )
+        assertEquals(listOf(archivedFolder), SettingsStore(context).homeFolders)
+    }
+
+    @Test
+    fun backupRestoreOwnerSnapshotPrecedesMoveConfirmationAndLeavesNoStaleOwnershipMarker() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val context: Context = app
+        val suffix = System.nanoTime().toString()
+        val movingKey = "plugin:restore-move-$suffix"
+        val owner = app.settings.createFolder(
+            name = "本机 owner $suffix",
+            sourceKeys = listOf(movingKey, "plugin:restore-keep-$suffix"),
+            confirmedSourceKeys = listOf(movingKey),
+        )
+        val target = app.settings.createFolder(
+            name = "本机目标 $suffix",
+            sourceKeys = listOf("plugin:restore-target-$suffix"),
+        )
+        val initialFolders = app.settings.homeFolders.toList()
+        val stalePlan = homeFolderSourceMovePlan(initialFolders, target.id, listOf(movingKey))
+        assertEquals(setOf(owner.id), stalePlan.getValue(movingKey))
+        val targetDraft = target.copy(
+            sourceKeys = target.sourceKeys + movingKey,
+            confirmedSourceKeys = target.confirmedSourceKeys + movingKey,
+        )
+        val restoredOwner = HomeFolder(
+            id = "restored-owner-$suffix",
+            name = "恢复 owner",
+            sourceKeys = listOf(movingKey),
+            lastActiveKey = movingKey,
+            confirmedSourceKeys = listOf(movingKey),
+        )
+
+        app.settings.replaceFoldersFromSync(initialFolders + restoredOwner)
+        val archive = AppBackup.createBackupData(context)
+        app.settings.replaceFoldersFromSync(initialFolders)
+        assertEquals(initialFolders, app.settings.homeFolders)
+        AppBackup.restore(context, archive)
+
+        val restoredFolders = app.settings.homeFolders.toList()
+        assertEquals(initialFolders + restoredOwner, restoredFolders)
+        assertEquals(2, restoredFolders.count { movingKey in it.sourceKeys })
+        val prefs = context.getSharedPreferences("idj", Context.MODE_PRIVATE)
+        val persistedAfterRestore = prefs.getString(SettingsStore.KEY_HOME_FOLDERS, null)
+        assertNull(app.settings.tryCreateFolderWithMovePlan(
+            name = "restore 后过期新建 $suffix",
+            sourceKeys = listOf(movingKey),
+            movePlan = stalePlan,
+        ))
+        assertFalse(app.settings.updateFolder(targetDraft, stalePlan))
+
+        val staleDirectFailure = runCatching {
+            app.settings.createFolder(name = "restore 后过期 direct $suffix", sourceKeys = listOf(movingKey), movePlan = stalePlan)
+        }.exceptionOrNull()
+        assertTrue(staleDirectFailure is IllegalStateException)
+        val emptyDirectFailure = runCatching {
+            app.settings.createFolder(name = "restore 后空计划 direct $suffix", sourceKeys = listOf(movingKey))
+        }.exceptionOrNull()
+        assertTrue(emptyDirectFailure is IllegalStateException)
+        assertEquals(restoredFolders, app.settings.homeFolders)
+        assertEquals(persistedAfterRestore, prefs.getString(SettingsStore.KEY_HOME_FOLDERS, null))
+
+        val confirmedPlan = homeFolderSourceMovePlan(app.settings.homeFolders, target.id, listOf(movingKey))
+        assertEquals(setOf(owner.id, restoredOwner.id), confirmedPlan.getValue(movingKey))
+        assertTrue(app.settings.updateFolder(targetDraft, confirmedPlan))
+        val afterMove = app.settings.homeFolders
+        assertEquals(1, afterMove.count { movingKey in it.sourceKeys })
+        assertTrue(movingKey in afterMove.single { it.id == target.id }.confirmedSourceKeys)
+        assertFalse(movingKey in afterMove.single { it.id == owner.id }.confirmedSourceKeys)
+        assertFalse(afterMove.any { it.id == restoredOwner.id })
+        assertEquals(afterMove, SettingsStore(context).homeFolders)
+    }
+
+    @Test
+    fun staleLastActiveCallbackCannotReassignAKeyRemovedFromItsFolder() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val retainedKey = "plugin:last-active-retained-$suffix"
+        val removedKey = "plugin:last-active-removed-$suffix"
+        val folder = app.settings.createFolder(
+            name = "lastActive 过期回调 $suffix",
+            sourceKeys = listOf(retainedKey, removedKey),
+        )
+        app.settings.setFolderLastActive(folder.id, removedKey)
+        assertEquals(removedKey, app.settings.homeFolders.single { it.id == folder.id }.lastActiveKey)
+        assertTrue(app.settings.updateFolder(
+            app.settings.homeFolders.single { it.id == folder.id }.copy(sourceKeys = listOf(retainedKey)),
+        ))
+        val current = app.settings.homeFolders.single { it.id == folder.id }
+        assertEquals(retainedKey, current.lastActiveKey)
+        val prefs = app.getSharedPreferences("idj", Context.MODE_PRIVATE)
+        val persisted = prefs.getString(SettingsStore.KEY_HOME_FOLDERS, null)
+
+        app.settings.setFolderLastActive(folder.id, removedKey)
+
+        assertEquals(current, app.settings.homeFolders.single { it.id == folder.id })
+        assertEquals(persisted, prefs.getString(SettingsStore.KEY_HOME_FOLDERS, null))
+        assertEquals(current, SettingsStore(app).homeFolders.single { it.id == folder.id })
     }
 
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(
