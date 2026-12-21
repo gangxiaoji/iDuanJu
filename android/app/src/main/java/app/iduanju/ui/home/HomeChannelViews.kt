@@ -495,7 +495,7 @@ private fun ChannelWorkbenchBody(
                 initialFolder = ef,
                 allSources = allItems,
                 onDismiss = { wbEditingFolder = null },
-                onSave = { settings.updateFolder(it); wbEditingFolder = null },
+                onSave = { folder, movePlan -> settings.updateFolder(folder, movePlan); wbEditingFolder = null },
                 onDissolve = { settings.dissolveFolder(ef.id); wbEditingFolder = null },
             )
         }
@@ -504,7 +504,11 @@ private fun ChannelWorkbenchBody(
                 initialFolder = null,
                 allSources = allItems,
                 onDismiss = { wbCreating = false },
-                onSave = { settings.createFolder(it.name, it.icon, it.sourceKeys, it.locked); wbCreating = false },
+                onSave = { folder, movePlan ->
+                    settings.createFolder(folder.name, folder.icon, folder.sourceKeys, folder.locked, adult = folder.adult,
+                        confirmedSourceKeys = folder.confirmedSourceKeys, movePlan = movePlan)
+                    wbCreating = false
+                },
             )
         }
         activeBuckets.forEach { bk ->
@@ -1243,25 +1247,45 @@ internal fun HomeFolderEditorDialog(
     seedSourceKey: String? = null,
     allSources: List<HomePageRef>,
     onDismiss: () -> Unit,
-    onSave: (app.iduanju.data.HomeFolder) -> Unit,
+    onSave: (app.iduanju.data.HomeFolder, Map<String, Set<String>>) -> Unit,
     onDissolve: (() -> Unit)? = null,
 ) {
     val c = IdjThemeColors
-    val candidates = remember(allSources) { allSources.filter { it.canHideFromHome } }
+    val existingFolders = IdjApp.instance.settings.homeFolders
+    val candidates = remember(allSources) { homeFolderSourceCandidates(allSources).filter { it.canHideFromHome } }
     var name by remember { mutableStateOf(initialFolder?.name ?: "") }
     var icon by remember { mutableStateOf(initialFolder?.icon ?: "folder") }
     var locked by remember { mutableStateOf(initialFolder?.locked ?: false) }
     var adult by remember { mutableStateOf(initialFolder?.adult ?: false) }
-    val selectedKeys = remember {
-        mutableStateListOf<String>().apply {
-            if (initialFolder != null) addAll(initialFolder.sourceKeys)
-            else if (seedSourceKey != null) add(seedSourceKey)
-        }
+    var sourceSelection by remember(initialFolder?.id, seedSourceKey) {
+        mutableStateOf(initialHomeFolderSourceSelection(initialFolder, seedSourceKey))
     }
+    val selectedKeys = sourceSelection.selectedKeys
+    val confirmedKeys = sourceSelection.confirmedKeys
+    val newlySelectedKeys = sourceSelection.newlySelectedKeys
+    var pendingMovePlan by remember { mutableStateOf<Map<String, Set<String>>?>(null) }
     var filterQ by remember { mutableStateOf("") }
+    val candidateKeys = remember(candidates) { candidates.map { it.key }.toSet() }
+    val unlistedKeys = selectedKeys.filter { it !in candidateKeys }
     val filtered = remember(candidates, filterQ) {
         val q = filterQ.trim()
-        if (q.isEmpty()) candidates else candidates.filter { it.label.contains(q, true) || it.rawLabel.contains(q, true) }
+        if (q.isEmpty()) candidates else candidates.filter {
+            it.label.contains(q, true) || it.rawLabel.contains(q, true) || it.kind.label.contains(q, true) || it.key.contains(q, true)
+        }
+    }
+
+    fun editedFolder() = app.iduanju.data.HomeFolder(
+        id = initialFolder?.id ?: "new", name = name.ifBlank { "精选分组" }, icon = icon,
+        sourceKeys = selectedKeys.toList(), lastActiveKey = initialFolder?.lastActiveKey ?: selectedKeys.firstOrNull(),
+        locked = locked, adult = adult, confirmedSourceKeys = confirmedKeys.filter { it in selectedKeys },
+    )
+    fun requestSave() {
+        val folder = editedFolder()
+        val conflicts = app.iduanju.data.homeFolderSourceMoveConflicts(
+            existingFolders, initialFolder?.id, newlySelectedKeys.filter { it in selectedKeys },
+        )
+        if (conflicts.isEmpty()) onSave(folder, emptyMap())
+        else pendingMovePlan = conflicts.mapValues { (_, owners) -> owners.map { it.id }.toSet() }
     }
 
     GlassDialog(onDismiss, title = if (initialFolder == null) "新建文件夹" else "编辑文件夹") {
@@ -1308,38 +1332,58 @@ internal fun HomeFolderEditorDialog(
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.heightIn(max = 220.dp).fillMaxWidth()) {
+            items(unlistedKeys, key = { "unlisted:$it" }) { key ->
+                val previouslyConfirmed = key in confirmedKeys
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (previouslyConfirmed) "未匹配候选 · 已确认 key" else "未知旧 key · 默认保留", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(key, color = c.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Text("移除", Modifier.clickable {
+                        sourceSelection = removeUnmatchedHomeFolderSource(sourceSelection, key)
+                    }.padding(8.dp), color = c.accent, fontSize = 12.sp)
+                }
+            }
             items(filtered, key = { it.key }) { item ->
                 val checked = item.key in selectedKeys
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        if (checked) selectedKeys.remove(item.key) else selectedKeys.add(item.key)
+                        sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
                     }.padding(vertical = 8.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (checked) "✓ " else "○ ", color = if (checked) c.accent else c.tertiary, fontWeight = FontWeight.Bold)
-                    Text(item.label, color = c.text, fontSize = 14.5.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.label, color = c.text, fontSize = 14.5.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
+                        Text("${item.kind.label} · ${item.key}${if (checked && item.key !in confirmedKeys) " · 旧 key 未确认" else ""}",
+                            color = c.secondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                    }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            if (initialFolder != null && onDissolve != null) {
-                GlassButton("解散", Modifier.weight(0.8f), ButtonTone.Glass) { onDissolve() }
-            } else {
-                GlassButton("取消", Modifier.weight(0.8f), ButtonTone.Glass) { onDismiss() }
+        if (pendingMovePlan != null) {
+            Text("以下来源已属于其他文件夹。确认后才会从列出的来源文件夹移出；取消不会保存任何更改。", color = c.secondary, fontSize = 12.sp)
+            pendingMovePlan!!.forEach { (key, ownerIds) ->
+                val owners = existingFolders.filter { it.id in ownerIds }.joinToString("、") { it.name }
+                Text("$key  ←  $owners", color = c.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
-            GlassButton("保存 (${selectedKeys.size})", Modifier.weight(1.2f), ButtonTone.Tinted, enabled = selectedKeys.isNotEmpty()) {
-                onSave(
-                    app.iduanju.data.HomeFolder(
-                        id = initialFolder?.id ?: "new",
-                        name = name.ifBlank { "精选分组" },
-                        icon = icon,
-                        sourceKeys = selectedKeys.toList(),
-                        lastActiveKey = initialFolder?.lastActiveKey ?: selectedKeys.firstOrNull(),
-                        locked = locked,
-                        adult = adult,
-                    )
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                GlassButton("取消移动", Modifier.weight(1f), ButtonTone.Glass) { pendingMovePlan = null }
+                GlassButton("确认移动", Modifier.weight(1f), ButtonTone.Tinted) {
+                    onSave(editedFolder(), pendingMovePlan ?: emptyMap())
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (initialFolder != null && onDissolve != null) {
+                    GlassButton("解散", Modifier.weight(0.8f), ButtonTone.Glass) { onDissolve() }
+                } else {
+                    GlassButton("取消", Modifier.weight(0.8f), ButtonTone.Glass) { onDismiss() }
+                }
+                GlassButton("保存 (${selectedKeys.size})", Modifier.weight(1.2f), ButtonTone.Tinted, enabled = selectedKeys.isNotEmpty()) {
+                    requestSave()
+                }
             }
         }
     }

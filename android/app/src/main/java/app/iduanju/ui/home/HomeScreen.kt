@@ -591,8 +591,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         initialFolder = f,
                         allSources = allManageable,
                         onDismiss = { editingFolder = null },
-                        onSave = { updated ->
-                            settings.updateFolder(updated)
+                        onSave = { updated, movePlan ->
+                            settings.updateFolder(updated, movePlan)
                             editingFolder = null
                             homeToast = "已保存「${updated.name}」文件夹"
                         },
@@ -609,7 +609,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         seedSourceKey = createFolderSeedKey,
                         allSources = allManageable,
                         onDismiss = { showCreateFolder = false; createFolderSeedKey = null },
-                        onSave = { created ->
+                        onSave = { created, movePlan ->
                             val nf = settings.createFolder(
                                 name = created.name,
                                 icon = created.icon,
@@ -617,6 +617,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 locked = created.locked,
                                 insertNearKey = createFolderSeedKey,
                                 adult = created.adult,
+                                confirmedSourceKeys = created.confirmedSourceKeys,
+                                movePlan = movePlan,
                             )
                             showCreateFolder = false
                             createFolderSeedKey = null

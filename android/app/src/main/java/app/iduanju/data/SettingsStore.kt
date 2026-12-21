@@ -14,7 +14,22 @@ data class HomeFolder(
     val locked: Boolean = false,
     /** Set only by an explicit checkbox in the folder editor; absent legacy fields default to false. */
     val adult: Boolean = false,
+    /** Only keys explicitly selected in the current source picker may classify unassigned history. */
+    val confirmedSourceKeys: List<String> = emptyList(),
 )
+
+/** Current owners of selected keys, excluding the folder being edited; read-only until a move is confirmed. */
+internal fun homeFolderSourceMoveConflicts(
+    folders: List<HomeFolder>,
+    targetFolderId: String?,
+    sourceKeys: Collection<String>,
+): Map<String, List<HomeFolder>> {
+    val requested = sourceKeys.map { SettingsStore.normalizeHomeKey(it) }.toSet()
+    return requested.mapNotNull { key ->
+        val owners = folders.filter { it.id != targetFolderId && key in it.sourceKeys }
+        if (owners.isEmpty()) null else key to owners
+    }.toMap()
+}
 
 /** Explicit navigation context used only when real playback progress is recorded. */
 data class HomeFolderPlaybackOrigin(val folderId: String, val adult: Boolean)
@@ -315,14 +330,32 @@ class SettingsStore(ctx: Context) {
         writeStringMap(KEY_HOME_ALIASES, next)
     }
 
-    fun createFolder(name: String, icon: String = "folder", sourceKeys: List<String>, locked: Boolean = false, insertNearKey: String? = null, adult: Boolean = false): HomeFolder {
+    fun createFolder(
+        name: String,
+        icon: String = "folder",
+        sourceKeys: List<String>,
+        locked: Boolean = false,
+        insertNearKey: String? = null,
+        adult: Boolean = false,
+        confirmedSourceKeys: List<String> = emptyList(),
+        movePlan: Map<String, Set<String>> = emptyMap(),
+    ): HomeFolder {
         val cleanName = name.trim().take(20).ifEmpty { "新建文件夹" }
         val normKeys = sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
+        val normKeySet = normKeys.toSet()
+        val confirmed = confirmedSourceKeys.map(::normalizeHomeKey).filter { it in normKeySet }.distinct()
+        val normalizedMovePlan = movePlan.mapKeys { normalizeHomeKey(it.key) }.filterKeys { it in normKeySet }
         val fid = "f_" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
-        val cleanedExisting = homeFolders.map { f ->
-            f.copy(sourceKeys = f.sourceKeys.filterNot { it in normKeys })
-        }.filter { it.sourceKeys.isNotEmpty() }
-        val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked, adult = adult)
+        val cleanedExisting = homeFolders.mapNotNull { f ->
+            val remove = normalizedMovePlan.filterValues { f.id in it }.keys
+            val remaining = f.sourceKeys.filterNot { it in remove }
+            if (remaining.isEmpty()) null else f.copy(
+                sourceKeys = remaining,
+                confirmedSourceKeys = f.confirmedSourceKeys.filterNot { it in remove },
+                lastActiveKey = f.lastActiveKey?.takeIf { it in remaining } ?: remaining.first(),
+            )
+        }
+        val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked, adult = adult, confirmedSourceKeys = confirmed)
         val nextFolders = cleanedExisting + folder
         homeFolders = nextFolders
         if (locked) unlockedFolderIds = unlockedFolderIds - fid
@@ -338,20 +371,29 @@ class SettingsStore(ctx: Context) {
         return folder
     }
 
-    fun updateFolder(updated: HomeFolder) {
+    fun updateFolder(updated: HomeFolder, movePlan: Map<String, Set<String>> = emptyMap()) {
+        if (homeFolders.none { it.id == updated.id }) return
         val normKeys = updated.sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
         if (normKeys.isEmpty()) {
             dissolveFolder(updated.id, foldMembers = false)
             return
         }
+        val normKeySet = normKeys.toSet()
+        val confirmed = updated.confirmedSourceKeys.map(::normalizeHomeKey).filter { it in normKeySet }.distinct()
+        val normalizedMovePlan = movePlan.mapKeys { normalizeHomeKey(it.key) }.filterKeys { it in normKeySet }
         val cleanName = updated.name.trim().take(20).ifEmpty { "文件夹" }
         val resolvedLast = updated.lastActiveKey?.let(::normalizeHomeKey)?.takeIf { it in normKeys } ?: normKeys.first()
         val next = homeFolders.mapNotNull { f ->
             if (f.id == updated.id) {
-                updated.copy(name = cleanName, sourceKeys = normKeys, lastActiveKey = resolvedLast)
+                updated.copy(name = cleanName, sourceKeys = normKeys, confirmedSourceKeys = confirmed, lastActiveKey = resolvedLast)
             } else {
-                val rem = f.sourceKeys.filterNot { it in normKeys }
-                if (rem.isEmpty()) null else f.copy(sourceKeys = rem, lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first())
+                val remove = normalizedMovePlan.filterValues { f.id in it }.keys
+                val rem = f.sourceKeys.filterNot { it in remove }
+                if (rem.isEmpty()) null else f.copy(
+                    sourceKeys = rem,
+                    confirmedSourceKeys = f.confirmedSourceKeys.filterNot { it in remove },
+                    lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first(),
+                )
             }
         }
         homeFolders = next
@@ -366,6 +408,7 @@ class SettingsStore(ctx: Context) {
             if (keys.isEmpty()) null else f.copy(
                 name = f.name.trim().take(20).ifEmpty { "文件夹" },
                 sourceKeys = keys,
+                confirmedSourceKeys = f.confirmedSourceKeys.map(::normalizeHomeKey).filter { it in keys }.distinct(),
                 lastActiveKey = f.lastActiveKey?.let(::normalizeHomeKey)?.takeIf { it in keys } ?: keys.first(),
             )
         }
@@ -380,10 +423,10 @@ class SettingsStore(ctx: Context) {
         val next = homeFolders.mapNotNull { f ->
             if (f.id == folderId) {
                 val keys = (f.sourceKeys.filterNot { it == norm } + norm).distinct()
-                f.copy(sourceKeys = keys, lastActiveKey = norm)
+                f.copy(sourceKeys = keys, confirmedSourceKeys = (f.confirmedSourceKeys + norm).distinct(), lastActiveKey = norm)
             } else {
                 val rem = f.sourceKeys.filterNot { it == norm }
-                if (rem.isEmpty()) null else f.copy(sourceKeys = rem, lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first())
+                if (rem.isEmpty()) null else f.copy(sourceKeys = rem, confirmedSourceKeys = f.confirmedSourceKeys.filterNot { it == norm }, lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first())
             }
         }
         homeFolders = next
@@ -555,6 +598,10 @@ class SettingsStore(ctx: Context) {
                     lastActiveKey = last ?: keys.first(),
                     locked = o.optBoolean("locked", false),
                     adult = o.optBoolean("adult", false),
+                    confirmedSourceKeys = o.optJSONArray("confirmedSourceKeys")?.let { confirmed ->
+                        (0 until confirmed.length()).mapNotNull { confirmed.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }
+                            .filter { it in keys }.distinct()
+                    }.orEmpty(),
                 ))
             }
         }
@@ -568,7 +615,8 @@ class SettingsStore(ctx: Context) {
                     .put("sourceKeys", org.json.JSONArray(f.sourceKeys))
                     .put("lastActiveKey", f.lastActiveKey ?: "")
                     .put("locked", f.locked)
-                    .put("adult", f.adult))
+                    .put("adult", f.adult)
+                    .put("confirmedSourceKeys", org.json.JSONArray(f.confirmedSourceKeys.filter { it in f.sourceKeys }.distinct())))
             }
         }
     }

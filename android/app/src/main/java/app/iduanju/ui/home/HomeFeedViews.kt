@@ -152,7 +152,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val homeFolders = IdjApp.instance.settings.homeFolders
     val adultIds = adultHomeFolderIds(homeFolders)
     val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
-    val folderSourceKeys = homeFolder?.sourceKeys?.toSet().orEmpty()
+    val folderSourceKeys = homeFolderSourceKeysForId(homeFolders, homeFolder?.id)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds, adultSourceKeys, folderSourceKeys) {
         derivedStateOf {
             library.visibleContinueWatching(
@@ -261,7 +261,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val homeFolders = IdjApp.instance.settings.homeFolders
     val adultIds = adultHomeFolderIds(homeFolders)
     val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
-    val folderSourceKeys = homeFolder?.sourceKeys?.toSet().orEmpty()
+    val folderSourceKeys = homeFolderSourceKeysForId(homeFolders, homeFolder?.id)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds, adultSourceKeys, folderSourceKeys) {
         derivedStateOf {
             library.visibleContinueWatching(

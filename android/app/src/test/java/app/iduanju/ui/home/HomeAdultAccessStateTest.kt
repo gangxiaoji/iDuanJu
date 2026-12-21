@@ -93,6 +93,68 @@ class HomeAdultAccessStateTest {
         assertEquals(listOf("explicit"), unlockedFolder.map { it.homeGroupId })
     }
 
+    @Test
+    fun onlyConfirmedUniqueKeysFilterStrictLegacySidAndExactFolderIdWins() {
+        val folders = listOf(
+            HomeFolder(id = "native", name = "内建", adult = true, sourceKeys = listOf("huangguo"), confirmedSourceKeys = listOf("huangguo")),
+            HomeFolder(id = "same-name-plugin", name = "插件", adult = true, sourceKeys = listOf("plugin:huangguo")),
+            HomeFolder(id = "old", name = "旧来源", adult = true, sourceKeys = listOf("plugin:old-unknown")),
+            HomeFolder(id = "dup-adult", name = "重复归属 A", adult = true, sourceKeys = listOf("huangguo"), confirmedSourceKeys = listOf("huangguo")),
+            HomeFolder(id = "dup-ordinary", name = "重复归属 B", sourceKeys = listOf("huangguo")),
+        )
+        assertEquals(emptySet<String>(), adultHomeFolderSourceKeys(folders))
+        assertEquals(emptySet<String>(), homeFolderSourceKeysForId(folders, "native"))
+        assertEquals(emptySet<String>(), homeFolderSourceKeysForId(folders, "old"))
+
+        val builtinSid = "hg:video:legacy/ref"
+        val history = listOf(
+            progress("", false).copy(seriesId = builtinSid),
+            progress("different-folder", false).copy(seriesId = builtinSid),
+            progress("", false).copy(seriesId = "hg:garbage"),
+        )
+        val visible = visibleHistoryForHome(
+            history,
+            adultUnlocked = false,
+            adultFolderIds = adultHomeFolderIds(folders),
+            adultFolderSourceKeys = adultHomeFolderSourceKeys(folders),
+        )
+        assertEquals(history, visible) // duplicate membership means the blank-ID row stays visible; exact unrelated ID wins.
+
+        val uniqueFolders = folders.filterNot { it.id == "dup-adult" || it.id == "dup-ordinary" }
+        val uniqueVisible = visibleHistoryForHome(
+            history,
+            adultUnlocked = false,
+            adultFolderIds = adultHomeFolderIds(uniqueFolders),
+            adultFolderSourceKeys = adultHomeFolderSourceKeys(uniqueFolders),
+        )
+        assertFalse(uniqueVisible.any { it.seriesId == builtinSid && it.homeGroupId.isBlank() })
+        assertTrue(uniqueVisible.any { it.seriesId == builtinSid && it.homeGroupId == "different-folder" })
+        assertTrue(uniqueVisible.any { it.seriesId == "hg:garbage" })
+    }
+
+    @Test
+    fun folderPickerKeepsBuiltinHuangguoDistinctFromSameNamePlugin() {
+        val plugin = HomePageRef("plugin:huangguo", "黄瓜短剧", Any(), HomePageKind.PLUGIN)
+        val candidates = homeFolderSourceCandidates(listOf(plugin))
+        assertEquals(setOf("huangguo", "plugin:huangguo"), candidates.map { it.key }.toSet())
+        assertEquals(HomePageKind.BUILTIN, candidates.single { it.key == "huangguo" }.kind)
+        assertEquals(HomePageKind.PLUGIN, candidates.single { it.key == "plugin:huangguo" }.kind)
+    }
+
+    @Test
+    fun removingUnknownLegacyKeyThenSelectingBuiltinStoresOnlyCanonicalBuiltinKey() {
+        val legacy = HomeFolder(id = "legacy", name = "旧 folder", sourceKeys = listOf("plugin:unknown-old"))
+        var selection = initialHomeFolderSourceSelection(legacy, seedKey = null)
+        assertEquals(listOf("plugin:unknown-old"), selection.selectedKeys)
+        assertTrue(selection.confirmedKeys.isEmpty())
+
+        selection = removeUnmatchedHomeFolderSource(selection, "plugin:unknown-old")
+        selection = toggleHomeFolderSourceSelection(selection, "huangguo")
+        assertEquals(listOf("huangguo"), selection.selectedKeys)
+        assertEquals(listOf("huangguo"), selection.confirmedKeys)
+        assertEquals(listOf("huangguo"), selection.newlySelectedKeys)
+    }
+
     private fun progress(folderId: String, adult: Boolean) = WatchProgress(
         seriesId = "series-${folderId.ifBlank { "legacy" }}",
         title = "title",

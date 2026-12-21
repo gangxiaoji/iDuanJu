@@ -85,6 +85,36 @@ internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableH
     return out
 }
 
+internal data class HomeFolderSourceSelection(
+    val selectedKeys: List<String>,
+    val confirmedKeys: List<String>,
+    val newlySelectedKeys: List<String>,
+)
+
+internal fun initialHomeFolderSourceSelection(folder: HomeFolder?, seedKey: String?): HomeFolderSourceSelection {
+    val selected = folder?.sourceKeys?.distinct() ?: seedKey?.let(::listOf).orEmpty()
+    val confirmed = folder?.confirmedSourceKeys?.filter { it in selected }?.distinct()
+        ?: seedKey?.let(::listOf).orEmpty()
+    val newlySelected = if (folder == null) seedKey?.let(::listOf).orEmpty() else emptyList()
+    return HomeFolderSourceSelection(selected, confirmed, newlySelected)
+}
+
+/** Re-selecting a candidate confirms its exact stable key; no aliasing or prefix migration occurs. */
+internal fun toggleHomeFolderSourceSelection(state: HomeFolderSourceSelection, key: String): HomeFolderSourceSelection =
+    if (key in state.selectedKeys) HomeFolderSourceSelection(
+        state.selectedKeys - key, state.confirmedKeys - key, state.newlySelectedKeys - key,
+    ) else HomeFolderSourceSelection(
+        state.selectedKeys + key, (state.confirmedKeys + key).distinct(), (state.newlySelectedKeys + key).distinct(),
+    )
+
+internal fun removeUnmatchedHomeFolderSource(state: HomeFolderSourceSelection, key: String): HomeFolderSourceSelection =
+    HomeFolderSourceSelection(state.selectedKeys - key, state.confirmedKeys - key, state.newlySelectedKeys - key)
+
+/** Folder picker includes the built-in source independently of any same-named plugin. */
+internal fun homeFolderSourceCandidates(allManageable: List<HomePageRef> = allManageableHomePages()): List<HomePageRef> =
+    if (allManageable.any { it.key == "huangguo" }) allManageable else allManageable +
+        HomePageRef("huangguo", HomeSource.huangguo.label, HomeSource.huangguo, HomePageKind.BUILTIN)
+
 /** All enabled sources/features eligible for Home, including folded ones, in user's persisted custom order. */
 internal fun allManageableHomePages(): List<HomePageRef> {
     val app = IdjApp.instance
@@ -101,6 +131,7 @@ internal fun allManageableHomePages(): List<HomePageRef> {
     val raw = buildList {
         if (dynamicSources.isEmpty()) add(HomePageRef("empty-plugins", "发现", "empty-plugins", HomePageKind.FEATURE))
         else addAll(dynamicSources)
+        if (app.settings.homeFolders.any { "huangguo" in it.sourceKeys }) add(built(HomeSource.huangguo, HomePageKind.BUILTIN))
         if (app.settings.showChannelsTab) add(built(HomeSource.channels, HomePageKind.FEATURE))
         if (app.settings.showMangaTab) add(built(HomeSource.manga, HomePageKind.FEATURE))
     }

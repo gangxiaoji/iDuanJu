@@ -510,6 +510,7 @@ class AdultHistoryBackupRestoreE2ETest {
             name = "Telegram 与黄果旧 SID 严格映射回归",
             sourceKeys = listOf("channels", "huangguo"),
             adult = true,
+            confirmedSourceKeys = listOf("channels", "huangguo"),
         )
         assertEquals(listOf("channels", "huangguo"), folder.sourceKeys)
         val validTd = progress("td:-1001234567890:42:0", "", updatedAt = 600L).copy(homeGroupAdult = false)
@@ -551,11 +552,13 @@ class AdultHistoryBackupRestoreE2ETest {
             name = "内建黄瓜 key 往返",
             sourceKeys = listOf("huangguo"),
             adult = true,
+            confirmedSourceKeys = listOf("huangguo"),
         )
         val sameNamePluginFolder = app.settings.createFolder(
             name = "同名插件 key 往返",
             sourceKeys = listOf("plugin:huangguo"),
             adult = true,
+            confirmedSourceKeys = listOf("plugin:huangguo"),
         )
 
         assertEquals(listOf("huangguo"), builtinFolder.sourceKeys)
@@ -578,6 +581,7 @@ class AdultHistoryBackupRestoreE2ETest {
             adult = true,
         )
         assertEquals(listOf("plugin:huangguo"), folder.sourceKeys)
+        assertTrue(folder.confirmedSourceKeys.isEmpty())
 
         val legacyBuiltin = progress("hg:video:ambiguous-old-key-$suffix", "", updatedAt = 850L)
             .copy(homeGroupAdult = false)
@@ -592,6 +596,42 @@ class AdultHistoryBackupRestoreE2ETest {
         assertNotNull("ambiguous old key must not be auto-migrated to the built-in source", lockedHistory.firstOrNull { it.seriesId == normalizedSid })
         assertNotNull(lockedContinue.firstOrNull { it.seriesId == normalizedSid })
         assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedSid })
+    }
+
+    @Test
+    fun checkingMoveConflictsIsReadOnlyAndConfirmedMoveChangesOnlyNamedOwners() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val movingKey = "plugin:move-$suffix"
+        val source = app.settings.createFolder(
+            name = "移动来源 $suffix",
+            sourceKeys = listOf(movingKey, "plugin:keep-$suffix"),
+            confirmedSourceKeys = listOf(movingKey, "plugin:keep-$suffix"),
+        )
+        val target = app.settings.createFolder(
+            name = "移动目标 $suffix",
+            sourceKeys = listOf("plugin:target-$suffix"),
+            confirmedSourceKeys = listOf("plugin:target-$suffix"),
+        )
+        val unrelated = app.settings.createFolder(name = "无关来源 $suffix", sourceKeys = listOf("plugin:unrelated-$suffix"))
+
+        val beforeCancel = app.settings.homeFolders.toList()
+        val conflicts = homeFolderSourceMoveConflicts(app.settings.homeFolders, target.id, listOf(movingKey))
+        assertEquals(listOf(source.id), conflicts.getValue(movingKey).map { it.id })
+        assertEquals(beforeCancel, app.settings.homeFolders)
+
+        app.settings.updateFolder(
+            target.copy(
+                sourceKeys = target.sourceKeys + movingKey,
+                confirmedSourceKeys = target.confirmedSourceKeys + movingKey,
+            ),
+            movePlan = mapOf(movingKey to setOf(source.id)),
+        )
+        val after = app.settings.homeFolders
+        assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.sourceKeys)
+        assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.confirmedSourceKeys)
+        assertTrue(movingKey in after.single { it.id == target.id }.sourceKeys)
+        assertEquals(unrelated, after.single { it.id == unrelated.id })
     }
 
     @Test

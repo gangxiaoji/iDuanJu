@@ -15,6 +15,7 @@ class HomeFolderAdultBackupTest {
 
         assertEquals(1, folders.size)
         assertFalse(folders.single().adult)
+        assertTrue(folders.single().confirmedSourceKeys.isEmpty())
     }
 
     @Test
@@ -51,12 +52,14 @@ class HomeFolderAdultBackupTest {
                 sourceKeys = listOf("plugin:source-b"),
                 lastActiveKey = "plugin:source-b",
                 adult = true,
+                confirmedSourceKeys = listOf("plugin:source-b"),
             ),
         )
 
         val restored = SettingsStore.parseHomeFolders(SettingsStore.homeFoldersToJson(folders))
         assertEquals(folders, restored)
         assertTrue(restored.last().adult)
+        assertEquals(listOf("plugin:source-b"), restored.last().confirmedSourceKeys)
     }
 
     @Test

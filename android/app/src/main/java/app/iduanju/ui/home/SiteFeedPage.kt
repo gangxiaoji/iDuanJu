@@ -191,7 +191,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                     val homeFolders = IdjApp.instance.settings.homeFolders
                     val adultIds = adultHomeFolderIds(homeFolders)
                     val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
-                    val folderSourceKeys = homeFolder?.sourceKeys?.toSet().orEmpty()
+                    val folderSourceKeys = homeFolderSourceKeysForId(homeFolders, homeFolder?.id)
                     val watching = library.visibleContinueWatching(
                         adultIds,
                         adultUnlocked,

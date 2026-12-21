@@ -49,10 +49,13 @@ internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
     folders.asSequence().filter { it.adult }.map { it.id }.toSet()
 
 internal fun adultHomeFolderSourceKeys(folders: List<HomeFolder>): Set<String> =
-    folders.asSequence().filter { it.adult }.flatMap { it.sourceKeys.asSequence() }.toSet()
+    folders.asSequence().filter { it.adult }.flatMap { folder ->
+        folder.confirmedSourceKeys.asSequence().filter { key -> folders.count { key in it.sourceKeys } == 1 }
+    }.toSet()
 
 internal fun homeFolderSourceKeysForId(folders: List<HomeFolder>, folderId: String?): Set<String> =
-    folders.firstOrNull { it.id == folderId }?.sourceKeys?.toSet().orEmpty()
+    folders.firstOrNull { it.id == folderId }?.confirmedSourceKeys
+        ?.filter { key -> folders.count { key in it.sourceKeys } == 1 }?.toSet().orEmpty()
 
 /** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */
 internal fun visibleHistoryForHome(
@@ -132,7 +135,9 @@ internal fun LibraryStore.visibleHomeProgressForSource(
     val folderById = folders.associateBy { it.id }
     val normalizedSid = LibraryStore.normalizePortableSid(seriesId)
     val sourceKey = app.iduanju.data.confirmedHomeSourceKeyForHistorySid(normalizedSid)
-    val matchingFolders = sourceKey?.let { key -> folders.filter { key in it.sourceKeys } }.orEmpty()
+    val matchingFolders = sourceKey?.let { key ->
+        folders.filter { key in homeFolderSourceKeysForId(folders, it.id) }
+    }.orEmpty()
     val rows = visibleHomeHistory().filter { LibraryStore.normalizePortableSid(it.seriesId) == normalizedSid }
 
     val currentFolderRow = currentOrigin?.folderId?.takeIf { it.isNotBlank() }?.let { folderId ->
@@ -142,7 +147,9 @@ internal fun LibraryStore.visibleHomeProgressForSource(
         row.homeGroupId.isNotBlank() && matchingFolders.any { it.id == row.homeGroupId }
     }
     val currentFolder = currentOrigin?.let { folderById[it.folderId] }
-    val currentFolderOwnsSource = sourceKey != null && currentFolder?.sourceKeys?.contains(sourceKey) == true
+    val currentFolderOwnsSource = sourceKey != null && currentFolder?.let {
+        sourceKey in homeFolderSourceKeysForId(folders, it.id)
+    } == true
     val legacyRow = if (currentFolderOwnsSource || matchingFolders.size == 1) {
         rows.firstOrNull { row ->
             row.homeGroupId.isBlank() && sourceKey != null &&
