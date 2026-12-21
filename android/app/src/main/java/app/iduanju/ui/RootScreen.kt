@@ -78,6 +78,10 @@ import app.iduanju.ui.home.HomeScreen
 import app.iduanju.ui.player.PlayerScreen
 import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.search.SearchScreen
+import app.iduanju.ui.rss.RssArticleScreen
+import app.iduanju.ui.rss.RssHomeScreen
+import app.iduanju.ui.rss.RssSettingsScreen
+import app.iduanju.tool.RecipeToolScreen
 import app.iduanju.ui.theme.IdjThemeColors
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -388,6 +392,20 @@ fun RootScreen(initialRoute: String? = null) {
                                 }
                             }
                         composable("profile") { ProfileScreen(onOpenDetail = { nav.navigate(Routes.detail(it)) }) }
+                        composable("rss") {
+                            RssHomeScreen(
+                                onOpenArticle = { id -> nav.navigate("rss/article/${android.net.Uri.encode(id)}") },
+                                onSettings = { nav.navigate("rss/settings") },
+                            )
+                        }
+                        composable("rss/article/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+                            RssArticleScreen(
+                                id = android.net.Uri.decode(entry.arguments?.getString("id").orEmpty()),
+                                onBack = { nav.popBackStack() },
+                            )
+                        }
+                        composable("rss/settings") { RssSettingsScreen(onBack = { nav.popBackStack() }) }
+                        composable("tools") { RecipeToolScreen(onBack = { nav.popBackStack() }) }
                         composable("tg/tdlib") {
                             app.iduanju.tg.TDLibSettingsScreen(
                                 onBack = { nav.popBackStack() },

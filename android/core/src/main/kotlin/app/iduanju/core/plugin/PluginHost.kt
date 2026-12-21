@@ -228,6 +228,8 @@ class PluginHost(
                         .put("domain", c.domain)
                         .put("path", c.path)
                         .put("secure", c.secure)
+                        .put("httpOnly", c.httpOnly)
+                        .put("hostOnly", c.hostOnly)
                         .put("expiresMs", c.expiresAt))
                 }
             }
@@ -235,26 +237,39 @@ class PluginHost(
         return arr
     }
 
-    fun importCookiesJson(arr: JSONArray) {
+    private fun canonicalCookieHost(host: String): String? = runCatching {
+        HttpUrl.Builder().scheme("https").host(host.trim().trimStart('.').trimEnd('.')).build().host
+    }.getOrNull()
+
+    fun importCookiesJson(arr: JSONArray, targetHost: String): Int {
         val now = System.currentTimeMillis()
+        val normalizedTarget = canonicalCookieHost(targetHost) ?: return 0
+        var imported = 0
         synchronized(cookies) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val name = o.optString("name"); if (name.isEmpty()) continue
                 val value = o.optString("value")
                 val domain = o.optString("domain"); if (domain.isEmpty()) continue
+                val normalizedDomain = canonicalCookieHost(domain) ?: continue
+                // Manual imports may not use a JSON domain to move a cookie to another host.
+                if (normalizedDomain != normalizedTarget) continue
                 val exp = o.optLong("expiresMs", now + 30L * 24 * 3600_000L)
                 if (exp <= now) continue
-                val b = Cookie.Builder().name(name).value(value).domain(domain.trimStart('.'))
+                val b = Cookie.Builder().name(name).value(value)
                     .path(o.optString("path", "/").ifEmpty { "/" }).expiresAt(exp)
+                if (o.optBoolean("hostOnly", false)) b.hostOnlyDomain(normalizedDomain) else b.domain(normalizedDomain)
                 if (o.optBoolean("secure", false)) b.secure()
+                if (o.optBoolean("httpOnly", false)) b.httpOnly()
                 val built = runCatching { b.build() }.getOrNull() ?: continue
                 val l = cookies.getOrPut(built.domain.lowercase()) { ArrayList() }
                 l.removeAll { it.name == built.name && it.path == built.path }
                 l.add(built)
+                imported++
             }
-            persistCookiesLocked()
+            if (imported > 0) persistCookiesLocked()
         }
+        return imported
     }
 
     /** Import cookies (e.g. from Android WebView CookieManager) into this plugin's jar after user verification/login. */
@@ -309,24 +324,33 @@ class PluginHost(
         }.forEach(headers::remove)
     }
 
-    private fun rateLimit() {
-        val deadline = System.currentTimeMillis() + if (fixture == null) 15_000L else 0L
+    private fun rateLimit(requestDeadlineNanos: Long? = null) {
+        val hostDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        val deadlineNanos = requestDeadlineNanos?.let { minOf(it, hostDeadlineNanos) } ?: hostDeadlineNanos
+        val errorCode = if (requestDeadlineNanos != null && requestDeadlineNanos <= hostDeadlineNanos) "E_TIMEOUT" else "E_RATE_LIMIT"
+        val errorMessage = if (errorCode == "E_TIMEOUT") "请求超时" else "每分钟最多 $PER_MINUTE 个请求"
         while (true) {
+            if (System.nanoTime() >= deadlineNanos) throw PluginException(errorCode, errorMessage)
             var waitMs = 0L
             synchronized(window) {
                 val now = System.currentTimeMillis()
                 while (window.isNotEmpty() && now - window.first() > 60_000) window.removeFirst()
                 if (window.size < PER_MINUTE) {
+                    if (requestDeadlineNanos != null && System.nanoTime() >= requestDeadlineNanos) {
+                        throw PluginException("E_TIMEOUT", "请求超时")
+                    }
                     window.addLast(now)
                     return
                 }
                 waitMs = (60_000L - (now - window.first())).coerceAtLeast(50L)
             }
-            if (System.currentTimeMillis() + minOf(waitMs, 250L) > deadline) {
-                throw PluginException("E_RATE_LIMIT", "每分钟最多 $PER_MINUTE 个请求")
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            val requiredWaitNanos = TimeUnit.MILLISECONDS.toNanos(waitMs)
+            if (remainingNanos <= 0L || requiredWaitNanos > remainingNanos) {
+                throw PluginException(errorCode, errorMessage)
             }
             try {
-                Thread.sleep(minOf(waitMs, 250L))
+                TimeUnit.NANOSECONDS.sleep(minOf(requiredWaitNanos, TimeUnit.MILLISECONDS.toNanos(250L)))
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw PluginException("E_NETWORK", "请求已取消")
@@ -341,7 +365,7 @@ class PluginHost(
         return r
     }
 
-    fun handle(name: String, argsJSON: String): String? {
+    fun handle(name: String, argsJSON: String, deadlineNanos: Long? = null): String? {
         val a = try { JSONTokener(argsJSON).nextValue() as? JSONObject } catch (_: Exception) { null } ?: JSONObject()
         fun str(k: String) = if (a.has(k) && !a.isNull(k)) a.get(k).toString() else ""
         fun out(v: Any?): String = when (v) {
@@ -353,7 +377,7 @@ class PluginHost(
         return when (name) {
             "host.version" -> out(JSONObject().put("app", PluginManifest.APP_VERSION).put("spec", "idj1"))
             "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url"))
-            "http.request" -> out(httpRequest(a))
+            "http.request" -> out(httpRequest(a, deadlineNanos))
             "http.allowed" -> out(allowed(str("url")))
             "cookie.get" -> out(cookieGet(a))
             "cookie.set" -> { cookieSet(a); null }
@@ -469,8 +493,11 @@ class PluginHost(
     }
 
     // ---- http ----
-    private fun httpRequest(a: JSONObject): JSONObject {
+    private fun httpRequest(a: JSONObject, deadlineNanos: Long?): JSONObject {
         if (++requestsThisCall > MAX_REQUESTS_PER_CALL) throw PluginException("E_RATE_LIMIT", "单次调用最多 $MAX_REQUESTS_PER_CALL 个请求")
+        val responseLimit = a.optInt("maxResponseBytes", MAX_BODY).coerceIn(1, MAX_BODY)
+        val responseLimitMessage = if (responseLimit == MAX_BODY) "响应超过 20MB" else "响应超过 $responseLimit bytes"
+        val responseLimitCode = if (responseLimit == MAX_BODY) "E_NETWORK" else "E_LIMIT"
         var url = check(secretsIn(a.optString("url")))
         val method = a.optString("method", "GET").uppercase()
         val headers = LinkedHashMap<String, String>()
@@ -488,10 +515,17 @@ class PluginHost(
                     body = o.keys().asSequence().sorted().joinToString("&") { k -> enc(k) + "=" + enc(secretsIn(o.get(k).toString())) }.toByteArray()
                     if (ctype == null) ctype = "application/x-www-form-urlencoded"
                 }
-                "base64" -> body = dec(b.toString(), "base64")
+                "base64" -> {
+                    val encoded = b.toString()
+                    if (encoded.length > MAX_REQUEST_BODY_BASE64_CHARS) {
+                        throw PluginException("E_LIMIT", "请求体超过 20 MiB")
+                    }
+                    body = dec(encoded, "base64")
+                }
                 else -> body = secretsIn(b.toString()).toByteArray()
             }
         }
+        if ((body?.size ?: 0) > MAX_REQUEST_BODY_BYTES) throw PluginException("E_LIMIT", "请求体超过 20 MiB")
         val timeout = (a.optInt("timeout", 20_000) / 1000L).coerceIn(1, 60)
         val follow = a.optString("redirect", "follow") != "manual"
         val direct = a.optBoolean("direct", false)
@@ -502,24 +536,33 @@ class PluginHost(
         if (extraCookies.isNotEmpty()) pendingExtraCookies.set(extraCookies)
         try {
         while (true) {
-            rateLimit()
+            rateLimit(deadlineNanos)
+            if (deadlineNanos != null && System.nanoTime() >= deadlineNanos) throw PluginException("E_TIMEOUT", "请求超时")
             val start = System.currentTimeMillis()
             val (status, hdrs, data) = fixture?.invoke(m, url.toString()) ?: run {
                 val rb = Request.Builder().url(url)
                 headers.forEach { (k, v) -> rb.header(k, v) }
                 if (bd != null || m == "POST" || m == "PUT" || m == "PATCH") rb.method(m, (bd ?: ByteArray(0)).toRequestBody(ctype?.toMediaTypeOrNull())) else rb.method(m, null)
                 try {
-                    val requestClient = httpClientFor(url, direct).newBuilder().callTimeout(timeout, TimeUnit.SECONDS).build()
+                    val configuredTimeoutNanos = TimeUnit.SECONDS.toNanos(timeout)
+                    val requestTimeoutNanos = if (deadlineNanos == null) configuredTimeoutNanos else {
+                        val remainingNanos = deadlineNanos - System.nanoTime()
+                        if (remainingNanos <= 0L) throw PluginException("E_TIMEOUT", "请求超时")
+                        minOf(configuredTimeoutNanos, remainingNanos)
+                    }
+                    val requestClient = httpClientFor(url, direct).newBuilder().callTimeout(requestTimeoutNanos, TimeUnit.NANOSECONDS).build()
                     val request = rb.build()
                     guardedRequestFixture?.invoke(requestClient, request) ?: requestClient.newCall(request).execute().use { r ->
-                            val bytes = r.body?.byteStream()?.use { s -> readCapped(s, MAX_BODY + 1) } ?: ByteArray(0)
-                            if (bytes.size > MAX_BODY) throw PluginException("E_NETWORK", "响应超过 20MB")
+                            val bytes = r.body?.byteStream()?.use { s -> readCapped(s, responseLimit + 1) } ?: ByteArray(0)
+                            if (bytes.size > responseLimit) throw PluginException(responseLimitCode, responseLimitMessage)
                             Triple(r.code, r.headers.toMultimap().mapKeys { it.key.lowercase() }.mapValues { it.value.joinToString(", ") }, bytes)
                         }
                 } catch (e: PluginException) { throw e } catch (e: java.io.InterruptedIOException) {
                     log("✕ 第 ${hops + 1} 跳 $m ${url.host} · 超时"); throw PluginException("E_TIMEOUT", "${url.host}：${e.javaClass.simpleName}")
                 } catch (e: Exception) { log("✕ 第 ${hops + 1} 跳 $m ${url.host} · ${e.javaClass.simpleName}"); throw PluginException("E_NETWORK", "${url.host}：${e.javaClass.simpleName}") }
             }
+            if (deadlineNanos != null && System.nanoTime() >= deadlineNanos) throw PluginException("E_TIMEOUT", "请求超时")
+            if (data.size > responseLimit) throw PluginException(responseLimitCode, responseLimitMessage)
             log("$status 第 ${hops + 1} 跳 $m ${url.host} · ${data.size}B · ${System.currentTimeMillis() - start}ms")
             val loc = hdrs["location"]
             if (follow && status in 300..399 && loc != null && hops < 10) {
@@ -594,6 +637,8 @@ class PluginHost(
         const val MAX_REQUESTS_PER_CALL = 60
         const val PER_MINUTE = 360
         const val MAX_BODY = 20 * 1024 * 1024
+        const val MAX_REQUEST_BODY_BYTES = MAX_BODY
+        const val MAX_REQUEST_BODY_BASE64_CHARS = ((MAX_REQUEST_BODY_BYTES + 2) / 3) * 4
         const val STORAGE_LIMIT = 1 shl 20
         const val MAX_NODES = 300_000
         val FORBIDDEN_HEADERS = setOf("cookie", "cookie2", "host", "proxy-authorization", "connection",

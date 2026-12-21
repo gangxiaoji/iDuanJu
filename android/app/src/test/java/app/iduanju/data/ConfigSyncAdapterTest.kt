@@ -39,6 +39,30 @@ class ConfigSyncAdapterTest {
         assertEquals("true", doc.groups.getValue("portable").values["adStripEnabled"])
     }
 
+    @Test
+    fun toolItemsMergeAndWriteBackAsPortableCollection() {
+        val itemKey = "com.example.lookup:search"
+        val basePortable = portable().put("toolItems", JSONArray().put(toolItem(itemKey, favorite = false, rank = -1, updatedAt = 10L)))
+        val baseArchive = archive(nativePrefs(), basePortable)
+        val base = SyncBaseline.hash(ConfigDocExtractor.extract(baseArchive))
+
+        val localPortable = JSONObject(basePortable.toString()).put(
+            "toolItems",
+            JSONArray().put(toolItem(itemKey, favorite = true, rank = 0, updatedAt = 11L)),
+        )
+        val local = ConfigDocExtractor.extract(archive(nativePrefs(), localPortable))
+        val staleRemote = archive(nativePrefs(), basePortable)
+        val merged = merger.merge(local, base, ConfigDocExtractor.extract(staleRemote), NOW)
+        ConfigDocWriter.apply(staleRemote, merged)
+
+        val synced = staleRemote.getJSONObject("portable").getJSONArray("toolItems").getJSONObject(0)
+        assertEquals(itemKey, synced.getString("key"))
+        assertTrue("本机新增的工具收藏不能被旧云端覆盖", synced.getBoolean("favorite"))
+        assertEquals(0, synced.getInt("rank"))
+        assertEquals(11L, synced.getLong("updatedAtMs"))
+        assertTrue("其他便携数据保持不变", staleRemote.getJSONObject("portable").has("cmsSites"))
+    }
+
     /** 用户报告的单设备场景：首次同步后本机关掉去广告、停用一个采集站，云端还是旧值，同步后不能被还原。 */
     @Test
     fun localChangeSurvivesStaleRemote() {
@@ -152,6 +176,12 @@ class ConfigSyncAdapterTest {
             .put("homeFolders", JSONArray().put(JSONObject().put("id", "f1").put("name", "F"))))
         .put("adStripEnabled", true)
         .put("adultUnlocked", false)
+
+    private fun toolItem(key: String, favorite: Boolean, rank: Int, updatedAt: Long) = JSONObject()
+        .put("key", key)
+        .put("favorite", favorite)
+        .put("rank", rank)
+        .put("updatedAtMs", updatedAt)
 
     private fun site(key: String): JSONObject = JSONObject().put("key", key).put("name", key.uppercase()).put("api", "http://$key").put("enabled", true)
 

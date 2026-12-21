@@ -36,6 +36,11 @@ import app.iduanju.music.MusicTrack
 import app.iduanju.novel.NovelProgressStore
 import app.iduanju.novel.NovelSyncBus
 import app.iduanju.plugin.PluginStore
+import app.iduanju.rss.RssBackup
+import app.iduanju.rss.RssStore
+import app.iduanju.rss.RssStoreStorage
+import app.iduanju.tool.ToolBackup
+import app.iduanju.tool.ToolStore
 import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.HomeCacheRevision
 import app.iduanju.ui.home.HomeFingerprint
@@ -174,9 +179,51 @@ internal suspend fun AppBackup.createBackupJsonImpl(
                     }
                 }
             }
+            // RSS is stored as portable JSON files inside the existing novelFiles envelope.
+            // Keep empty local state out so old/local-empty installs do not mask preserved peer RSS files.
+            val rssFiles = RssStore(ctx).use { store -> RssBackup(RssStoreStorage(store)).writeV2Files() }
+            val peerRssFiles = linkedMapOf<String, JSONObject>()
+            var peerRssBytes = 0L
+            for (path in RSS_NOVEL_PATHS) {
+                val encoded = preserving?.extraNovelFiles?.get(path) ?: continue
+                val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }
+                    .getOrElse { throw BackupException("RSS 备份文件编码无效：$path") }
+                if (bytes.size > (8 shl 20)) throw BackupException("RSS 备份文件超过 8 MiB：$path")
+                peerRssBytes += bytes.size
+                if (peerRssBytes > (24 shl 20)) throw BackupException("对端 RSS 备份文件总量超过 24 MiB")
+                peerRssFiles[path] = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }
+                    .getOrElse { throw BackupException("RSS 备份文件无效：$path") }
+            }
+            val mergedRssFiles = RssStore(ctx).use { store ->
+                RssBackup(RssStoreStorage(store)).mergeV2Files(rssFiles, peerRssFiles)
+            }
+            val hasRssData = mergedRssFiles.values.any { raw ->
+                val parsed = JSONObject(raw)
+                listOf("feeds", "articles", "tombstones").any { parsed.optJSONArray(it)?.length()?.let { count -> count > 0 } == true }
+            }
+            if (hasRssData) {
+                for ((path, raw) in mergedRssFiles) {
+                    val bytes = raw.toByteArray(Charsets.UTF_8)
+                    if (bytes.size > (8 shl 20)) throw BackupException("$path 超过 8 MiB 备份上限")
+                    if (novelBytes.toLong() + bytes.size > (24L shl 20)) {
+                        throw BackupException("RSS 与本地小说文件合计超过 novelFiles 的 24 MiB 预算")
+                    }
+                    novelFiles.put(path, b64(bytes))
+                    novelBytes += bytes.size
+                }
+            }
             // Carry over iOS local novel files untouched when syncing cross-platform.
             preserving?.extraNovelFiles?.forEach { (rel, b64Data) ->
                 if (!novelFiles.has(rel) && isSafeRelativePath(rel)) {
+                    if (rel in RSS_NOVEL_PATHS) {
+                        val bytes = runCatching { Base64.decode(b64Data, Base64.DEFAULT) }
+                            .getOrElse { throw BackupException("RSS 备份文件编码无效：$rel") }
+                        if (bytes.size > (8 shl 20)) throw BackupException("RSS 备份文件超过 8 MiB：$rel")
+                        if (novelBytes.toLong() + bytes.size > (24L shl 20)) {
+                            throw BackupException("RSS 与本地小说文件合计超过 novelFiles 的 24 MiB 预算")
+                        }
+                        novelBytes += bytes.size
+                    }
                     novelFiles.put(rel, b64Data)
                 }
             }
@@ -186,6 +233,8 @@ internal suspend fun AppBackup.createBackupJsonImpl(
         root
     }
 }
+
+private val RSS_NOVEL_PATHS = setOf("rss/subscriptions.json", "rss/articles.json", "rss/tombstones.json")
 
 internal fun AppBackup.toPortableTrackJson(t: MusicTrack): JSONObject = JSONObject()
     .put("id", t.id)
@@ -278,6 +327,9 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
 
     // Plugin subscriptions
     out.put("pluginSubscriptions", JSONArray(app.plugins.subscriptions.map { it.toJSON() }))
+
+    // Recipe tool favorites and recent ordering are portable; transient inputs/results remain local.
+    out.put("toolItems", ToolBackup(ToolStore(ctx)).exportJson())
 
     // Portable plugin bundles (so iOS & Android can both install plugins seamlessly!)
     val pluginsRoot = File(ctx.filesDir, "plugins")

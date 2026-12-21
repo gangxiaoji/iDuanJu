@@ -315,73 +315,13 @@ class PluginStore(private val ctx: Context,
         log(id, "已从登录/验证页同步 Cookie")
     }
 
-    /**
-     * Parses raw `k1=v1; k2=v2` header text or Cookie-Editor JSON array and writes cookies into the
-     * plugin's isolated cookie jar across all authorized HTTP domains.
-     */
+    /** Parses manual Cookie text/JSON and writes only to the manifest's HTTPS login origin. */
     fun importManualCookies(id: String, rawCookie: String): Int {
-        val trimmed = rawCookie.trim()
-        if (trimmed.isEmpty()) return 0
+        if (rawCookie.isBlank()) return 0
         val v = runCatching { video(id) }.getOrNull() ?: return 0
-        val m = v.m
-        val hosts = linkedSetOf<String>()
-        m.loginUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { lu ->
-            runCatching { java.net.URI(lu).host?.lowercase() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { hosts += it }
-        }
-        for (d in m.httpDomains + extraDomains(id)) {
-            val clean = d.trim().lowercase().removePrefix("*.").trimStart('.')
-            if (clean.isNotEmpty()) hosts += clean
-        }
-        for (rule in m.cookieShare) {
-            val from = rule.from.trim().lowercase().removePrefix("*.").trimStart('.')
-            if (from.isNotEmpty()) hosts += from
-            for (t in rule.to) {
-                val tc = t.trim().lowercase().removePrefix("*.").trimStart('.')
-                if (tc.isNotEmpty()) hosts += tc
-            }
-        }
-        if (hosts.isEmpty()) return 0
-
-        if (trimmed.startsWith("[")) {
-            val arr = runCatching { org.json.JSONArray(trimmed) }.getOrNull()
-            if (arr != null && arr.length() > 0) {
-                v.inst.host.importCookiesJson(arr)
-                val pairs = buildString {
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        val k = o.optString("name").trim()
-                        val vl = o.optString("value").trim()
-                        if (k.isNotEmpty()) {
-                            if (isNotEmpty()) append("; ")
-                            append("$k=$vl")
-                        }
-                    }
-                }
-                if (pairs.isNotEmpty()) {
-                    for (h in hosts) v.inst.host.importCookies("https://$h/", pairs)
-                }
-                log(id, "已手动导入 ${arr.length()} 条登录 Cookie")
-                return arr.length()
-            }
-        }
-
-        val normalized = trimmed.replace("\r\n", ";").replace("\n", ";")
-        val skipKeys = setOf("path", "domain", "expires", "max-age", "samesite", "secure", "httponly")
-        val pairs = normalized.split(';').mapNotNull { seg ->
-            val s = seg.trim()
-            val eq = s.indexOf('=')
-            if (eq <= 0) return@mapNotNull null
-            val k = s.substring(0, eq).trim()
-            val vl = s.substring(eq + 1).trim()
-            if (k.isEmpty() || k.lowercase() in skipKeys) null else "$k=$vl"
-        }
-        if (pairs.isEmpty()) return 0
-        val header = pairs.joinToString("; ")
-        for (h in hosts) {
-            v.inst.host.importCookies("https://$h/", header)
-        }
-        log(id, "已导入 ${pairs.size} 条登录 Cookie（覆盖 ${hosts.size} 个授权域）")
-        return pairs.size
+        val count = PluginManualCookieImporter.import(v.inst.host, v.m, rawCookie)
+        if (count > 0) log(id, "已手动导入 $count 条登录 Cookie")
+        return count
     }
 
     fun setEnabled(id: String, on: Boolean) {

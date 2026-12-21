@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -182,6 +183,10 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             LinkRow("漫画", ProfileIcons.manga, trailing = ia.manga.favorites.size.takeIf { it > 0 }?.let { "收藏 $it" }) { go("home/manga") }
             RowDivider()
             LinkRow("小说", ProfileIcons.manga, sub = "TXT、阅读书源、搜索与发现") { go("novel") }
+            RowDivider()
+            LinkRow("RSS 阅读", Icons.Outlined.RssFeed, sub = "订阅 RSS / Atom 与阅读插件") { go("rss") }
+            RowDivider()
+            LinkRow("工具", ProfileIcons.plugin, sub = "运行已启用工具插件中的 Recipe 工具") { go("tools") }
             RowDivider()
             val loggedMusic = ia.musicStore.sourcePrefs.count { !it.customCookie.isNullOrBlank() }
             val totalMusicSrc = ia.musicStore.enabledOnlineSources.size + ia.musicStore.nasConfigs.size

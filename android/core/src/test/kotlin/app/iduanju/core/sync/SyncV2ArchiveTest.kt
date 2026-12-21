@@ -46,6 +46,18 @@ class SyncV2ArchiveTest {
     }
 
     @Test
+    fun rssPortableFilesRoundTripThroughNovelsSegment() {
+        val source = JSONObject(archive().toString())
+        val subscriptions = "{\"feeds\":[{\"id\":\"feed-1\"}]}"
+        source.getJSONObject("novelFiles").put("rss/subscriptions.json", b64(subscriptions))
+        val joined = SyncV2Archive.join(SyncV2Archive.split(source))
+
+        assertEquals(subscriptions, String(java.util.Base64.getDecoder().decode(
+            joined.getJSONObject("novelFiles").getString("rss/subscriptions.json"),
+        ), Charsets.UTF_8))
+    }
+
+    @Test
     fun defaultExclusionsDropJarAndLocalNovelText() {
         val joined = SyncV2Archive.join(SyncV2Archive.split(archive()))
         val tvbox = joined.getJSONObject("tvboxFiles")

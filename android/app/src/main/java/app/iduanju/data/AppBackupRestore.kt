@@ -35,6 +35,11 @@ import app.iduanju.music.MusicTrack
 import app.iduanju.novel.NovelProgressStore
 import app.iduanju.novel.NovelSyncBus
 import app.iduanju.plugin.PluginStore
+import app.iduanju.rss.RssBackup
+import app.iduanju.rss.RssStore
+import app.iduanju.rss.RssStoreStorage
+import app.iduanju.tool.ToolBackup
+import app.iduanju.tool.ToolStore
 import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.HomeCacheRevision
 import app.iduanju.ui.home.HomeFingerprint
@@ -206,6 +211,24 @@ internal suspend fun AppBackup.restoreImpl(ctx: Context, parsed: JSONObject): Re
                         runCatching { novelCache.mergeBookJson(String(unb64(b64Data), Charsets.UTF_8)) }
                     }
                 }
+            }
+
+            // RSS JSON files are additive. Legacy archives without these keys must never clear local RSS data.
+            val rssPaths = listOf("rss/subscriptions.json", "rss/articles.json", "rss/tombstones.json")
+            val rssFiles = LinkedHashMap<String, JSONObject>()
+            var rssBytes = 0L
+            for (path in rssPaths) {
+                if (!novelFiles.has(path)) continue
+                val bytes = runCatching { unb64(novelFiles.optString(path, "")) }
+                    .getOrElse { throw BackupException("RSS 备份文件解码失败：$path") }
+                if (bytes.size > (8 shl 20)) throw BackupException("RSS 备份文件超过 8 MiB：$path")
+                rssBytes += bytes.size
+                if (rssBytes > (24L shl 20)) throw BackupException("RSS 备份文件总量超过 24 MiB")
+                rssFiles[path] = runCatching { JSONObject(String(bytes, Charsets.UTF_8)) }
+                    .getOrElse { throw BackupException("RSS 备份文件无法识别：$path") }
+            }
+            if (rssFiles.isNotEmpty()) {
+                RssStore(ctx).use { store -> RssBackup(RssStoreStorage(store)).importV2Files(rssFiles, merge = true) }
             }
         }
 
@@ -445,6 +468,9 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
                 .putString(PluginStore.SUBS, JSONArray(app.plugins.subscriptions.map { it.toJSON() }).toString()).apply()
         }
     }
+
+    // Legacy archives without toolItems leave local tool preferences untouched.
+    portable.optJSONArray("toolItems")?.let { ToolBackup(ToolStore(ctx)).importJson(it) }
 
     // TG channels
     portable.optJSONArray("tgChannels")?.let { arr ->

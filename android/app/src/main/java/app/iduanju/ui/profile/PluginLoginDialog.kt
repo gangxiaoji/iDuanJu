@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.iduanju.IdjApp
+import app.iduanju.core.plugin.PluginException
 import app.iduanju.plugin.PluginQrSession
 import app.iduanju.plugin.PluginQrStatus
 import app.iduanju.ui.components.*
@@ -120,7 +121,13 @@ fun PluginLoginDialog(
         if (raw.isEmpty() || savingCookie) return
         savingCookie = true
         scope.launch {
-            val count = withContext(Dispatchers.IO) { ia.plugins.importManualCookies(pluginId, raw) }
+            val count = try {
+                withContext(Dispatchers.IO) { ia.plugins.importManualCookies(pluginId, raw) }
+            } catch (e: PluginException) {
+                savingCookie = false
+                errorText = e.message ?: "插件未声明有效的 HTTPS 登录地址，无法安全导入 Cookie"
+                return@launch
+            }
             if (count <= 0) {
                 savingCookie = false
                 errorText = "未解析出有效 Cookie，请检查格式"

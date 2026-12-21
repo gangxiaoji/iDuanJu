@@ -196,8 +196,8 @@ class PluginHostTest {
         // Portable JSON export/import round-trip + clear
         val exported = h2.exportCookiesJson()
         val h3 = PluginHost(m, Files.createTempDirectory("plg-login-copy").toFile())
-        h3.importCookiesJson(exported)
-        assertEquals(mapOf("sessionid" to "S1", "uid_tt" to "U1", "os" to "pc"), h3.cookiesForUrl("https://api.example.com/v1/user").associate { it.name to it.value })
+        assertEquals(3, h3.importCookiesJson(exported, "auth.example.com"))
+        assertEquals(mapOf("sessionid" to "S1", "uid_tt" to "U1"), h3.cookiesForUrl("https://api.example.com/v1/user").associate { it.name to it.value })
 
         h2.clearCookies()
         assertTrue(h2.cookiesForUrl("https://api.example.com/v1/user").isEmpty())
@@ -301,6 +301,23 @@ class PluginHostTest {
         try { h.handle("http.request", JSONObject().put("url", "https://www.example.com/next").toString()); fail() } catch (e: PluginException) { assertEquals("E_RATE_LIMIT", e.code) }
     }
 
+    @Test fun httpRequestBodyLimitIsEnforcedBeforeNetworkAccess() {
+        val h = host()
+        var requests = 0
+        h.fixture = { _, _ -> requests++; Triple(200, emptyMap(), ByteArray(0)) }
+        val args = JSONObject()
+            .put("url", "https://www.example.com/upload")
+            .put("method", "POST")
+            .put("bodyType", "text")
+            .put("body", "x".repeat(PluginHost.MAX_REQUEST_BODY_BYTES + 1))
+
+        val error = runCatching { h.handle("http.request", args.toString()) }.exceptionOrNull()
+
+        assertTrue(error is PluginException)
+        assertEquals("E_LIMIT", (error as PluginException).code)
+        assertEquals(0, requests)
+    }
+
     @Test fun crossOriginRedirectStripsCredentialsButSameOriginPreservesThem() {
         data class Seen(val host: String, val authorization: String?, val apiKey: String?, val trace: String?, val cookie: String?)
         val h = host()
@@ -362,6 +379,21 @@ class PluginHostTest {
         val result = JSONObject(h.handle("http.request", JSONObject().put("url", "https://redirect-cap.example/start").toString())!!)
         assertEquals("ten redirects are followed and the eleventh response is returned", 302, result.getInt("status"))
         assertEquals(11, requests)
+    }
+
+    @Test fun httpResponseLimitCanBeLoweredWithoutChangingDefault() {
+        val h = host()
+        h.guardedRequestFixture = { _, _ -> Triple(200, emptyMap(), ByteArray(9)) }
+        val bounded = runCatching {
+            h.handle("http.request", JSONObject().put("url", "https://www.example.com/small-cap").put("maxResponseBytes", 8).toString())
+        }.exceptionOrNull() as? PluginException
+        assertNotNull("a response over the requested cap must be rejected", bounded)
+        assertEquals("E_LIMIT", bounded!!.code)
+        assertTrue(bounded.message.orEmpty().contains("8 bytes"))
+
+        val default = JSONObject(h.handle("http.request", JSONObject().put("url", "https://www.example.com/default-cap").toString())!!)
+        assertEquals(200, default.getInt("status"))
+        assertEquals(9, default.getString("body").length)
     }
 
     @Test fun redirectDestinationIsRecheckedForNonAddressRulesWithoutDnsBlock() {

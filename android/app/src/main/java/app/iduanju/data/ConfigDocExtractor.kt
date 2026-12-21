@@ -51,6 +51,7 @@ internal object ConfigSyncNames {
     /** cookies 不参与比较，恢复时沿用原有的 cookie 合并。 */
     val PLUGIN_BUNDLES = CollectionSpec("pluginBundles", listOf("id"), setOf("cookies"))
     val TG_CHANNELS = CollectionSpec("tgChannels", listOf("username", "id"), lowercaseId = true)
+    val TOOL_ITEMS = CollectionSpec("toolItems", listOf("key"))
     val HOME_FOLDER_ITEMS = CollectionSpec("homeFolders", listOf("id"))
     val TVBOX_REPOS = CollectionSpec("tvboxRepos", listOf("id"))
     val TVBOX_DEPOTS = CollectionSpec("tvboxDepots", listOf("id"))
@@ -64,6 +65,7 @@ internal object ConfigSyncNames {
         "pluginSubscriptions" to SUBSCRIPTIONS,
         "pluginBundles" to PLUGIN_BUNDLES,
         "tgChannels" to TG_CHANNELS,
+        "toolItems" to TOOL_ITEMS,
     )
 
     fun nativeGroup(prefName: String): String = NATIVE_GROUP_PREFIX + prefName
