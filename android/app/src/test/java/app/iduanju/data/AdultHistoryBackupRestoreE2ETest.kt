@@ -230,6 +230,8 @@ class AdultHistoryBackupRestoreE2ETest {
         assertEquals(1, visibleMatches.size)
         assertTrue(visibleMatches.single().homeGroupAdult)
         assertEquals(54.0, visibleMatches.single().seconds, 0.001)
+        assertNull(app.library.visibleProgress(setOf(folder.id), false, seriesId))
+        assertEquals(54.0, app.library.visibleProgress(setOf(folder.id), true, seriesId)?.seconds ?: -1.0, 0.001)
         val exportedMatches = app.library.exportHistoryWithAdults().filter { it.homeGroupId == folder.id && it.seriesId == seriesId }
         assertEquals(1, exportedMatches.size)
         assertEquals(54.0, exportedMatches.single().seconds, 0.001)

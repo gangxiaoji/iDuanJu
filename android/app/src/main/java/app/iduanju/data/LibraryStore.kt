@@ -395,7 +395,7 @@ class LibraryStore(ctx: Context) {
     fun progress(sid: String): WatchProgress? = history.firstOrNull { it.seriesId == sid }
 
     fun visibleProgress(adultFolderIds: Set<String>, adultUnlocked: Boolean, sid: String): WatchProgress? =
-        visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked).firstOrNull { it.seriesId == sid }
+        visibleHistory(adultFolderIds, adultUnlocked).firstOrNull { it.seriesId == sid }
 
     /** Ordinary history stays resident; adult partitions are read only after the process gate opens. */
     fun visibleHistory(adultFolderIds: Set<String>, adultUnlocked: Boolean): List<WatchProgress> {

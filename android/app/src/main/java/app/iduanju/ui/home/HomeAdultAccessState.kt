@@ -52,7 +52,7 @@ internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
 internal fun visibleHistoryForHome(
     history: List<WatchProgress>,
     adultUnlocked: Boolean,
-    adultFolderIds: Set<String> = emptySet(),
+    adultFolderIds: Set<String>,
 ): List<WatchProgress> = visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked)
 
 /** A locked adult folder never invokes its history loader. */

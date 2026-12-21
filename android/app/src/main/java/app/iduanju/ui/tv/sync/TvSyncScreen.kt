@@ -40,6 +40,7 @@ import app.iduanju.ui.tv.focus.TvPageShell
 import app.iduanju.ui.tv.formatSeconds
 import app.iduanju.ui.tv.theme.TvDimens
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.adultHomeFolderIds
 import app.iduanju.ui.home.visibleHistoryForHome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -169,12 +170,21 @@ private fun stamp(timestamp: Long): String {
     return fmt.format(date)
 }
 
+internal fun visibleTvSyncPulledHistory(
+    pulled: List<app.iduanju.data.WatchProgress>,
+    adultUnlocked: Boolean,
+    adultFolderIds: Set<String>,
+): List<app.iduanju.data.WatchProgress> = visibleHistoryForHome(pulled, adultUnlocked, adultFolderIds)
+
 /** 「最近一次从云端合并」：手机上看到哪，电视上 OK 接着看；列表为空时不显示。 */
 @Composable
 private fun PulledSection(pulled: List<app.iduanju.data.WatchProgress>) {
     val navigate = LocalTvNavigate.current
     val adultUnlocked = HomeAdultAccess.state.unlocked
-    val visiblePulled = remember(pulled, adultUnlocked) { visibleHistoryForHome(pulled, adultUnlocked) }
+    val adultFolderIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
+    val visiblePulled = remember(pulled, adultUnlocked, adultFolderIds) {
+        visibleTvSyncPulledHistory(pulled, adultUnlocked, adultFolderIds)
+    }
     if (visiblePulled.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm)) {
         Text("最近一次从云端合并", color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta, fontWeight = FontWeight.SemiBold)
