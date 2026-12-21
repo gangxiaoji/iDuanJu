@@ -592,9 +592,12 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         allSources = allManageable,
                         onDismiss = { editingFolder = null },
                         onSave = { updated, movePlan ->
-                            settings.updateFolder(updated, movePlan)
-                            editingFolder = null
-                            homeToast = "已保存「${updated.name}」文件夹"
+                            val saved = settings.updateFolder(updated, movePlan)
+                            if (saved) {
+                                editingFolder = null
+                                homeToast = "已保存「${updated.name}」文件夹"
+                            }
+                            saved
                         },
                         onDissolve = {
                             settings.dissolveFolder(f.id)
@@ -610,7 +613,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         allSources = allManageable,
                         onDismiss = { showCreateFolder = false; createFolderSeedKey = null },
                         onSave = { created, movePlan ->
-                            val nf = settings.createFolder(
+                            val nf = settings.tryCreateFolderWithMovePlan(
                                 name = created.name,
                                 icon = created.icon,
                                 sourceKeys = created.sourceKeys,
@@ -620,9 +623,12 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 confirmedSourceKeys = created.confirmedSourceKeys,
                                 movePlan = movePlan,
                             )
-                            showCreateFolder = false
-                            createFolderSeedKey = null
-                            homeToast = "已新建「${nf.name}」文件夹"
+                            if (nf == null) false else {
+                                showCreateFolder = false
+                                createFolderSeedKey = null
+                                homeToast = "已新建「${nf.name}」文件夹"
+                                true
+                            }
                         },
                     )
                 }

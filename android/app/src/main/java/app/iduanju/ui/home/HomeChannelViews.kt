@@ -495,7 +495,11 @@ private fun ChannelWorkbenchBody(
                 initialFolder = ef,
                 allSources = allItems,
                 onDismiss = { wbEditingFolder = null },
-                onSave = { folder, movePlan -> settings.updateFolder(folder, movePlan); wbEditingFolder = null },
+                onSave = { folder, movePlan ->
+                    val saved = settings.updateFolder(folder, movePlan)
+                    if (saved) wbEditingFolder = null
+                    saved
+                },
                 onDissolve = { settings.dissolveFolder(ef.id); wbEditingFolder = null },
             )
         }
@@ -505,9 +509,14 @@ private fun ChannelWorkbenchBody(
                 allSources = allItems,
                 onDismiss = { wbCreating = false },
                 onSave = { folder, movePlan ->
-                    settings.createFolder(folder.name, folder.icon, folder.sourceKeys, folder.locked, adult = folder.adult,
-                        confirmedSourceKeys = folder.confirmedSourceKeys, movePlan = movePlan)
-                    wbCreating = false
+                    val created = settings.tryCreateFolderWithMovePlan(
+                        folder.name, folder.icon, folder.sourceKeys, folder.locked, adult = folder.adult,
+                        confirmedSourceKeys = folder.confirmedSourceKeys, movePlan = movePlan,
+                    )
+                    if (created == null) false else {
+                        wbCreating = false
+                        true
+                    }
                 },
             )
         }
@@ -1247,7 +1256,7 @@ internal fun HomeFolderEditorDialog(
     seedSourceKey: String? = null,
     allSources: List<HomePageRef>,
     onDismiss: () -> Unit,
-    onSave: (app.iduanju.data.HomeFolder, Map<String, Set<String>>) -> Unit,
+    onSave: (app.iduanju.data.HomeFolder, Map<String, Set<String>>) -> Boolean,
     onDissolve: (() -> Unit)? = null,
 ) {
     val c = IdjThemeColors
@@ -1264,6 +1273,7 @@ internal fun HomeFolderEditorDialog(
     val confirmedKeys = sourceSelection.confirmedKeys
     val newlySelectedKeys = sourceSelection.newlySelectedKeys
     var pendingMovePlan by remember { mutableStateOf<PendingHomeFolderMove?>(null) }
+    var moveSaveMessage by remember { mutableStateOf<String?>(null) }
     var filterQ by remember { mutableStateOf("") }
     val candidateKeys = remember(candidates) { candidates.map { it.key }.toSet() }
     val unlistedKeys = selectedKeys.filter { it !in candidateKeys }
@@ -1279,16 +1289,38 @@ internal fun HomeFolderEditorDialog(
         sourceKeys = selectedKeys.toList(), lastActiveKey = initialFolder?.lastActiveKey ?: selectedKeys.firstOrNull(),
         locked = locked, adult = adult, confirmedSourceKeys = confirmedKeys.filter { it in selectedKeys },
     )
+    fun refreshPendingMoveAfterRejectedSave(folder: app.iduanju.data.HomeFolder, keysToCheck: Collection<String>) {
+        val currentPlan = app.iduanju.data.homeFolderSourceMovePlan(
+            IdjApp.instance.settings.homeFolders, initialFolder?.id, keysToCheck,
+        )
+        pendingMovePlan = currentPlan.takeIf { it.isNotEmpty() }?.let { pendingHomeFolderMove(folder, it) }
+        moveSaveMessage = if (currentPlan.isEmpty()) {
+            "来源归属已变化；请重新点击“保存”以应用。"
+        } else {
+            "来源归属已变化；请核对更新后的移动清单，再次确认。"
+        }
+    }
+    fun attemptSave(
+        folder: app.iduanju.data.HomeFolder,
+        movePlan: Map<String, Set<String>>,
+        keysToCheck: Collection<String>,
+    ) {
+        if (onSave(folder, movePlan)) {
+            pendingMovePlan = null
+            moveSaveMessage = null
+        } else {
+            refreshPendingMoveAfterRejectedSave(folder, keysToCheck)
+        }
+    }
     fun requestSave() {
         val folder = editedFolder()
-        val conflicts = app.iduanju.data.homeFolderSourceMoveConflicts(
-            existingFolders, initialFolder?.id, newlySelectedKeys.filter { it in selectedKeys },
+        val keysToCheck = newlySelectedKeys.filter { it in selectedKeys }
+        val movePlan = app.iduanju.data.homeFolderSourceMovePlan(
+            IdjApp.instance.settings.homeFolders, initialFolder?.id, keysToCheck,
         )
-        if (conflicts.isEmpty()) onSave(folder, emptyMap())
-        else pendingMovePlan = pendingHomeFolderMove(
-            folder,
-            conflicts.mapValues { (_, owners) -> owners.map { it.id }.toSet() },
-        )
+        moveSaveMessage = null
+        if (movePlan.isEmpty()) attemptSave(folder, emptyMap(), keysToCheck)
+        else pendingMovePlan = pendingHomeFolderMove(folder, movePlan)
     }
 
     GlassDialog(onDismiss, title = if (initialFolder == null) "新建文件夹" else "编辑文件夹") {
@@ -1344,6 +1376,7 @@ internal fun HomeFolderEditorDialog(
                     }
                     Text("移除", Modifier.clickable(enabled = pendingMovePlan == null) {
                         sourceSelection = removeUnmatchedHomeFolderSource(sourceSelection, key)
+                        moveSaveMessage = null
                     }.padding(8.dp), color = c.accent, fontSize = 12.sp)
                 }
             }
@@ -1352,6 +1385,7 @@ internal fun HomeFolderEditorDialog(
                 Row(
                     Modifier.fillMaxWidth().clickable(enabled = pendingMovePlan == null) {
                         sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
+                        moveSaveMessage = null
                     }.padding(vertical = 8.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1365,6 +1399,7 @@ internal fun HomeFolderEditorDialog(
             }
         }
         Spacer(Modifier.height(12.dp))
+        moveSaveMessage?.let { Text(it, color = c.accent, fontSize = 12.sp) }
         if (pendingMovePlan != null) {
             Text("以下来源已属于其他文件夹。确认后才会从列出的来源文件夹移出；取消不会保存任何更改。", color = c.secondary, fontSize = 12.sp)
             pendingMovePlan!!.movePlan.forEach { (key, ownerIds) ->
@@ -1375,10 +1410,25 @@ internal fun HomeFolderEditorDialog(
                 GlassButton("取消移动", Modifier.weight(1f), ButtonTone.Glass) {
                     resolvePendingHomeFolderMove(editedFolder(), pendingMovePlan, confirm = false)
                     pendingMovePlan = null
+                    moveSaveMessage = null
                 }
                 GlassButton("确认移动", Modifier.weight(1f), ButtonTone.Tinted) {
-                    resolvePendingHomeFolderMove(editedFolder(), pendingMovePlan, confirm = true)?.let { (folder, movePlan) ->
-                        onSave(folder, movePlan)
+                    val pending = pendingMovePlan
+                    resolvePendingHomeFolderMove(editedFolder(), pending, confirm = true)?.let { (folder, movePlan) ->
+                        val keysToCheck = (newlySelectedKeys.filter { it in pending?.sourceKeys.orEmpty() } + movePlan.keys).distinct()
+                        val latestPlan = app.iduanju.data.homeFolderSourceMovePlan(
+                            IdjApp.instance.settings.homeFolders, initialFolder?.id, keysToCheck,
+                        )
+                        if (latestPlan != movePlan) {
+                            pendingMovePlan = latestPlan.takeIf { it.isNotEmpty() }?.let { pendingHomeFolderMove(folder, it) }
+                            moveSaveMessage = if (latestPlan.isEmpty()) {
+                                "来源归属已变化；请重新点击“保存”以应用。"
+                            } else {
+                                "来源归属已变化；请核对更新后的移动清单，再次确认。"
+                            }
+                        } else {
+                            attemptSave(folder, latestPlan, keysToCheck)
+                        }
                     }
                 }
             }

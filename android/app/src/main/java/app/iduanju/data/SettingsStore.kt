@@ -31,6 +31,13 @@ internal fun homeFolderSourceMoveConflicts(
     }.toMap()
 }
 
+internal fun homeFolderSourceMovePlan(
+    folders: List<HomeFolder>,
+    targetFolderId: String?,
+    sourceKeys: Collection<String>,
+): Map<String, Set<String>> = homeFolderSourceMoveConflicts(folders, targetFolderId, sourceKeys)
+    .mapValues { (_, owners) -> owners.map { it.id }.toSet() }
+
 /** Explicit navigation context used only when real playback progress is recorded. */
 data class HomeFolderPlaybackOrigin(val folderId: String, val adult: Boolean)
 
@@ -288,6 +295,7 @@ class SettingsStore(ctx: Context) {
         sp.edit().putString(key, org.json.JSONArray(values).toString()).apply()
     }
 
+    @Synchronized
     fun reloadFromPrefs() {
         showChannelsTab = sp.getBoolean("stv.home.showChannels", true)
         showMangaTab = sp.getBoolean("stv.home.showManga", true)
@@ -330,6 +338,7 @@ class SettingsStore(ctx: Context) {
         writeStringMap(KEY_HOME_ALIASES, next)
     }
 
+    @Synchronized
     fun createFolder(
         name: String,
         icon: String = "folder",
@@ -371,16 +380,42 @@ class SettingsStore(ctx: Context) {
         return folder
     }
 
-    fun updateFolder(updated: HomeFolder, movePlan: Map<String, Set<String>> = emptyMap()) {
-        if (homeFolders.none { it.id == updated.id }) return
+    /** Creates from the folder editor only when its confirmed owner snapshot is still current. */
+    @Synchronized
+    fun tryCreateFolderWithMovePlan(
+        name: String,
+        icon: String = "folder",
+        sourceKeys: List<String>,
+        locked: Boolean = false,
+        insertNearKey: String? = null,
+        adult: Boolean = false,
+        confirmedSourceKeys: List<String> = emptyList(),
+        movePlan: Map<String, Set<String>> = emptyMap(),
+    ): HomeFolder? {
+        val normKeys = sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
+        val normalizedMovePlan = movePlan.mapKeys { normalizeHomeKey(it.key) }.filterKeys { it in normKeys }
+        if (!movePlanMatchesCurrentOwners(null, normKeys.toSet(), emptySet(), normalizedMovePlan)) return null
+        return createFolder(name, icon, sourceKeys, locked, insertNearKey, adult, confirmedSourceKeys, movePlan)
+    }
+
+    @Synchronized
+    fun updateFolder(updated: HomeFolder, movePlan: Map<String, Set<String>> = emptyMap()): Boolean {
+        val currentFolder = homeFolders.firstOrNull { it.id == updated.id } ?: return false
         val normKeys = updated.sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
         if (normKeys.isEmpty()) {
             dissolveFolder(updated.id, foldMembers = false)
-            return
+            return true
         }
         val normKeySet = normKeys.toSet()
         val confirmed = updated.confirmedSourceKeys.map(::normalizeHomeKey).filter { it in normKeySet }.distinct()
         val normalizedMovePlan = movePlan.mapKeys { normalizeHomeKey(it.key) }.filterKeys { it in normKeySet }
+        if (!movePlanMatchesCurrentOwners(
+                updated.id,
+                normKeySet,
+                currentFolder.sourceKeys.map(::normalizeHomeKey).toSet(),
+                normalizedMovePlan,
+            )
+        ) return false
         val cleanName = updated.name.trim().take(20).ifEmpty { "文件夹" }
         val resolvedLast = updated.lastActiveKey?.let(::normalizeHomeKey)?.takeIf { it in normKeys } ?: normKeys.first()
         val next = homeFolders.mapNotNull { f ->
@@ -400,8 +435,10 @@ class SettingsStore(ctx: Context) {
         if (updated.locked) unlockedFolderIds = unlockedFolderIds - updated.id
         writeFolders(next)
         setHomeHiddenBatch(normKeys, false)
+        return true
     }
 
+    @Synchronized
     fun replaceFoldersFromSync(folders: List<HomeFolder>) {
         val normalized = folders.mapNotNull { f ->
             val keys = f.sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
@@ -417,6 +454,7 @@ class SettingsStore(ctx: Context) {
         writeFolders(normalized)
     }
 
+    @Synchronized
     fun moveSourceToFolder(sourceKey: String, folderId: String) {
         val norm = normalizeHomeKey(sourceKey)
         if (homeFolders.none { it.id == folderId }) return
@@ -434,6 +472,7 @@ class SettingsStore(ctx: Context) {
         setHomeHidden(norm, false)
     }
 
+    @Synchronized
     fun removeSourceFromFolder(sourceKey: String) {
         val norm = normalizeHomeKey(sourceKey)
         val next = homeFolders.mapNotNull { f ->
@@ -459,6 +498,7 @@ class SettingsStore(ctx: Context) {
         }
     }
 
+    @Synchronized
     fun setFolderLastActive(folderId: String, sourceKey: String) {
         val norm = normalizeHomeKey(sourceKey)
         val next = homeFolders.map { f ->
@@ -470,6 +510,7 @@ class SettingsStore(ctx: Context) {
         }
     }
 
+    @Synchronized
     fun dissolveFolder(folderId: String, foldMembers: Boolean = false) {
         val target = homeFolders.firstOrNull { it.id == folderId } ?: return
         val next = homeFolders.filterNot { it.id == folderId }
@@ -487,6 +528,22 @@ class SettingsStore(ctx: Context) {
             writeStringList(KEY_HOME_ORDER, curOrder)
         }
         if (foldMembers) setHomeHiddenBatch(target.sourceKeys, true)
+    }
+
+    private fun movePlanMatchesCurrentOwners(
+        targetFolderId: String?,
+        targetKeys: Set<String>,
+        previouslyOwnedTargetKeys: Set<String>,
+        normalizedMovePlan: Map<String, Set<String>>,
+    ): Boolean {
+        val keysToCheck = (targetKeys - previouslyOwnedTargetKeys) + normalizedMovePlan.keys
+        return keysToCheck.all { key ->
+            val currentOwners = homeFolders.asSequence()
+                .filter { it.id != targetFolderId && key in it.sourceKeys }
+                .map { it.id }
+                .toSet()
+            currentOwners == normalizedMovePlan[key].orEmpty()
+        }
     }
 
     fun markFolderUnlocked(folderId: String, unlocked: Boolean = true) {

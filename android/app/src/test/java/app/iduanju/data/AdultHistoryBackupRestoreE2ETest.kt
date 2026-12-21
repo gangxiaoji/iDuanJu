@@ -8,6 +8,7 @@ import app.iduanju.core.cms.MacCMS
 import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.ui.detail.DetailSourceSession
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.adultHomeFolderIds
 import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.progressForHomeFolder
@@ -641,6 +642,9 @@ class AdultHistoryBackupRestoreE2ETest {
         val afterRemoval = app.settings.homeFolders.single { it.id == adultFolder.id }
         assertEquals(listOf(keepKey), afterRemoval.sourceKeys)
         assertFalse(sourceKey in afterRemoval.confirmedSourceKeys)
+        val reloadedAfterRemoval = SettingsStore(app).homeFolders.single { it.id == adultFolder.id }
+        assertEquals("stale confirmed key removal must persist through SharedPreferences reload", afterRemoval, reloadedAfterRemoval)
+        assertFalse(sourceKey in reloadedAfterRemoval.confirmedSourceKeys)
 
         val ordinaryFolder = app.settings.createFolder(
             name = "普通来源新归属 $suffix",
@@ -657,6 +661,96 @@ class AdultHistoryBackupRestoreE2ETest {
         assertFalse(sourceKey in adultSourceKeys)
         assertNotNull("stale adult marker must not hide a source now owned by an ordinary folder", lockedHistory.firstOrNull { it.seriesId == legacyRow.seriesId })
         assertNotNull(lockedContinue.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertEquals(legacyRow, app.library.history.first { it.seriesId == legacyRow.seriesId })
+    }
+
+    @Test
+    fun staleMoveOwnerSnapshotIsRejectedAndMustBeReconfirmedAgainstCurrentOwners() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val movingKey = "plugin:stale-owner-$suffix"
+        val originalOwner = app.settings.createFolder(
+            name = "原始 owner $suffix",
+            sourceKeys = listOf(movingKey, "plugin:original-keep-$suffix"),
+            confirmedSourceKeys = listOf(movingKey),
+        )
+        val target = app.settings.createFolder(
+            name = "移动目标 $suffix",
+            sourceKeys = listOf("plugin:target-stale-$suffix"),
+            confirmedSourceKeys = listOf("plugin:target-stale-$suffix"),
+        )
+        val selectedDraft = target.copy(
+            sourceKeys = target.sourceKeys + movingKey,
+            confirmedSourceKeys = target.confirmedSourceKeys + movingKey,
+        )
+        val oldPlan = homeFolderSourceMovePlan(app.settings.homeFolders, target.id, listOf(movingKey))
+        assertEquals(setOf(originalOwner.id), oldPlan.getValue(movingKey))
+        val pending = pendingHomeFolderMove(selectedDraft, oldPlan)
+
+        // Simulate a concurrent sync write that adds a second owner after the confirmation panel opened.
+        val concurrentOwner = app.settings.createFolder(
+            name = "同步新增 owner $suffix",
+            sourceKeys = listOf(movingKey),
+            confirmedSourceKeys = listOf(movingKey),
+        )
+        val beforeStaleConfirmation = app.settings.homeFolders.toList()
+
+        assertNull(
+            "a create-folder confirmation must reject an owner snapshot that is now stale",
+            app.settings.tryCreateFolderWithMovePlan(
+                name = "过期新建 $suffix",
+                sourceKeys = listOf(movingKey),
+                confirmedSourceKeys = listOf(movingKey),
+                movePlan = oldPlan,
+            ),
+        )
+        val staleConfirmation = requireNotNull(resolvePendingHomeFolderMove(selectedDraft, pending, confirm = true))
+        assertFalse("an edit-folder confirmation must reject a changed owner set", app.settings.updateFolder(staleConfirmation.first, staleConfirmation.second))
+        assertEquals("rejecting stale confirmation must be zero-write", beforeStaleConfirmation, app.settings.homeFolders)
+        assertFalse(movingKey in app.settings.homeFolders.single { it.id == target.id }.sourceKeys)
+
+        val refreshedPlan = homeFolderSourceMovePlan(app.settings.homeFolders, target.id, listOf(movingKey))
+        assertEquals(setOf(originalOwner.id, concurrentOwner.id), refreshedPlan.getValue(movingKey))
+        val refreshedPending = pendingHomeFolderMove(selectedDraft, refreshedPlan)
+        val refreshedConfirmation = requireNotNull(resolvePendingHomeFolderMove(selectedDraft, refreshedPending, confirm = true))
+        assertTrue(app.settings.updateFolder(refreshedConfirmation.first, refreshedConfirmation.second))
+        val after = app.settings.homeFolders
+        assertTrue(movingKey in after.single { it.id == target.id }.sourceKeys)
+        assertFalse(movingKey in after.single { it.id == originalOwner.id }.sourceKeys)
+        assertFalse(after.any { it.id == concurrentOwner.id && movingKey in it.sourceKeys })
+        assertEquals(1, after.count { movingKey in it.sourceKeys })
+    }
+
+    @Test
+    fun ambiguousAdultFolderSourceKeyRemainsVisibleThroughLibraryHistoryAndContinueWatching() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val siteKey = "ambiguous-library-$suffix"
+        val sourceKey = "cms:$siteKey"
+        val first = app.settings.createFolder(
+            name = "歧义成人来源 A $suffix",
+            sourceKeys = listOf(sourceKey),
+            adult = true,
+            confirmedSourceKeys = listOf(sourceKey),
+        )
+        val second = app.settings.createFolder(
+            name = "歧义成人来源 B $suffix",
+            sourceKeys = listOf(sourceKey),
+            adult = true,
+            confirmedSourceKeys = listOf(sourceKey),
+        )
+        val legacyRow = progress(MacCMS.sid(siteKey, "ambiguous-legacy"), "", updatedAt = 885L).copy(homeGroupAdult = false)
+        app.library.record(legacyRow)
+
+        val folders = app.settings.homeFolders
+        val adultIds = adultHomeFolderIds(folders)
+        val adultSourceKeys = adultHomeFolderSourceKeys(folders)
+        assertTrue(first.id in adultIds && second.id in adultIds)
+        assertFalse("a source key owned by multiple folders is ambiguous", sourceKey in adultSourceKeys)
+        val visibleHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val visibleContinueWatching = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        assertNotNull("ambiguous source attribution must stay visible in history", visibleHistory.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertNotNull("ambiguous source attribution must stay visible in continue watching", visibleContinueWatching.firstOrNull { it.seriesId == legacyRow.seriesId })
         assertEquals(legacyRow, app.library.history.first { it.seriesId == legacyRow.seriesId })
     }
 
@@ -704,7 +798,7 @@ class AdultHistoryBackupRestoreE2ETest {
         assertEquals("cancel must not write folders", beforeCancel, app.settings.homeFolders)
 
         val confirmedMove = requireNotNull(resolvePendingHomeFolderMove(changedAfterPrompt, pending, confirm = true))
-        app.settings.updateFolder(confirmedMove.first, confirmedMove.second)
+        assertTrue(app.settings.updateFolder(confirmedMove.first, confirmedMove.second))
         val after = app.settings.homeFolders
         assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.sourceKeys)
         assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.confirmedSourceKeys)
