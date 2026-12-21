@@ -172,10 +172,21 @@ class TVBoxNet(
 
         fun parse(url: String): HttpUrl = url.trim().toHttpUrlOrNull() ?: throw IOException("地址无效：${url.take(120)}")
 
-        private fun build(u: HttpUrl, r: NetRequest, method: String, body: ByteArray?): Request {
+        private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
+            a.scheme == b.scheme && a.host == b.host && a.port == b.port
+
+        private fun stripRedirectCredentialHeaders(headers: Map<String, String>): Map<String, String> {
+            val markers = listOf("authorization", "auth", "cookie", "token", "secret", "credential", "apikey", "password", "signature", "session")
+            return headers.filterKeys { key ->
+                val normalized = key.lowercase().filter(Char::isLetterOrDigit)
+                markers.none { it in normalized }
+            }
+        }
+
+        private fun build(u: HttpUrl, r: NetRequest, headers: Map<String, String>, method: String, body: ByteArray?): Request {
             val b = Request.Builder().url(u)
             var agent = false
-            for ((k, v) in r.headers) {
+            for ((k, v) in headers) {
                 if (k.isBlank() || v.any { it < ' ' && it != '\t' }) continue
                 if (k.equals("accept-encoding", true) || k.equals("content-length", true)) continue // transparent gzip
                 if (k.equals("user-agent", true)) agent = true
@@ -184,7 +195,7 @@ class TVBoxNet(
             if (!agent) b.header("User-Agent", UA)
             if (u.username.isNotEmpty() && r.headers.keys.none { it.equals("authorization", true) }) b.header("Authorization", Credentials.basic(u.username, u.password))
             for (rule in rules.headers) if (u.host == rule.host || u.host.endsWith("." + rule.host)) for ((k, v) in rule.headers) runCatching { b.header(k, v) }
-            val type = r.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value
+            val type = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value
             b.method(method, when { method == "GET" || method == "HEAD" -> null; else -> (body ?: ByteArray(0)).toRequestBody(type?.toMediaTypeOrNull()) })
             r.tag?.let { b.tag(Any::class.java, it) }
             return b.build()
@@ -197,9 +208,10 @@ class TVBoxNet(
             var u = parse(r.url)
             var method = r.method.uppercase()
             var body = r.body
+            var headers = r.headers
             for (hop in 0..8) {
                 check(u)
-                val req = build(u, r, method, body)
+                val req = build(u, r, headers, method, body)
                 val mappedHost = rules.hosts[u.host.lowercase()] ?: u.host
                 val privateHop = !isLoopback(u.host) && (isPrivateHost(u.host) || (!isLoopback(mappedHost) && isPrivateHost(mappedHost)))
                 val preferredSf = if (privateHop) lanSocketFactory?.invoke(false) else null
@@ -220,7 +232,9 @@ class TVBoxNet(
                 if (!r.redirect || resp.code !in REDIRECTS || location == null) return resp
                 val next = u.resolve(location)
                 resp.close()
-                u = next ?: throw IOException("跳转地址无效")
+                val target = next ?: throw IOException("跳转地址无效")
+                if (!sameOrigin(u, target)) headers = stripRedirectCredentialHeaders(headers)
+                u = target
                 if (resp.code == 303 || ((resp.code == 301 || resp.code == 302) && method == "POST")) { method = "GET"; body = null }
             }
             throw IOException("跳转次数过多")
