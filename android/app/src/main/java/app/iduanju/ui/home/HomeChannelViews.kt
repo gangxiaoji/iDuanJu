@@ -1263,7 +1263,7 @@ internal fun HomeFolderEditorDialog(
     val selectedKeys = sourceSelection.selectedKeys
     val confirmedKeys = sourceSelection.confirmedKeys
     val newlySelectedKeys = sourceSelection.newlySelectedKeys
-    var pendingMovePlan by remember { mutableStateOf<Map<String, Set<String>>?>(null) }
+    var pendingMovePlan by remember { mutableStateOf<PendingHomeFolderMove?>(null) }
     var filterQ by remember { mutableStateOf("") }
     val candidateKeys = remember(candidates) { candidates.map { it.key }.toSet() }
     val unlistedKeys = selectedKeys.filter { it !in candidateKeys }
@@ -1285,7 +1285,10 @@ internal fun HomeFolderEditorDialog(
             existingFolders, initialFolder?.id, newlySelectedKeys.filter { it in selectedKeys },
         )
         if (conflicts.isEmpty()) onSave(folder, emptyMap())
-        else pendingMovePlan = conflicts.mapValues { (_, owners) -> owners.map { it.id }.toSet() }
+        else pendingMovePlan = pendingHomeFolderMove(
+            folder,
+            conflicts.mapValues { (_, owners) -> owners.map { it.id }.toSet() },
+        )
     }
 
     GlassDialog(onDismiss, title = if (initialFolder == null) "新建文件夹" else "编辑文件夹") {
@@ -1339,7 +1342,7 @@ internal fun HomeFolderEditorDialog(
                         Text(if (previouslyConfirmed) "未匹配候选 · 已确认 key" else "未知旧 key · 默认保留", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Text(key, color = c.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
-                    Text("移除", Modifier.clickable {
+                    Text("移除", Modifier.clickable(enabled = pendingMovePlan == null) {
                         sourceSelection = removeUnmatchedHomeFolderSource(sourceSelection, key)
                     }.padding(8.dp), color = c.accent, fontSize = 12.sp)
                 }
@@ -1347,7 +1350,7 @@ internal fun HomeFolderEditorDialog(
             items(filtered, key = { it.key }) { item ->
                 val checked = item.key in selectedKeys
                 Row(
-                    Modifier.fillMaxWidth().clickable {
+                    Modifier.fillMaxWidth().clickable(enabled = pendingMovePlan == null) {
                         sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
                     }.padding(vertical = 8.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1364,14 +1367,19 @@ internal fun HomeFolderEditorDialog(
         Spacer(Modifier.height(12.dp))
         if (pendingMovePlan != null) {
             Text("以下来源已属于其他文件夹。确认后才会从列出的来源文件夹移出；取消不会保存任何更改。", color = c.secondary, fontSize = 12.sp)
-            pendingMovePlan!!.forEach { (key, ownerIds) ->
+            pendingMovePlan!!.movePlan.forEach { (key, ownerIds) ->
                 val owners = existingFolders.filter { it.id in ownerIds }.joinToString("、") { it.name }
                 Text("$key  ←  $owners", color = c.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                GlassButton("取消移动", Modifier.weight(1f), ButtonTone.Glass) { pendingMovePlan = null }
+                GlassButton("取消移动", Modifier.weight(1f), ButtonTone.Glass) {
+                    resolvePendingHomeFolderMove(editedFolder(), pendingMovePlan, confirm = false)
+                    pendingMovePlan = null
+                }
                 GlassButton("确认移动", Modifier.weight(1f), ButtonTone.Tinted) {
-                    onSave(editedFolder(), pendingMovePlan ?: emptyMap())
+                    resolvePendingHomeFolderMove(editedFolder(), pendingMovePlan, confirm = true)?.let { (folder, movePlan) ->
+                        onSave(folder, movePlan)
+                    }
                 }
             }
         } else {

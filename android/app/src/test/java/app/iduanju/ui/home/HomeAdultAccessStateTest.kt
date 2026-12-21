@@ -4,6 +4,7 @@ import app.iduanju.data.HomeFolder
 import app.iduanju.data.WatchProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -130,6 +131,62 @@ class HomeAdultAccessStateTest {
         assertFalse(uniqueVisible.any { it.seriesId == builtinSid && it.homeGroupId.isBlank() })
         assertTrue(uniqueVisible.any { it.seriesId == builtinSid && it.homeGroupId == "different-folder" })
         assertTrue(uniqueVisible.any { it.seriesId == "hg:garbage" })
+    }
+
+    @Test
+    fun staleAdultMarkerCannotClaimAKeyMovedToAnOrdinaryFolder() {
+        val folders = listOf(
+            HomeFolder(
+                id = "adult-owner-before-move",
+                name = "成人来源已移出",
+                adult = true,
+                sourceKeys = listOf("plugin:keep"),
+                confirmedSourceKeys = listOf("cms:retired"),
+            ),
+            HomeFolder(
+                id = "ordinary-owner-after-move",
+                name = "普通新归属",
+                sourceKeys = listOf("cms:retired"),
+                confirmedSourceKeys = listOf("cms:retired"),
+            ),
+        )
+        val oldRow = progress("", adult = false).copy(seriesId = "cms:retired:legacy-row")
+
+        assertEquals(emptySet<String>(), adultHomeFolderSourceKeys(folders))
+        assertEquals(emptySet<String>(), homeFolderSourceKeysForId(folders, "adult-owner-before-move"))
+        assertEquals(
+            listOf(oldRow),
+            visibleHistoryForHome(
+                listOf(oldRow),
+                adultUnlocked = false,
+                adultFolderIds = adultHomeFolderIds(folders),
+                adultFolderSourceKeys = adultHomeFolderSourceKeys(folders),
+            ),
+        )
+    }
+
+    @Test
+    fun pendingMoveSnapshotsTheSelectedKeysAndCancelReturnsNoSavePayload() {
+        val movingKey = "plugin:move-confirmed"
+        val lateKey = "cms:added-after-confirmation-opened"
+        val draft = HomeFolder(
+            id = "target",
+            name = "目标",
+            sourceKeys = listOf("plugin:target", movingKey),
+            confirmedSourceKeys = listOf("plugin:target", movingKey),
+        )
+        val pending = pendingHomeFolderMove(draft, mapOf(movingKey to setOf("owner")))
+        val changedDraft = draft.copy(
+            sourceKeys = draft.sourceKeys + lateKey,
+            confirmedSourceKeys = draft.confirmedSourceKeys + lateKey,
+        )
+
+        assertNull(resolvePendingHomeFolderMove(changedDraft, pending, confirm = false))
+        val confirmed = resolvePendingHomeFolderMove(changedDraft, pending, confirm = true)
+        assertEquals(draft.sourceKeys, confirmed?.first?.sourceKeys)
+        assertEquals(draft.confirmedSourceKeys, confirmed?.first?.confirmedSourceKeys)
+        assertEquals(mapOf(movingKey to setOf("owner")), confirmed?.second)
+        assertFalse(lateKey in requireNotNull(confirmed).first.sourceKeys)
     }
 
     @Test

@@ -91,6 +91,33 @@ internal data class HomeFolderSourceSelection(
     val newlySelectedKeys: List<String>,
 )
 
+internal data class PendingHomeFolderMove(
+    val sourceKeys: List<String>,
+    val confirmedSourceKeys: List<String>,
+    val movePlan: Map<String, Set<String>>,
+)
+
+internal fun pendingHomeFolderMove(
+    folder: HomeFolder,
+    movePlan: Map<String, Set<String>>,
+): PendingHomeFolderMove = PendingHomeFolderMove(
+    sourceKeys = folder.sourceKeys.toList(),
+    confirmedSourceKeys = folder.confirmedSourceKeys.toList(),
+    movePlan = movePlan.mapValues { (_, ownerIds) -> ownerIds.toSet() },
+)
+
+internal fun resolvePendingHomeFolderMove(
+    currentDraft: HomeFolder,
+    pending: PendingHomeFolderMove?,
+    confirm: Boolean,
+): Pair<HomeFolder, Map<String, Set<String>>>? {
+    if (!confirm || pending == null) return null
+    return currentDraft.copy(
+        sourceKeys = pending.sourceKeys,
+        confirmedSourceKeys = pending.confirmedSourceKeys,
+    ) to pending.movePlan
+}
+
 internal fun initialHomeFolderSourceSelection(folder: HomeFolder?, seedKey: String?): HomeFolderSourceSelection {
     val selected = folder?.sourceKeys?.distinct() ?: seedKey?.let(::listOf).orEmpty()
     val confirmed = folder?.confirmedSourceKeys?.filter { it in selected }?.distinct()

@@ -50,12 +50,17 @@ internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
 
 internal fun adultHomeFolderSourceKeys(folders: List<HomeFolder>): Set<String> =
     folders.asSequence().filter { it.adult }.flatMap { folder ->
-        folder.confirmedSourceKeys.asSequence().filter { key -> folders.count { key in it.sourceKeys } == 1 }
+        folder.confirmedSourceKeys.asSequence().filter { key ->
+            key in folder.sourceKeys && folders.count { key in it.sourceKeys } == 1
+        }
     }.toSet()
 
 internal fun homeFolderSourceKeysForId(folders: List<HomeFolder>, folderId: String?): Set<String> =
-    folders.firstOrNull { it.id == folderId }?.confirmedSourceKeys
-        ?.filter { key -> folders.count { key in it.sourceKeys } == 1 }?.toSet().orEmpty()
+    folders.firstOrNull { it.id == folderId }?.let { folder ->
+        folder.confirmedSourceKeys.filter { key ->
+            key in folder.sourceKeys && folders.count { key in it.sourceKeys } == 1
+        }.toSet()
+    }.orEmpty()
 
 /** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */
 internal fun visibleHistoryForHome(

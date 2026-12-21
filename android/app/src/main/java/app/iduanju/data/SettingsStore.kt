@@ -440,7 +440,11 @@ class SettingsStore(ctx: Context) {
             if (norm !in f.sourceKeys) f
             else {
                 val rem = f.sourceKeys.filterNot { it == norm }
-                if (rem.isEmpty()) null else f.copy(sourceKeys = rem, lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first())
+                if (rem.isEmpty()) null else f.copy(
+                    sourceKeys = rem,
+                    confirmedSourceKeys = f.confirmedSourceKeys.filterNot { it == norm },
+                    lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first(),
+                )
             }
         }
         if (next != homeFolders) {

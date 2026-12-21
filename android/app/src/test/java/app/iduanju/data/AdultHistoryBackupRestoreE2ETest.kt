@@ -13,6 +13,8 @@ import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.home.visibleHomeProgressForSource
+import app.iduanju.ui.home.pendingHomeFolderMove
+import app.iduanju.ui.home.resolvePendingHomeFolderMove
 import app.iduanju.ui.player.persistPlaybackProgress
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -272,6 +274,7 @@ class AdultHistoryBackupRestoreE2ETest {
             name = "旧 SID 映射回归",
             sourceKeys = listOf("cms:$siteKey"),
             adult = false,
+            confirmedSourceKeys = listOf("cms:$siteKey"),
         )
         val mappedLegacy = progress(MacCMS.sid(siteKey, "legacy-series"), "", updatedAt = 500L).copy(homeGroupAdult = false)
         val explicitDifferentFolder = progress(MacCMS.sid(siteKey, "other-folder-series"), "ordinary-folder", updatedAt = 450L)
@@ -342,6 +345,7 @@ class AdultHistoryBackupRestoreE2ETest {
                 name = "目标历史成人文件夹",
                 sourceKeys = listOf("cms:$siteKey"),
                 adult = true,
+                confirmedSourceKeys = listOf("cms:$siteKey"),
             )
             val unrelatedFolder = app.settings.createFolder(
                 name = "同 SID 无关普通文件夹",
@@ -533,6 +537,10 @@ class AdultHistoryBackupRestoreE2ETest {
             assertNull(lockedContinue.firstOrNull { it.seriesId == normalizedSid })
             assertNotNull("strictly mapped row remains stored: $normalizedSid", app.library.history.firstOrNull { it.seriesId == normalizedSid })
         }
+        val storedBeforeUnlock = listOf(validTd, validLegacyHuangguo).associate { row ->
+            val sid = LibraryStore.normalizePortableSid(row.seriesId)
+            sid to app.library.history.first { it.seriesId == sid }
+        }
         listOf(malformedTd, malformedLegacyHuangguo, malformedCanonicalHuangguo).forEach { row ->
             val normalizedSid = LibraryStore.normalizePortableSid(row.seriesId)
             assertNotNull("malformed/unknown row remains visible: $normalizedSid", lockedHistory.firstOrNull { it.seriesId == normalizedSid })
@@ -543,6 +551,15 @@ class AdultHistoryBackupRestoreE2ETest {
         assertNotNull("same-name plugin remains distinct from the built-in Huangguo folder", lockedHistory.firstOrNull { it.seriesId == normalizedPluginSid })
         assertNotNull(lockedContinue.firstOrNull { it.seriesId == normalizedPluginSid })
         assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedPluginSid })
+
+        val unlockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = true, adultFolderSourceKeys = adultSourceKeys)
+        val unlockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = true, adultFolderSourceKeys = adultSourceKeys)
+        listOf(validTd, validLegacyHuangguo).forEach { row ->
+            val sid = LibraryStore.normalizePortableSid(row.seriesId)
+            assertNotNull("unlock restores mapped history: $sid", unlockedHistory.firstOrNull { it.seriesId == sid })
+            assertNotNull("unlock restores mapped continue watching: $sid", unlockedContinue.firstOrNull { it.seriesId == sid })
+            assertEquals("unlock must not rewrite the stored row", storedBeforeUnlock[sid], app.library.history.first { it.seriesId == sid })
+        }
     }
 
     @Test
@@ -585,7 +602,10 @@ class AdultHistoryBackupRestoreE2ETest {
 
         val legacyBuiltin = progress("hg:video:ambiguous-old-key-$suffix", "", updatedAt = 850L)
             .copy(homeGroupAdult = false)
+        val sameNamePluginSid = PluginVideo.sid("huangguo", "same-name-plugin-$suffix")
+        val sameNamePlugin = progress(sameNamePluginSid, "", updatedAt = 840L).copy(homeGroupAdult = false)
         app.library.record(legacyBuiltin)
+        app.library.record(sameNamePlugin)
         val normalizedSid = LibraryStore.normalizePortableSid(legacyBuiltin.seriesId)
         val adultIds = setOf(folder.id)
         val adultSourceKeys = adultHomeFolderSourceKeys(listOf(folder))
@@ -596,6 +616,48 @@ class AdultHistoryBackupRestoreE2ETest {
         assertNotNull("ambiguous old key must not be auto-migrated to the built-in source", lockedHistory.firstOrNull { it.seriesId == normalizedSid })
         assertNotNull(lockedContinue.firstOrNull { it.seriesId == normalizedSid })
         assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedSid })
+        val normalizedPluginSid = LibraryStore.normalizePortableSid(sameNamePluginSid)
+        assertEquals("plugin:huangguo", confirmedHomeSourceKeyForHistorySid(normalizedPluginSid))
+        assertNotNull("unconfirmed same-name plugin history remains visible", lockedHistory.firstOrNull { it.seriesId == normalizedPluginSid })
+        assertNotNull("unconfirmed same-name plugin continue watching remains visible", lockedContinue.firstOrNull { it.seriesId == normalizedPluginSid })
+        assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedPluginSid })
+    }
+
+    @Test
+    fun removingAdultSourceThenAssigningItToOrdinaryFolderDoesNotReuseStaleMarker() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val siteKey = "stale-marker-$suffix"
+        val sourceKey = "cms:$siteKey"
+        val keepKey = "plugin:keep-stale-marker-$suffix"
+        val adultFolder = app.settings.createFolder(
+            name = "移出成人来源 $suffix",
+            sourceKeys = listOf(sourceKey, keepKey),
+            adult = true,
+            confirmedSourceKeys = listOf(sourceKey, keepKey),
+        )
+
+        app.settings.removeSourceFromFolder(sourceKey)
+        val afterRemoval = app.settings.homeFolders.single { it.id == adultFolder.id }
+        assertEquals(listOf(keepKey), afterRemoval.sourceKeys)
+        assertFalse(sourceKey in afterRemoval.confirmedSourceKeys)
+
+        val ordinaryFolder = app.settings.createFolder(
+            name = "普通来源新归属 $suffix",
+            sourceKeys = listOf(sourceKey),
+            confirmedSourceKeys = listOf(sourceKey),
+        )
+        val legacyRow = progress(MacCMS.sid(siteKey, "legacy-row"), "", updatedAt = 870L).copy(homeGroupAdult = false)
+        app.library.record(legacyRow)
+        val adultSourceKeys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        val lockedHistory = app.library.visibleHistory(setOf(adultFolder.id), adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+
+        assertEquals(listOf(sourceKey), ordinaryFolder.sourceKeys)
+        assertFalse(sourceKey in adultSourceKeys)
+        assertNotNull("stale adult marker must not hide a source now owned by an ordinary folder", lockedHistory.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertNotNull(lockedContinue.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertEquals(legacyRow, app.library.history.first { it.seriesId == legacyRow.seriesId })
     }
 
     @Test
@@ -613,24 +675,42 @@ class AdultHistoryBackupRestoreE2ETest {
             sourceKeys = listOf("plugin:target-$suffix"),
             confirmedSourceKeys = listOf("plugin:target-$suffix"),
         )
-        val unrelated = app.settings.createFolder(name = "无关来源 $suffix", sourceKeys = listOf("plugin:unrelated-$suffix"))
+        val lateKey = "plugin:added-after-confirmation-$suffix"
+        val unrelated = app.settings.createFolder(
+            name = "无关来源 $suffix",
+            sourceKeys = listOf("plugin:unrelated-$suffix", lateKey),
+        )
 
         val beforeCancel = app.settings.homeFolders.toList()
         val conflicts = homeFolderSourceMoveConflicts(app.settings.homeFolders, target.id, listOf(movingKey))
         assertEquals(listOf(source.id), conflicts.getValue(movingKey).map { it.id })
         assertEquals(beforeCancel, app.settings.homeFolders)
 
-        app.settings.updateFolder(
-            target.copy(
-                sourceKeys = target.sourceKeys + movingKey,
-                confirmedSourceKeys = target.confirmedSourceKeys + movingKey,
-            ),
-            movePlan = mapOf(movingKey to setOf(source.id)),
+        val selectedDraft = target.copy(
+            sourceKeys = target.sourceKeys + movingKey,
+            confirmedSourceKeys = target.confirmedSourceKeys + movingKey,
         )
+        val pending = pendingHomeFolderMove(selectedDraft, mapOf(movingKey to setOf(source.id)))
+        val changedAfterPrompt = selectedDraft.copy(
+            sourceKeys = selectedDraft.sourceKeys + lateKey,
+            confirmedSourceKeys = selectedDraft.confirmedSourceKeys + lateKey,
+        )
+        var saveCallbacks = 0
+        resolvePendingHomeFolderMove(changedAfterPrompt, pending, confirm = false)?.let { (folder, movePlan) ->
+            saveCallbacks++
+            app.settings.updateFolder(folder, movePlan)
+        }
+        assertEquals("cancel must not invoke save", 0, saveCallbacks)
+        assertEquals("cancel must not write folders", beforeCancel, app.settings.homeFolders)
+
+        val confirmedMove = requireNotNull(resolvePendingHomeFolderMove(changedAfterPrompt, pending, confirm = true))
+        app.settings.updateFolder(confirmedMove.first, confirmedMove.second)
         val after = app.settings.homeFolders
         assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.sourceKeys)
         assertEquals(listOf("plugin:keep-$suffix"), after.single { it.id == source.id }.confirmedSourceKeys)
         assertTrue(movingKey in after.single { it.id == target.id }.sourceKeys)
+        assertFalse("a key added after the prompt must not be moved", lateKey in after.single { it.id == target.id }.sourceKeys)
+        assertTrue(lateKey in after.single { it.id == unrelated.id }.sourceKeys)
         assertEquals(unrelated, after.single { it.id == unrelated.id })
     }
 
