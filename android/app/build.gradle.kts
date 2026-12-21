@@ -90,6 +90,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = true; compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     lint {
         // lifecycle 2.9.x lint detector crashes under AGP 8.7.3 Kotlin Analysis API
         disable += "NullSafeMutableLiveData"
@@ -194,6 +195,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     testImplementation("net.sf.kxml:kxml2:2.3.0")

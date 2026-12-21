@@ -438,7 +438,10 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
     val searchMeta = SearchHistoryMeta.fromJSON(portable.optJSONObject("searchHistoryMeta"))
     val localBefore = app.library.history.associate { it.seriesId to it.updatedAt }
     val pulledIds = progList.filter { r -> r.updatedAt > (localBefore[r.seriesId] ?: Long.MIN_VALUE) }.map { it.seriesId }.toHashSet()
+    // Adult-only tombstones must trigger the merge even when no adult rows remain in the archive;
+    // otherwise a stale per-folder record on this device can survive a delete/clear restore.
     if (progList.isNotEmpty() || progMeta.clearedAt > 0L || progMeta.deleted.isNotEmpty() ||
+        progMeta.adultDeleted.isNotEmpty() || progMeta.adultClearedAt.isNotEmpty() ||
         favList.isNotEmpty() || favMeta.clearedAt > 0L || favMeta.deleted.isNotEmpty() ||
         searchList.isNotEmpty() || searchMeta.clearedAt > 0L || searchMeta.deleted.isNotEmpty()
     ) {
