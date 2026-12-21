@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import app.iduanju.BuildConfig
 import app.iduanju.IdjApp
 import app.iduanju.data.WatchProgress
+import app.iduanju.ui.home.visibleHomeContinueWatching
 import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.player.PlayerPrefs
 import app.iduanju.ui.player.speedText
@@ -374,7 +375,7 @@ private fun UpdateInterfaceCard(actions: MineActions) {
 
 @Composable
 private fun ContinueShelf(scroll: androidx.compose.foundation.ScrollState, onAll: () -> Unit, onPlay: (WatchProgress) -> Unit) {
-    val records = IdjApp.instance.library.visibleHomeHistory().filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
+    val records = IdjApp.instance.library.visibleHomeContinueWatching().filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
     if (records.isEmpty()) return
     HomeShelfTitle("继续观看")
     TvShelf("继续观看", scroll, action = Triple("全部", "mine:continue:all", onAll), actionHeight = TvDimens.wideCardWidth * 9f / 16f) {

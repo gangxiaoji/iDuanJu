@@ -79,6 +79,17 @@ internal fun historyForHomeFolder(
 internal fun LibraryStore.visibleHomeHistory(): List<WatchProgress> =
     visibleHistory(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked)
 
+/** Continue-watching UI has a dedicated exact-folder-ID filter, including pre-marking rows. */
+internal fun LibraryStore.visibleHomeContinueWatching(
+    folderId: String? = null,
+    folderAdult: Boolean = false,
+): List<WatchProgress> = visibleContinueWatching(
+    adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+    HomeAdultAccess.state.unlocked,
+    folderId,
+    folderAdult,
+)
+
 /** Single-record reads used by UI share the same exact-folder-ID gate as history lists. */
 internal fun LibraryStore.visibleHomeProgress(seriesId: String): WatchProgress? =
     visibleProgress(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked, seriesId)

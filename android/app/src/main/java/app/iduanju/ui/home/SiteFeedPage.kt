@@ -189,8 +189,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                     val library = IdjApp.instance.library
                     val adultUnlocked = HomeAdultAccess.state.unlocked
                     val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
-                    val watching = if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked, adultIds).take(10)
-                        else library.visibleHistory(adultIds, adultUnlocked).take(10)
+                    val watching = library.visibleContinueWatching(adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true).take(10)
                     if (watching.isNotEmpty()) item("watching", full, "watching") {
                         Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
                     }

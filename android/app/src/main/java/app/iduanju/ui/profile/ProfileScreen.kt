@@ -34,6 +34,7 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.rootBottomInset
+import app.iduanju.ui.home.visibleHomeContinueWatching
 import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.theme.IdjDarkColors
@@ -123,7 +124,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     }
 
     val historyItems by remember { derivedStateOf { lib.visibleHomeHistory() } }
-    val watching by remember { derivedStateOf { historyItems.take(10) } }
+    val watching by remember { derivedStateOf { lib.visibleHomeContinueWatching().take(10) } }
     val favorites by remember {
         derivedStateOf { lib.favorites.entries.sortedByDescending { it.value.third }.take(6).map { FavoriteItem(it.key, it.value.first, it.value.second) } }
     }

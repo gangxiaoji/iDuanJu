@@ -152,8 +152,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
         derivedStateOf {
-            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked, adultIds).take(10)
-            else library.visibleHistory(adultIds, adultUnlocked).take(10)
+            library.visibleContinueWatching(adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true).take(10)
         }
     }
     val scope = rememberCoroutineScope()
@@ -252,8 +251,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
         derivedStateOf {
-            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked, adultIds).take(10)
-            else library.visibleHistory(adultIds, adultUnlocked).take(10)
+            library.visibleContinueWatching(adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true).take(10)
         }
     }
     var refreshing by remember(p.id, active.id) { mutableStateOf(false) }

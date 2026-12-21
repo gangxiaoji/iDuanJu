@@ -391,6 +391,8 @@ class LibraryStore(ctx: Context) {
             .apply()
     }
 
+    /** Raw history projection for internal compatibility only; UI must use [visibleContinueWatching]. */
+    @Deprecated("Use visibleContinueWatching(adultFolderIds, adultUnlocked) for displayed rows.")
     val continueWatching: List<WatchProgress> get() = history.sortedByDescending { it.updatedAt }
     fun progress(sid: String): WatchProgress? = history.firstOrNull { it.seriesId == sid }
 
@@ -402,6 +404,29 @@ class LibraryStore(ctx: Context) {
         val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked)
         val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
         return (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
+    }
+
+    /** Continue-watching rows always pass through the exact explicit-adult-folder-ID gate before display. */
+    fun visibleContinueWatching(
+        adultFolderIds: Set<String>,
+        adultUnlocked: Boolean,
+        folderId: String? = null,
+        folderAdult: Boolean = false,
+    ): List<WatchProgress> {
+        val candidates = when {
+            folderAdult -> folderId?.takeIf { it.isNotBlank() }?.let {
+                historyForFolder(it, folderAdult = true, adultUnlocked = adultUnlocked, adultFolderIds = adultFolderIds)
+            } ?: emptyList()
+            !folderId.isNullOrBlank() -> historyForFolder(
+                folderId,
+                folderAdult = false,
+                adultUnlocked = adultUnlocked,
+                adultFolderIds = adultFolderIds,
+            )
+            else -> visibleHistory(adultFolderIds, adultUnlocked)
+        }
+        return visibleHistoryForAdultFolderIds(candidates, adultFolderIds, adultUnlocked)
+            .sortedByDescending { it.updatedAt }
     }
 
     fun historyForFolder(

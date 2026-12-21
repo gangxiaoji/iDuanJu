@@ -145,6 +145,14 @@ class AdultHistoryBackupRestoreE2ETest {
         assertTrue(lockedList.none { it.seriesId == preMarked.seriesId })
         assertNotNull(lockedList.firstOrNull { it.seriesId == unrelated.seriesId })
         assertNotNull(lockedList.firstOrNull { it.seriesId == unknownSource.seriesId })
+        val lockedContinueWatching = app.library.visibleContinueWatching(adultIds, adultUnlocked = false)
+        assertTrue(lockedContinueWatching.none { it.seriesId == preMarked.seriesId })
+        assertNotNull(lockedContinueWatching.firstOrNull { it.seriesId == unrelated.seriesId })
+        assertNotNull(lockedContinueWatching.firstOrNull { it.seriesId == unknownSource.seriesId })
+        assertTrue(app.library.visibleContinueWatching(adultIds, false, folder.id, folderAdult = true).isEmpty())
+        val ordinaryContinueShelf = app.library.visibleContinueWatching(adultIds, false, "ordinary-shelf")
+        assertTrue(ordinaryContinueShelf.none { it.seriesId == preMarked.seriesId })
+        assertNotNull(ordinaryContinueShelf.firstOrNull { it.seriesId == unknownSource.seriesId })
         assertTrue(app.library.history.any { it.seriesId == preMarked.seriesId && !it.homeGroupAdult })
 
         assertNull(app.library.progressForFolder(preMarked.seriesId, null, adultUnlocked = false, adultFolderIds = adultIds))
@@ -164,6 +172,11 @@ class AdultHistoryBackupRestoreE2ETest {
         val unlockedFolder = app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = adultIds)
         assertEquals(preMarked.seriesId, unlockedFolder.firstOrNull { it.seriesId == preMarked.seriesId }?.seriesId)
         assertFalse(unlockedFolder.first { it.seriesId == preMarked.seriesId }.homeGroupAdult)
+        assertNotNull(app.library.visibleContinueWatching(adultIds, adultUnlocked = true).firstOrNull { it.seriesId == preMarked.seriesId })
+        assertEquals(
+            listOf(preMarked.seriesId),
+            app.library.visibleContinueWatching(adultIds, true, folder.id, folderAdult = true).map { it.seriesId },
+        )
         assertEquals(preMarked.seriesId, app.library.progressForFolder(
             preMarked.seriesId,
             HomeFolderPlaybackOrigin(folder.id, adult = true),

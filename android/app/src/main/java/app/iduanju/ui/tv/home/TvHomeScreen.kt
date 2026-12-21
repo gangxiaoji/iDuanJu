@@ -19,7 +19,7 @@ import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.ui.Routes
 import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.HomeFeedState
-import app.iduanju.ui.home.visibleHomeHistory
+import app.iduanju.ui.home.visibleHomeContinueWatching
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
 import app.iduanju.ui.tv.components.TvContinueCard
@@ -148,7 +148,7 @@ private fun shelfScroll(id: String): ScrollState = TvMemory.stateOf(LocalTvPageM
 private fun ContinueShelf(scroll: ScrollState) {
     val library = app.iduanju.IdjApp.instance.library
     val navigate = LocalTvNavigate.current
-    val records = library.visibleHomeHistory().filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
+    val records = library.visibleHomeContinueWatching().filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
     if (records.isEmpty()) return
     HomeShelfTitle("继续观看")
     TvShelf("继续观看", scroll, Modifier.padding(top = TvDimens.spaceSm),

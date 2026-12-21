@@ -57,7 +57,7 @@ import app.iduanju.core.tvbox.Trust
 import app.iduanju.core.tvbox.VodItem
 import app.iduanju.data.Catalog
 import app.iduanju.ui.components.CapsuleButton
-import app.iduanju.ui.home.visibleHomeHistory
+import app.iduanju.ui.home.visibleHomeContinueWatching
 import app.iduanju.ui.components.ChipRow
 import app.iduanju.ui.components.DSPage
 import app.iduanju.ui.components.DSProgressBar
@@ -320,7 +320,7 @@ private fun ListStatus(loading: Boolean, empty: Boolean, error: String?, nothing
 private fun ContinueRow(onPlay: (String, Int) -> Unit) {
     val lib = IdjApp.instance.library
     val repos = IdjApp.instance.tvbox.repos
-    val visibleHistory = lib.visibleHomeHistory()
+    val visibleHistory = lib.visibleHomeContinueWatching()
     val list = remember(visibleHistory, repos) { visibleHistory.filter { p -> TVBoxId.parseVod(p.seriesId)?.let { IdjApp.instance.tvbox.engine.site(it.uid) } != null }.take(12) }
     if (list.isEmpty()) return
     val c = IdjThemeColors
