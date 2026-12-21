@@ -19,6 +19,20 @@ class HomeAdultAccessStateTest {
     }
 
     @Test
+    fun fiveHomeTapsToggleAdultAccessAndNewProcessStateStartsLocked() {
+        val access = HomeAdultAccessState()
+        repeat(5) { access.recordHomeTap(it * 100L) }
+        assertTrue(access.unlocked)
+
+        repeat(5) { access.recordHomeTap(1_000L + it * 100L) }
+        assertFalse(access.unlocked)
+
+        repeat(5) { access.recordHomeTap(2_000L + it * 100L) }
+        assertTrue(access.unlocked)
+        assertFalse(HomeAdultAccessState().unlocked)
+    }
+
+    @Test
     fun expiredSequenceAndNonHomeTapInterruptUnlocking() {
         val expired = HomeAdultAccessState()
         repeat(4) { expired.recordHomeTap(it.toLong()) }
@@ -46,28 +60,35 @@ class HomeAdultAccessStateTest {
     }
 
     @Test
-    fun lockedAdultFolderDoesNotCallItsHistoryLoaderAndLegacyUnmarkedHistoryStaysVisible() {
+    fun lockedAdultFolderDoesNotLoadItsHistoryAndHidesOldRowsOnlyByExactFolderId() {
         var loads = 0
-        val locked = historyForHomeFolder(
+        val lockedFolder = historyForHomeFolder(
             folderId = "explicit",
             folderAdult = true,
             adultUnlocked = false,
             adultFolderIds = setOf("explicit"),
         ) { loads++; listOf(progress("explicit", true)) }
-        assertTrue(locked.isEmpty())
+        assertTrue(lockedFolder.isEmpty())
         assertEquals(0, loads)
 
-        val unlocked = historyForHomeFolder(
+        val preMarked = progress("explicit", false)
+        val unrelated = progress("other", false)
+        val unknownSource = progress("", true)
+        val history = listOf(preMarked, unrelated, unknownSource)
+        assertEquals(
+            listOf(unrelated, unknownSource),
+            visibleHistoryForHome(history, adultUnlocked = false, adultFolderIds = setOf("explicit")),
+        )
+        assertEquals(history, visibleHistoryForHome(history, adultUnlocked = true, adultFolderIds = setOf("explicit")))
+
+        val unlockedFolder = historyForHomeFolder(
             folderId = "explicit",
             folderAdult = true,
             adultUnlocked = true,
             adultFolderIds = setOf("explicit"),
-        ) { loads++; listOf(progress("explicit", true), progress("other", true)) }
+        ) { loads++; listOf(preMarked, unrelated) }
         assertEquals(1, loads)
-        assertEquals(listOf("explicit"), unlocked.map { it.homeGroupId })
-
-        val legacy = progress("", false)
-        assertEquals(listOf(legacy), visibleHistoryForHome(listOf(legacy), adultUnlocked = false, adultFolderIds = setOf("explicit")))
+        assertEquals(listOf("explicit"), unlockedFolder.map { it.homeGroupId })
     }
 
     private fun progress(folderId: String, adult: Boolean) = WatchProgress(

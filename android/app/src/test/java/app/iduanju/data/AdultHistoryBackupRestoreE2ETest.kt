@@ -4,12 +4,14 @@ import android.content.Context
 import android.os.Looper
 import android.util.Base64
 import app.iduanju.IdjApp
+import app.iduanju.ui.home.clearVisibleHomeHistory
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -83,12 +85,12 @@ class AdultHistoryBackupRestoreE2ETest {
         // Simulate a destination device that still has a stale copy of the deleted row and no tombstone.
         seedStaleAdultRecord(context, folder.id, deleted)
         app.library.reloadFromPrefs()
-        assertEquals(listOf(deleted.seriesId), app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true).map { it.seriesId })
+        assertEquals(listOf(deleted.seriesId), app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = setOf(folder.id)).map { it.seriesId })
 
         // The real restore API parses the archive and enters restoreImpl.
         AppBackup.restore(context, archive)
 
-        val restored = app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true)
+        val restored = app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = setOf(folder.id))
         assertEquals(listOf(kept.seriesId), restored.map { it.seriesId })
         assertEquals(kept.episodeNumber, restored.single().episodeNumber)
         assertEquals(deletedAt, app.library.watchHistoryMeta().adultDeleted[folder.id]?.get(deleted.seriesId))
@@ -117,12 +119,128 @@ class AdultHistoryBackupRestoreE2ETest {
 
         seedStaleAdultRecord(context, folder.id, cleared)
         app.library.reloadFromPrefs()
-        assertEquals(listOf(cleared.seriesId), app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true).map { it.seriesId })
+        assertEquals(listOf(cleared.seriesId), app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = setOf(folder.id)).map { it.seriesId })
 
         AppBackup.restore(context, archive)
 
-        assertTrue(app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true).isEmpty())
+        assertTrue(app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = setOf(folder.id)).isEmpty())
         assertEquals(clearAt, app.library.watchHistoryMeta().adultClearedAt[folder.id])
+    }
+
+    @Test
+    fun lockedAdultGateHidesPreMarkedHistoryByExactFolderIdWithoutDeletingOrGuessing() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val folder = app.settings.createFolder(
+            name = "历史门禁回归",
+            sourceKeys = listOf("plugin:adult-history-gate-regression"),
+            adult = true,
+        )
+        val preMarked = progress("pre-marked-${folder.id}", folder.id, updatedAt = 300L).copy(homeGroupAdult = false)
+        val unrelated = progress("unrelated-${folder.id}", "ordinary-${folder.id}", updatedAt = 200L).copy(homeGroupAdult = false)
+        val unknownSource = progress("unknown-${folder.id}", "", updatedAt = 100L)
+        listOf(preMarked, unrelated, unknownSource).forEach(app.library::record)
+        val adultIds = setOf(folder.id)
+
+        val lockedList = app.library.visibleHistory(adultIds, adultUnlocked = false)
+        assertTrue(lockedList.none { it.seriesId == preMarked.seriesId })
+        assertNotNull(lockedList.firstOrNull { it.seriesId == unrelated.seriesId })
+        assertNotNull(lockedList.firstOrNull { it.seriesId == unknownSource.seriesId })
+        assertTrue(app.library.history.any { it.seriesId == preMarked.seriesId && !it.homeGroupAdult })
+
+        assertNull(app.library.progressForFolder(preMarked.seriesId, null, adultUnlocked = false, adultFolderIds = adultIds))
+        assertNull(app.library.progressForFolder(
+            preMarked.seriesId,
+            HomeFolderPlaybackOrigin("ordinary-shelf", adult = false),
+            adultUnlocked = false,
+            adultFolderIds = adultIds,
+        ))
+        assertTrue(app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = false, adultFolderIds = adultIds).isEmpty())
+
+        val ordinaryShelf = app.library.historyForFolder("ordinary-shelf", folderAdult = false, adultUnlocked = false, adultFolderIds = adultIds)
+        assertTrue(ordinaryShelf.none { it.seriesId == preMarked.seriesId })
+        assertNotNull(ordinaryShelf.firstOrNull { it.seriesId == unrelated.seriesId })
+        assertNotNull(ordinaryShelf.firstOrNull { it.seriesId == unknownSource.seriesId })
+
+        val unlockedFolder = app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = adultIds)
+        assertEquals(preMarked.seriesId, unlockedFolder.firstOrNull { it.seriesId == preMarked.seriesId }?.seriesId)
+        assertFalse(unlockedFolder.first { it.seriesId == preMarked.seriesId }.homeGroupAdult)
+        assertEquals(preMarked.seriesId, app.library.progressForFolder(
+            preMarked.seriesId,
+            HomeFolderPlaybackOrigin(folder.id, adult = true),
+            adultUnlocked = true,
+            adultFolderIds = adultIds,
+        )?.seriesId)
+    }
+
+    @Test
+    fun clearingVisibleHistoryWhileLockedPreservesHiddenRowsAcrossReloadAndMerge() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val folder = app.settings.createFolder(
+            name = "锁定清理保留回归",
+            sourceKeys = listOf("plugin:locked-clear-preserve-regression"),
+            adult = true,
+        )
+        val hidden = progress("hidden-clear-${folder.id}", folder.id, updatedAt = 300L).copy(homeGroupAdult = false)
+        val visible = progress("visible-clear-${folder.id}", "ordinary-${folder.id}", updatedAt = 200L).copy(homeGroupAdult = false)
+        val adultIds = setOf(folder.id)
+        app.library.record(hidden)
+        app.library.record(visible)
+
+        app.library.clearVisibleHomeHistory(adultUnlocked = false, adultFolderIds = adultIds)
+        assertEquals(listOf(hidden.seriesId), app.library.history.map { it.seriesId })
+        assertNull(app.library.watchHistoryMeta().deleted[hidden.seriesId])
+        assertNotNull(app.library.watchHistoryMeta().deleted[visible.seriesId])
+
+        app.library.flush()
+        app.library.reloadFromPrefs()
+        assertEquals(listOf(hidden.seriesId), app.library.history.map { it.seriesId })
+        app.library.mergePortable(
+            incomingProgress = listOf(hidden, visible),
+            incomingFavorites = emptyList(),
+            incomingSearch = emptyList(),
+        )
+        assertEquals(listOf(hidden.seriesId), app.library.history.map { it.seriesId })
+        assertTrue(app.library.visibleHistory(adultIds, adultUnlocked = false).none { it.seriesId == hidden.seriesId })
+    }
+
+    @Test
+    fun newestSameFolderSeriesWinsAcrossAdultMergeHistoryListAndBackup() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val folder = app.settings.createFolder(
+            name = "重复历史最新值回归",
+            sourceKeys = listOf("plugin:adult-history-latest-regression"),
+            adult = true,
+        )
+        val seriesId = "same-series-${folder.id}"
+        val oldOrdinary = progress(seriesId, folder.id, updatedAt = 200L)
+            .copy(homeGroupAdult = false, seconds = 12.0)
+        val priorAdult = progress(seriesId, folder.id, updatedAt = 300L)
+            .copy(homeGroupAdult = true, seconds = 25.0)
+        val latestAdult = priorAdult.copy(updatedAt = 900L, seconds = 54.0)
+        app.library.record(oldOrdinary)
+        app.library.record(priorAdult)
+
+        app.library.mergePortable(
+            incomingProgress = listOf(oldOrdinary.copy(updatedAt = 350L), latestAdult),
+            incomingFavorites = emptyList(),
+            incomingSearch = emptyList(),
+        )
+
+        val visibleMatches = app.library.visibleHistory(setOf(folder.id), adultUnlocked = true).filter { it.seriesId == seriesId }
+        assertEquals(1, visibleMatches.size)
+        assertTrue(visibleMatches.single().homeGroupAdult)
+        assertEquals(54.0, visibleMatches.single().seconds, 0.001)
+        val exportedMatches = app.library.exportHistoryWithAdults().filter { it.homeGroupId == folder.id && it.seriesId == seriesId }
+        assertEquals(1, exportedMatches.size)
+        assertEquals(54.0, exportedMatches.single().seconds, 0.001)
+
+        val archive = AppBackup.createBackupData(app)
+        val archivedRows = AppBackup.parseArchive(archive).getJSONObject("portable").getJSONArray("progress")
+        val archivedMatches = (0 until archivedRows.length()).map(archivedRows::getJSONObject)
+            .filter { it.optString("homeGroupId") == folder.id && it.optString("sid") == seriesId }
+        assertEquals(1, archivedMatches.size)
+        assertTrue(archivedMatches.single().optBoolean("homeGroupAdult"))
+        assertEquals(54.0, archivedMatches.single().optDouble("sec"), 0.001)
     }
 
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(

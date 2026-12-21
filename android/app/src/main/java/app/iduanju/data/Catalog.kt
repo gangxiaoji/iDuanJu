@@ -12,6 +12,7 @@ import app.iduanju.core.util.ProviderException
 import app.iduanju.core.tg.TGVideo
 import app.iduanju.core.tvbox.LiveKey
 import app.iduanju.core.tvbox.TVBoxId
+import app.iduanju.ui.home.visibleHomeProgress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ object Catalog {
 
     /** [number]'s channel: the one just tapped, else the one last watched under that number. */
     fun channel(sid: String, number: Int): LiveKey = channelHints.remove(sid)?.takeIf { it.number == number }
-        ?: IdjApp.instance.library.progress(sid)?.takeIf { it.episodeNumber == number }?.let { LiveKey(number, it.episodeGroup, it.episodeTitle) } ?: LiveKey(number, "", "")
+        ?: IdjApp.instance.library.visibleHomeProgress(sid)?.takeIf { it.episodeNumber == number }?.let { LiveKey(number, it.episodeGroup, it.episodeTitle) } ?: LiveKey(number, "", "")
 
     fun knownCovers(sid: String): List<String> = coverAlternatives.get(sid).orEmpty()
 

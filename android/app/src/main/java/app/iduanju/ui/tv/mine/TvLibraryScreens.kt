@@ -51,6 +51,7 @@ import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.HomeFmt
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.visibleHomeHistory
+import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.theme.IdjThemeColors
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
@@ -234,7 +235,7 @@ internal fun visibleTvFavorites(lib: app.iduanju.data.LibraryStore): List<HGSeri
 
 internal fun openTvFavoriteMenu(host: TvOverlayHost, navigate: (String) -> Unit, show: HGSeries, onRemove: () -> Unit) {
     val sid = show.seriesId
-    val progress = IdjApp.instance.library.progress(sid)
+    val progress = IdjApp.instance.library.visibleHomeProgress(sid)
     host.menu(show.title, "收藏操作", listOf(
         TvMenuOption("play", "立即播放", detail = progress?.let { if (it.isLive) it.resumeLabel else "续播第 ${it.episodeNumber} 集" } ?: "从第 1 集开始") {
             navigate(progress?.let { Routes.resume(it) } ?: Routes.player(sid, 1))

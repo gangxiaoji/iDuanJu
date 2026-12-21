@@ -37,6 +37,7 @@ import app.iduanju.IdjApp
 import app.iduanju.ui.player.DanmakuOverlay
 import app.iduanju.ui.player.PlayerPrefs
 import app.iduanju.ui.player.PlayerSession
+import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
 import app.iduanju.ui.tv.components.TvOverlayHost
@@ -167,7 +168,7 @@ private fun TvPlaybackError(session: PlayerSession, message: String, modifier: M
 /** 从记录位置续播时提示「已从 mm:ss 继续播放第 N 集」（原型 handleMetadata）。 */
 @Composable
 private fun ResumeNotice(session: PlayerSession, startEp: Int, toast: TvToast) {
-    val progress = remember(session.seriesId) { IdjApp.instance.library.progress(session.seriesId) }
+    val progress = IdjApp.instance.library.visibleHomeProgress(session.seriesId)
     val shouldResume = remember(progress) { app.iduanju.ui.tv.shouldResumeAt(progress, startEp) }
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(session.firstFrame) {

@@ -75,6 +75,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.iduanju.ui.components.*
+import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.player.InlinePlayer
 import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
@@ -241,7 +242,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val isTabletPortrait = !metrics.isLandscape && metrics.tier != SizeTier.Compact
     val epGroupSize = if (isTabletPortrait) 50 else 30
 
-    val resume = lib.progressForFolder(activeSid, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
+    val resume = lib.progressForHomeFolder(activeSid, activeHomeFolderOrigin)
     var lineIndex by remember(activeSid) { mutableIntStateOf(0) }
     LaunchedEffect(d, activeSid) {
         d?.lines?.let { ls ->
@@ -688,8 +689,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             sources = availableSwitchSources,
             onDismiss = { switchSourceOpen = false },
             onSelect = { cand ->
-                val curProg = lib.progressForFolder(activeSid, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
-                val candProg = lib.progressForFolder(cand.series.seriesId, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
+                val curProg = lib.progressForHomeFolder(activeSid, activeHomeFolderOrigin)
+                val candProg = lib.progressForHomeFolder(cand.series.seriesId, activeHomeFolderOrigin)
                 if (homeFolderOrigin?.adult != true && curProg != null && candProg == null) {
                     lib.record(
                         WatchProgress(

@@ -2,6 +2,7 @@ package app.iduanju.ui.tv
 
 import app.iduanju.IdjApp
 import app.iduanju.data.WatchProgress
+import app.iduanju.ui.home.visibleHomeProgress
 
 /** 「继续看」的目标集数与主按钮文案（原型 resumeTarget）：开始播放 / 继续第 N 集 / 继续播放 mm:ss。 */
 data class TvResumeTarget(val episode: Int, val label: String, val progress: WatchProgress?)
@@ -13,7 +14,7 @@ fun shouldResumeAt(progress: WatchProgress?, episode: Int): Boolean {
 }
 
 /** 与原型 resumeTarget 一致的三态：记录那集已看完则进入下一集；多集剧用集数，单集用秒数。 */
-fun tvResumeTarget(seriesId: String, totalEpisodes: Int, progress: WatchProgress? = IdjApp.instance.library.progress(seriesId)): TvResumeTarget {
+fun tvResumeTarget(seriesId: String, totalEpisodes: Int, progress: WatchProgress? = IdjApp.instance.library.visibleHomeProgress(seriesId)): TvResumeTarget {
     if (progress == null) return TvResumeTarget(1, "开始播放", null)
     val episode = progress.episodeNumber
     val isFinished = progress.duration > 0 && progress.seconds >= progress.duration * RESUME_MAX_RATIO

@@ -41,6 +41,7 @@ import app.iduanju.ui.theme.IdjThemeColors
 import app.iduanju.ui.tv.focus.LocalTvNavigate
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.rememberTvResultReveal
+import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
 import app.iduanju.ui.tv.components.TvButton
 import app.iduanju.ui.tv.components.TvIcon
@@ -160,7 +161,7 @@ private fun DetailSkeleton() {
 
 @Composable
 private fun DetailHero(d: HGSeriesDetail, onPlay: (Int) -> Unit) {
-    val progress = IdjApp.instance.library.progress(d.seriesId)
+    val progress = IdjApp.instance.library.visibleHomeProgress(d.seriesId)
     val c0 = IdjThemeColors
     Row(Modifier.padding(top = TvDimens.spaceXxl).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TvDimens.spaceXxl)) {
         DetailPoster(d)
@@ -262,7 +263,7 @@ private fun IntroBody(desc: String) {
 /** 选集区：线路 → 区间 → 正序 / 倒序 → 网格；区间默认定位到当前集所在分组，状态按页面记忆保留。 */
 @Composable
 private fun DetailEpisodes(d: HGSeriesDetail, memory: app.iduanju.ui.tv.focus.TvPageMemory, onPlay: (String?, Int) -> Unit) {
-    val progress = IdjApp.instance.library.progress(d.seriesId)
+    val progress = IdjApp.instance.library.visibleHomeProgress(d.seriesId)
     val lines = remember(d) { tvEpisodeLines(d) }
     val picker = TvMemory.stateOf(memory, "picker") { androidx.compose.runtime.mutableStateOf(defaultPickerState(d, progress?.episodeNumber ?: 0, IdjApp.instance.library.preferredLine(d.seriesId))) }
     val total = lines.sumOf { it.episodes.size }.let { if (d.totalEps > 0) d.totalEps else it }

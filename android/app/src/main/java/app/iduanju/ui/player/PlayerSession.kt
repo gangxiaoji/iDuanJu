@@ -29,6 +29,7 @@ import app.iduanju.core.tvbox.Programme
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -428,7 +429,7 @@ class PlayerSession internal constructor(
                             lineIndex = fallback
                             episodes.indexOfFirst { it.ep == startEp }
                         }
-                    } else lib.progressForFolder(seriesId, homeFolderOrigin, HomeAdultAccess.state.unlocked)?.episodeIndex?.takeIf { it in episodes.indices } ?: 0
+                    } else lib.progressForHomeFolder(seriesId, homeFolderOrigin)?.episodeIndex?.takeIf { it in episodes.indices } ?: 0
                 }
                 moveTo(at.takeIf { it >= 0 } ?: 0)
             } catch (e: CancellationException) { throw e }
@@ -603,7 +604,7 @@ class PlayerSession internal constructor(
     private fun resumeAnchor(): Long? = if (live) null else (if (mediaReady && firstFrame) clock.pos else startedAt).takeIf { it > 0L }
 
     private fun resumeFor(index: Int): Long {
-        val r = lib.progressForFolder(seriesId, homeFolderOrigin, HomeAdultAccess.state.unlocked) ?: return 0L
+        val r = lib.progressForHomeFolder(seriesId, homeFolderOrigin) ?: return 0L
         val sameEpisode = if (tvPlayback) episodes.getOrNull(index)?.ep == r.episodeNumber else r.episodeIndex == index
         return if (sameEpisode && r.seconds > 3 && r.fraction < 0.95f) (r.seconds * 1000).toLong() else 0L
     }

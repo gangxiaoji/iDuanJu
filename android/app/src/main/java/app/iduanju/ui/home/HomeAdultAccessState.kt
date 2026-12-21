@@ -1,8 +1,10 @@
 package app.iduanju.ui.home
 
 import app.iduanju.data.HomeFolder
+import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.LibraryStore
 import app.iduanju.data.WatchProgress
+import app.iduanju.data.visibleHistoryForAdultFolderIds
 import app.iduanju.IdjApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,12 +20,11 @@ internal class HomeAdultAccessState(
     private val tapTimes = ArrayList<Long>(requiredTaps)
 
     fun recordHomeTap(nowMillis: Long) {
-        if (unlocked) return
         if (tapTimes.lastOrNull()?.let { nowMillis < it } == true) tapTimes.clear()
         tapTimes.removeAll { nowMillis - it > windowMillis }
         tapTimes += nowMillis
         if (tapTimes.size >= requiredTaps) {
-            unlocked = true
+            unlocked = !unlocked
             tapTimes.clear()
         }
     }
@@ -47,12 +48,12 @@ internal fun visibleHomeFolders(folders: List<HomeFolder>, adultUnlocked: Boolea
 internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
     folders.asSequence().filter { it.adult }.map { it.id }.toSet()
 
-/** Hides only records explicitly tagged at real playback time; unmarked legacy records stay visible. */
+/** Hides rows only when their exact folder ID is currently explicitly marked 18+. */
 internal fun visibleHistoryForHome(
     history: List<WatchProgress>,
     adultUnlocked: Boolean,
     adultFolderIds: Set<String> = emptySet(),
-): List<WatchProgress> = if (adultUnlocked) history else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+): List<WatchProgress> = visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked)
 
 /** A locked adult folder never invokes its history loader. */
 internal fun adultFolderHistory(
@@ -78,6 +79,27 @@ internal fun historyForHomeFolder(
 internal fun LibraryStore.visibleHomeHistory(): List<WatchProgress> =
     visibleHistory(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked)
 
-internal fun LibraryStore.clearVisibleHomeHistory() {
-    clearHistory(keepAdultPartitions = !HomeAdultAccess.state.unlocked)
+/** Single-record reads used by UI share the same exact-folder-ID gate as history lists. */
+internal fun LibraryStore.visibleHomeProgress(seriesId: String): WatchProgress? =
+    visibleProgress(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked, seriesId)
+
+/** Folder-scoped player/detail reads use current adult-folder IDs, including pre-marking rows. */
+internal fun LibraryStore.progressForHomeFolder(
+    seriesId: String,
+    origin: HomeFolderPlaybackOrigin?,
+): WatchProgress? = progressForFolder(
+    seriesId,
+    origin,
+    HomeAdultAccess.state.unlocked,
+    adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+)
+
+internal fun LibraryStore.clearVisibleHomeHistory(
+    adultUnlocked: Boolean = HomeAdultAccess.state.unlocked,
+    adultFolderIds: Set<String> = adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+) {
+    clearHistory(
+        keepAdultPartitions = !adultUnlocked,
+        preserveOrdinaryHistoryFolderIds = if (adultUnlocked) emptySet() else adultFolderIds,
+    )
 }

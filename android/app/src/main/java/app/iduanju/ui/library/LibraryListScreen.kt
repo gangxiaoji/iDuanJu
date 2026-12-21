@@ -38,6 +38,7 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.visibleHomeHistory
+import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.profile.SubPage
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -148,7 +149,7 @@ fun LibraryListScreen(
                                     } else onOpenDetail(sid)
                                 },
                                 onPlay = {
-                                    val ep = lib.progress(sid)?.episodeNumber ?: 1
+                                    val ep = lib.visibleHomeProgress(sid)?.episodeNumber ?: 1
                                     onPlay(sid, ep)
                                 },
                                 onRemove = {

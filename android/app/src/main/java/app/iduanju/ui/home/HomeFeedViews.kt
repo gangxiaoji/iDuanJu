@@ -152,7 +152,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
         derivedStateOf {
-            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked).take(10)
+            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked, adultIds).take(10)
             else library.visibleHistory(adultIds, adultUnlocked).take(10)
         }
     }
@@ -252,7 +252,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
     val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
         derivedStateOf {
-            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked).take(10)
+            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked, adultIds).take(10)
             else library.visibleHistory(adultIds, adultUnlocked).take(10)
         }
     }
@@ -417,7 +417,7 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
                     color = Color.White.copy(0.74f), style = HeroMeta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.weight(1f).heightIn(min = 8.dp))
-            val prog = remember(s.seriesId) { IdjApp.instance.library.progress(s.seriesId) }
+            val prog = IdjApp.instance.library.visibleHomeProgress(s.seriesId)
             val cta: @Composable () -> Unit = { HeroCta(i, m, buttonStyle, prog?.fraction ?: 0f) { onOpen(s.seriesId) } }
             if (m.stackedFooter) Column(Modifier.fillMaxWidth().height(m.footerHeight)) {
                 cta()

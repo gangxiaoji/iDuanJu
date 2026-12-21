@@ -35,6 +35,7 @@ import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.rootBottomInset
 import app.iduanju.ui.home.visibleHomeHistory
+import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.theme.IdjDarkColors
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -152,7 +153,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                                 modifier = Modifier.weight(1f),
                                 onOpenDetail = { onOpenDetail(f.sid) },
                                 onPlay = {
-                                    val ep = lib.progress(f.sid)?.episodeNumber ?: 1
+                                    val ep = lib.visibleHomeProgress(f.sid)?.episodeNumber ?: 1
                                     go(Routes.player(f.sid, ep))
                                 },
                                 onRemove = {

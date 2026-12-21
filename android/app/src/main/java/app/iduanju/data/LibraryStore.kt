@@ -31,6 +31,14 @@ data class WatchProgress(
     }
 }
 
+/** Hide only rows whose exact folder ID is in the current explicit adult-folder set. */
+internal fun visibleHistoryForAdultFolderIds(
+    history: List<WatchProgress>,
+    adultFolderIds: Set<String>,
+    adultUnlocked: Boolean,
+): List<WatchProgress> = if (adultUnlocked || adultFolderIds.isEmpty()) history
+else history.filterNot { it.homeGroupId.isNotBlank() && it.homeGroupId in adultFolderIds }
+
 /** LWW tombstone metadata so deleted or cleared search history is never resurrected by backup / WebDAV merge. */
 data class SearchHistoryMeta(
     val added: Map<String, Long> = emptyMap(),
@@ -386,36 +394,60 @@ class LibraryStore(ctx: Context) {
     val continueWatching: List<WatchProgress> get() = history.sortedByDescending { it.updatedAt }
     fun progress(sid: String): WatchProgress? = history.firstOrNull { it.seriesId == sid }
 
+    fun visibleProgress(adultFolderIds: Set<String>, adultUnlocked: Boolean, sid: String): WatchProgress? =
+        visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked).firstOrNull { it.seriesId == sid }
+
     /** Ordinary history stays resident; adult partitions are read only after the process gate opens. */
     fun visibleHistory(adultFolderIds: Set<String>, adultUnlocked: Boolean): List<WatchProgress> {
-        val ordinary = if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+        val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked)
         val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
-        return (ordinary + adult).sortedByDescending { it.updatedAt }
+        return (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
     }
 
-    fun historyForFolder(folderId: String, folderAdult: Boolean, adultUnlocked: Boolean): List<WatchProgress> {
+    fun historyForFolder(
+        folderId: String,
+        folderAdult: Boolean,
+        adultUnlocked: Boolean,
+        adultFolderIds: Set<String>,
+    ): List<WatchProgress> {
         if (folderAdult && !adultUnlocked) return emptyList()
-        return if (folderAdult) readAdultFolderHistory(folderId).filter { it.homeGroupId == folderId }
-        else {
-            val ordinary = if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+        return if (folderAdult) {
+            (history.filter { it.homeGroupId == folderId } + readAdultFolderHistory(folderId).filter { it.homeGroupId == folderId })
+                .sortedByDescending { it.updatedAt }
+                .distinctBy { it.seriesId }
+        } else {
+            val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked)
             val adult = if (adultUnlocked) readAdultFolderHistory(folderId) else emptyList()
-            (ordinary + adult).sortedByDescending { it.updatedAt }
+            (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
         }
     }
 
-    fun progressForFolder(sid: String, origin: HomeFolderPlaybackOrigin?, adultUnlocked: Boolean): WatchProgress? {
-        if (origin == null || origin.folderId.isBlank()) return progress(sid)
-        if (origin.adult && !adultUnlocked) return null
-        val scoped = if (origin.adult) readAdultFolderHistory(origin.folderId)
-            else (if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }) +
-                if (adultUnlocked) readAdultFolderHistory(origin.folderId) else emptyList()
-        val scopedMatch = scoped.firstOrNull { it.seriesId == sid && (!origin.adult || it.homeGroupId == origin.folderId) }
-        return if (origin.adult) scopedMatch else scopedMatch ?: progress(sid)
+    fun progressForFolder(
+        sid: String,
+        origin: HomeFolderPlaybackOrigin?,
+        adultUnlocked: Boolean,
+        adultFolderIds: Set<String>,
+    ): WatchProgress? {
+        if (origin == null || origin.folderId.isBlank()) return visibleProgress(adultFolderIds, adultUnlocked, sid)
+        if (origin.adult) {
+            if (!adultUnlocked) return null
+            return historyForFolder(origin.folderId, folderAdult = true, adultUnlocked = true, adultFolderIds = adultFolderIds)
+                .firstOrNull { it.seriesId == sid }
+        }
+        val scoped = historyForFolder(
+            origin.folderId,
+            folderAdult = false,
+            adultUnlocked = adultUnlocked,
+            adultFolderIds = adultFolderIds,
+        )
+        return scoped.firstOrNull { it.seriesId == sid } ?: visibleProgress(adultFolderIds, adultUnlocked, sid)
     }
 
     /** Backup/sync call this explicitly to preserve every stored partition. */
     fun exportHistoryWithAdults(): List<WatchProgress> =
-        (history.toList() + storedAdultFolderIds().flatMap(::readAdultFolderHistory)).distinctBy { it.homeGroupId to it.seriesId }
+        (history.toList() + storedAdultFolderIds().flatMap(::readAdultFolderHistory))
+            .sortedByDescending { it.updatedAt }
+            .distinctBy { it.homeGroupId to it.seriesId }
 
     fun record(p: WatchProgress) {
         val sid = normalizePortableSid(p.seriesId)
@@ -446,7 +478,10 @@ class LibraryStore(ctx: Context) {
         save()
     }
 
-    fun clearHistory(keepAdultPartitions: Boolean = false) {
+    fun clearHistory(
+        keepAdultPartitions: Boolean = false,
+        preserveOrdinaryHistoryFolderIds: Set<String> = emptySet(),
+    ) {
         val allAdultIds = storedAdultFolderIds()
         val adultIds = if (keepAdultPartitions) emptyList() else allAdultIds
         val now = System.currentTimeMillis()
@@ -458,14 +493,28 @@ class LibraryStore(ctx: Context) {
             writeAdultFolderHistory(folderId, emptyList())
             writeAdultHistoryMeta(folderId, meta.copy(clearedAt = clearAt))
         }
-        val maxExisting = history.maxOfOrNull { it.updatedAt } ?: 0L
-        val clearTs = maxOf(now, maxExisting + 1L, historyClearedAt + 1L)
-        for (p in history) {
-            val sid = normalizePortableSid(p.seriesId)
-            historyDeleted[sid] = maxOf(clearTs, (historyDeleted[sid] ?: 0L) + 1L)
+        if (preserveOrdinaryHistoryFolderIds.isEmpty()) {
+            val maxExisting = history.maxOfOrNull { it.updatedAt } ?: 0L
+            val clearTs = maxOf(now, maxExisting + 1L, historyClearedAt + 1L)
+            for (p in history) {
+                val sid = normalizePortableSid(p.seriesId)
+                historyDeleted[sid] = maxOf(clearTs, (historyDeleted[sid] ?: 0L) + 1L)
+            }
+            historyClearedAt = clearTs
+            history.clear()
+        } else {
+            val isHiddenFolderRow = { p: WatchProgress ->
+                p.homeGroupId.isNotBlank() && p.homeGroupId in preserveOrdinaryHistoryFolderIds
+            }
+            val retained = history.filter(isHiddenFolderRow)
+            val visible = history.filterNot(isHiddenFolderRow)
+            for (p in visible) {
+                val sid = normalizePortableSid(p.seriesId)
+                historyDeleted[sid] = maxOf(now, p.updatedAt + 1L, (historyDeleted[sid] ?: 0L) + 1L)
+            }
+            history.clear()
+            history.addAll(retained)
         }
-        historyClearedAt = clearTs
-        history.clear()
         trimHistoryMeta()
         save()
     }
