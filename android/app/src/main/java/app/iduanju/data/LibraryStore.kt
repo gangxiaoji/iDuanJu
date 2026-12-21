@@ -4,6 +4,10 @@ import android.content.Context
 import android.util.Base64
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
+import app.iduanju.core.cms.MacCMS
+import app.iduanju.core.plugin.PluginVideo
+import app.iduanju.core.tg.TGVideo
+import app.iduanju.core.tvbox.TVBoxId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,13 +35,126 @@ data class WatchProgress(
     }
 }
 
-/** Hide only rows whose exact folder ID is in the current explicit adult-folder set. */
+/** Stable source-key projection shared by source switching and history visibility. */
+internal fun sourceKeyOfSid(sid: String): String = when {
+    sid.startsWith("plugin:") -> PluginVideo.pluginId(sid)?.let { "plugin:$it" } ?: sid
+    sid.startsWith("cms:") -> "cms:" + sid.removePrefix("cms:").substringBefore(':')
+    sid.startsWith("tvb:") -> "tvb:" + sid.removePrefix("tvb:").substringBefore(':')
+    sid.startsWith("hg:") || sid.startsWith("huangguo:") -> "huangguo"
+    sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
+    else -> sid
+}
+
+private fun hasConfirmedTelegramHistorySid(sid: String): Boolean {
+    val prefix = when {
+        sid.startsWith("tg:") -> "tg:"
+        sid.startsWith("td:") -> "td:"
+        else -> return false
+    }
+    val parts = sid.removePrefix(prefix).split(':')
+    if (parts.size != 3) return false
+    val channelOrChat = parts[0]
+    if (channelOrChat.isBlank() || '/' in channelOrChat || channelOrChat.any { it.isWhitespace() }) return false
+    val messageId = parts[1].toIntOrNull() ?: return false
+    val mediaIndex = parts[2].toIntOrNull() ?: return false
+    if (messageId < 0 || mediaIndex < 0) return false
+    return prefix == "tg:" || channelOrChat.toLongOrNull() != null
+}
+
+private fun hasConfirmedHuangguoHistorySid(sid: String): Boolean {
+    if (!sid.startsWith("huangguo:")) return false
+    val parts = sid.removePrefix("huangguo:").split(':')
+    if (parts.size !in 2..3 || parts.any(String::isBlank)) return false
+    return app.iduanju.core.huangguo.HuangguoClient.split(sid)?.second?.isNotBlank() == true
+}
+
+/**
+ * Returns a home source key only for SID formats that encode an unambiguous provider.
+ * Bare numeric IDs, malformed IDs, legacy unknowns and direct URLs intentionally stay unmapped.
+ */
+internal fun confirmedHomeSourceKeyForHistorySid(sid: String): String? {
+    val canonical = LibraryStore.normalizePortableSid(sid)
+    val pluginSid = PluginVideo.parseSid(canonical)
+    val cmsSid = MacCMS.parseSid(canonical)
+    val tvBoxSid = TVBoxId.parseVod(canonical)
+    return when {
+        pluginSid?.let { it.first.isNotBlank() && it.second.isNotBlank() } == true -> sourceKeyOfSid(canonical)
+        cmsSid?.let { it.first.isNotBlank() && it.second.isNotBlank() } == true -> sourceKeyOfSid(canonical)
+        tvBoxSid?.let { it.uid.isNotBlank() && it.id.isNotBlank() } == true -> sourceKeyOfSid(canonical)
+        hasConfirmedHuangguoHistorySid(canonical) -> "huangguo"
+        hasConfirmedTelegramHistorySid(canonical) -> "channels"
+        else -> null
+    }
+}
+
+/** Build a switched-source row under the active detail origin; stored attribution is only a fallback. */
+internal fun WatchProgress.forSwitchedSource(
+    targetSeriesId: String,
+    targetTitle: String,
+    targetCover: String,
+    updatedAt: Long,
+    origin: HomeFolderPlaybackOrigin?,
+): WatchProgress {
+    val explicitOrigin = origin?.takeIf { it.folderId.isNotBlank() }
+    val storedOrigin = homeGroupId.takeIf { it.isNotBlank() }?.let { HomeFolderPlaybackOrigin(it, homeGroupAdult) }
+    val resolvedOrigin = explicitOrigin ?: storedOrigin
+    return WatchProgress(
+        seriesId = targetSeriesId,
+        title = targetTitle,
+        cover = targetCover,
+        episodeIndex = (episodeNumber - 1).coerceAtLeast(0),
+        episodeNumber = episodeNumber.coerceAtLeast(1),
+        seconds = seconds,
+        duration = duration,
+        updatedAt = updatedAt,
+        homeGroupId = resolvedOrigin?.folderId ?: homeGroupId,
+        homeGroupAdult = resolvedOrigin?.adult ?: homeGroupAdult,
+    )
+}
+
+/** Apply the active folder origin to a player's subsequent progress write. */
+internal fun WatchProgress.withHomeFolderOrigin(origin: HomeFolderPlaybackOrigin?): WatchProgress {
+    val explicitOrigin = origin?.takeIf { it.folderId.isNotBlank() } ?: return this
+    if (homeGroupId.isNotBlank() && homeGroupId != explicitOrigin.folderId) return this
+    return copy(homeGroupId = explicitOrigin.folderId, homeGroupAdult = explicitOrigin.adult)
+}
+
+/** Prefer an existing target's progress; otherwise copy the current row when switching sources. */
+internal fun switchedSourceProgress(
+    current: WatchProgress?,
+    target: WatchProgress?,
+    targetSeriesId: String,
+    targetTitle: String,
+    targetCover: String,
+    updatedAt: Long,
+    origin: HomeFolderPlaybackOrigin?,
+): WatchProgress? {
+    val explicitOrigin = origin?.takeIf { it.folderId.isNotBlank() }
+    if (target != null) {
+        val targetOrigin = target.homeGroupId.takeIf { it.isNotBlank() }
+            ?.let { HomeFolderPlaybackOrigin(it, target.homeGroupAdult) } ?: explicitOrigin
+        return target.copy(updatedAt = updatedAt).withHomeFolderOrigin(targetOrigin)
+    }
+    return current?.forSwitchedSource(
+        targetSeriesId = targetSeriesId,
+        targetTitle = targetTitle,
+        targetCover = targetCover,
+        updatedAt = updatedAt,
+        origin = explicitOrigin,
+    )
+}
+
+/** Exact folder IDs take precedence; only blank-ID legacy rows use a confirmed SID/source-key match. */
 internal fun visibleHistoryForAdultFolderIds(
     history: List<WatchProgress>,
     adultFolderIds: Set<String>,
     adultUnlocked: Boolean,
-): List<WatchProgress> = if (adultUnlocked || adultFolderIds.isEmpty()) history
-else history.filterNot { it.homeGroupId.isNotBlank() && it.homeGroupId in adultFolderIds }
+    adultFolderSourceKeys: Set<String> = emptySet(),
+): List<WatchProgress> = if (adultUnlocked || (adultFolderIds.isEmpty() && adultFolderSourceKeys.isEmpty())) history
+else history.filterNot { row ->
+    if (row.homeGroupId.isNotBlank()) row.homeGroupId in adultFolderIds
+    else confirmedHomeSourceKeyForHistorySid(row.seriesId)?.let(adultFolderSourceKeys::contains) == true
+}
 
 /** LWW tombstone metadata so deleted or cleared search history is never resurrected by backup / WebDAV merge. */
 data class SearchHistoryMeta(
@@ -396,36 +513,55 @@ class LibraryStore(ctx: Context) {
     val continueWatching: List<WatchProgress> get() = history.sortedByDescending { it.updatedAt }
     fun progress(sid: String): WatchProgress? = history.firstOrNull { it.seriesId == sid }
 
-    fun visibleProgress(adultFolderIds: Set<String>, adultUnlocked: Boolean, sid: String): WatchProgress? =
-        visibleHistory(adultFolderIds, adultUnlocked).firstOrNull { it.seriesId == sid }
+    fun visibleProgress(
+        adultFolderIds: Set<String>,
+        adultUnlocked: Boolean,
+        sid: String,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+    ): WatchProgress? = visibleHistory(adultFolderIds, adultUnlocked, adultFolderSourceKeys).firstOrNull { it.seriesId == sid }
 
     /** Ordinary history stays resident; adult partitions are read only after the process gate opens. */
-    fun visibleHistory(adultFolderIds: Set<String>, adultUnlocked: Boolean): List<WatchProgress> {
-        val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked)
+    fun visibleHistory(
+        adultFolderIds: Set<String>,
+        adultUnlocked: Boolean,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+    ): List<WatchProgress> {
+        val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked, adultFolderSourceKeys)
         val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
         return (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
     }
 
-    /** Continue-watching rows always pass through the exact explicit-adult-folder-ID gate before display. */
+    /** Continue-watching rows use the same exact-ID / confirmed-source gate as history. */
     fun visibleContinueWatching(
         adultFolderIds: Set<String>,
         adultUnlocked: Boolean,
         folderId: String? = null,
         folderAdult: Boolean = false,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+        folderSourceKeys: Set<String> = emptySet(),
     ): List<WatchProgress> {
         val candidates = when {
             folderAdult -> folderId?.takeIf { it.isNotBlank() }?.let {
-                historyForFolder(it, folderAdult = true, adultUnlocked = adultUnlocked, adultFolderIds = adultFolderIds)
+                historyForFolder(
+                    it,
+                    folderAdult = true,
+                    adultUnlocked = adultUnlocked,
+                    adultFolderIds = adultFolderIds,
+                    adultFolderSourceKeys = adultFolderSourceKeys,
+                    folderSourceKeys = folderSourceKeys,
+                )
             } ?: emptyList()
             !folderId.isNullOrBlank() -> historyForFolder(
                 folderId,
                 folderAdult = false,
                 adultUnlocked = adultUnlocked,
                 adultFolderIds = adultFolderIds,
+                adultFolderSourceKeys = adultFolderSourceKeys,
+                folderSourceKeys = folderSourceKeys,
             )
-            else -> visibleHistory(adultFolderIds, adultUnlocked)
+            else -> visibleHistory(adultFolderIds, adultUnlocked, adultFolderSourceKeys)
         }
-        return visibleHistoryForAdultFolderIds(candidates, adultFolderIds, adultUnlocked)
+        return visibleHistoryForAdultFolderIds(candidates, adultFolderIds, adultUnlocked, adultFolderSourceKeys)
             .sortedByDescending { it.updatedAt }
     }
 
@@ -434,14 +570,20 @@ class LibraryStore(ctx: Context) {
         folderAdult: Boolean,
         adultUnlocked: Boolean,
         adultFolderIds: Set<String>,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+        folderSourceKeys: Set<String> = emptySet(),
     ): List<WatchProgress> {
         if (folderAdult && !adultUnlocked) return emptyList()
         return if (folderAdult) {
-            (history.filter { it.homeGroupId == folderId } + readAdultFolderHistory(folderId).filter { it.homeGroupId == folderId })
+            val belongsToFolder: (WatchProgress) -> Boolean = { row ->
+                row.homeGroupId == folderId || (row.homeGroupId.isBlank() &&
+                    confirmedHomeSourceKeyForHistorySid(row.seriesId)?.let(folderSourceKeys::contains) == true)
+            }
+            (history.filter(belongsToFolder) + readAdultFolderHistory(folderId).filter(belongsToFolder))
                 .sortedByDescending { it.updatedAt }
                 .distinctBy { it.seriesId }
         } else {
-            val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked)
+            val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked, adultFolderSourceKeys)
             val adult = if (adultUnlocked) readAdultFolderHistory(folderId) else emptyList()
             (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
         }
@@ -452,11 +594,20 @@ class LibraryStore(ctx: Context) {
         origin: HomeFolderPlaybackOrigin?,
         adultUnlocked: Boolean,
         adultFolderIds: Set<String>,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+        folderSourceKeys: Set<String> = emptySet(),
     ): WatchProgress? {
-        if (origin == null || origin.folderId.isBlank()) return visibleProgress(adultFolderIds, adultUnlocked, sid)
+        if (origin == null || origin.folderId.isBlank()) return visibleProgress(adultFolderIds, adultUnlocked, sid, adultFolderSourceKeys)
         if (origin.adult) {
             if (!adultUnlocked) return null
-            return historyForFolder(origin.folderId, folderAdult = true, adultUnlocked = true, adultFolderIds = adultFolderIds)
+            return historyForFolder(
+                origin.folderId,
+                folderAdult = true,
+                adultUnlocked = true,
+                adultFolderIds = adultFolderIds,
+                adultFolderSourceKeys = adultFolderSourceKeys,
+                folderSourceKeys = folderSourceKeys,
+            )
                 .firstOrNull { it.seriesId == sid }
         }
         val scoped = historyForFolder(
@@ -464,8 +615,10 @@ class LibraryStore(ctx: Context) {
             folderAdult = false,
             adultUnlocked = adultUnlocked,
             adultFolderIds = adultFolderIds,
+            adultFolderSourceKeys = adultFolderSourceKeys,
+            folderSourceKeys = folderSourceKeys,
         )
-        return scoped.firstOrNull { it.seriesId == sid } ?: visibleProgress(adultFolderIds, adultUnlocked, sid)
+        return scoped.firstOrNull { it.seriesId == sid } ?: visibleProgress(adultFolderIds, adultUnlocked, sid, adultFolderSourceKeys)
     }
 
     /** Backup/sync call this explicitly to preserve every stored partition. */
@@ -506,6 +659,7 @@ class LibraryStore(ctx: Context) {
     fun clearHistory(
         keepAdultPartitions: Boolean = false,
         preserveOrdinaryHistoryFolderIds: Set<String> = emptySet(),
+        preserveOrdinaryHistorySourceKeys: Set<String> = emptySet(),
     ) {
         val allAdultIds = storedAdultFolderIds()
         val adultIds = if (keepAdultPartitions) emptyList() else allAdultIds
@@ -518,7 +672,7 @@ class LibraryStore(ctx: Context) {
             writeAdultFolderHistory(folderId, emptyList())
             writeAdultHistoryMeta(folderId, meta.copy(clearedAt = clearAt))
         }
-        if (preserveOrdinaryHistoryFolderIds.isEmpty()) {
+        if (preserveOrdinaryHistoryFolderIds.isEmpty() && preserveOrdinaryHistorySourceKeys.isEmpty()) {
             val maxExisting = history.maxOfOrNull { it.updatedAt } ?: 0L
             val clearTs = maxOf(now, maxExisting + 1L, historyClearedAt + 1L)
             for (p in history) {
@@ -529,7 +683,8 @@ class LibraryStore(ctx: Context) {
             history.clear()
         } else {
             val isHiddenFolderRow = { p: WatchProgress ->
-                p.homeGroupId.isNotBlank() && p.homeGroupId in preserveOrdinaryHistoryFolderIds
+                if (p.homeGroupId.isNotBlank()) p.homeGroupId in preserveOrdinaryHistoryFolderIds
+                else confirmedHomeSourceKeyForHistorySid(p.seriesId)?.let(preserveOrdinaryHistorySourceKeys::contains) == true
             }
             val retained = history.filter(isHiddenFolderRow)
             val visible = history.filterNot(isHiddenFolderRow)

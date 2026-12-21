@@ -149,10 +149,20 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val metrics = LocalLayoutMetrics.current
     val library = IdjApp.instance.library
     val adultUnlocked = HomeAdultAccess.state.unlocked
-    val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
-    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
+    val homeFolders = IdjApp.instance.settings.homeFolders
+    val adultIds = adultHomeFolderIds(homeFolders)
+    val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
+    val folderSourceKeys = homeFolder?.sourceKeys?.toSet().orEmpty()
+    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds, adultSourceKeys, folderSourceKeys) {
         derivedStateOf {
-            library.visibleContinueWatching(adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true).take(10)
+            library.visibleContinueWatching(
+                adultIds,
+                adultUnlocked,
+                homeFolder?.id,
+                homeFolder?.adult == true,
+                adultSourceKeys,
+                folderSourceKeys,
+            ).take(10)
         }
     }
     val scope = rememberCoroutineScope()
@@ -248,10 +258,20 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val metrics = LocalLayoutMetrics.current
     val library = IdjApp.instance.library
     val adultUnlocked = HomeAdultAccess.state.unlocked
-    val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
-    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
+    val homeFolders = IdjApp.instance.settings.homeFolders
+    val adultIds = adultHomeFolderIds(homeFolders)
+    val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
+    val folderSourceKeys = homeFolder?.sourceKeys?.toSet().orEmpty()
+    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds, adultSourceKeys, folderSourceKeys) {
         derivedStateOf {
-            library.visibleContinueWatching(adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true).take(10)
+            library.visibleContinueWatching(
+                adultIds,
+                adultUnlocked,
+                homeFolder?.id,
+                homeFolder?.adult == true,
+                adultSourceKeys,
+                folderSourceKeys,
+            ).take(10)
         }
     }
     var refreshing by remember(p.id, active.id) { mutableStateOf(false) }

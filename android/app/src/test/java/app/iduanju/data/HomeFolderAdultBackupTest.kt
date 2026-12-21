@@ -18,6 +18,24 @@ class HomeFolderAdultBackupTest {
     }
 
     @Test
+    fun builtinHuangguoUsesCanonicalKeyAndAmbiguousPluginPrefixedKeyIsPreserved() {
+        assertEquals("huangguo", SettingsStore.normalizeHomeKey("huangguo"))
+        assertEquals("plugin:huangguo", SettingsStore.normalizeHomeKey("plugin:huangguo"))
+
+        val folders = SettingsStore.parseHomeFolders(
+            JSONArray(
+                """[
+                    {"id":"builtin","name":"内建黄瓜","sourceKeys":["huangguo"]},
+                    {"id":"ambiguous-old-key","name":"旧 key 或同名插件","sourceKeys":["plugin:huangguo"]}
+                ]""",
+            ),
+        )
+
+        assertEquals(listOf("huangguo"), folders.first { it.id == "builtin" }.sourceKeys)
+        assertEquals(listOf("plugin:huangguo"), folders.first { it.id == "ambiguous-old-key" }.sourceKeys)
+    }
+
+    @Test
     fun explicitAdultFolderMarkerSurvivesPortableBackupRoundTrip() {
         val folders = listOf(
             HomeFolder(

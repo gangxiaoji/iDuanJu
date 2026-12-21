@@ -67,7 +67,8 @@ class HomeAdultAccessStateTest {
             folderAdult = true,
             adultUnlocked = false,
             adultFolderIds = setOf("explicit"),
-        ) { loads++; listOf(progress("explicit", true)) }
+            loader = { loads++; listOf(progress("explicit", true)) },
+        )
         assertTrue(lockedFolder.isEmpty())
         assertEquals(0, loads)
 
@@ -86,7 +87,8 @@ class HomeAdultAccessStateTest {
             folderAdult = true,
             adultUnlocked = true,
             adultFolderIds = setOf("explicit"),
-        ) { loads++; listOf(preMarked, unrelated) }
+            loader = { loads++; listOf(preMarked, unrelated) },
+        )
         assertEquals(1, loads)
         assertEquals(listOf("explicit"), unlockedFolder.map { it.homeGroupId })
     }

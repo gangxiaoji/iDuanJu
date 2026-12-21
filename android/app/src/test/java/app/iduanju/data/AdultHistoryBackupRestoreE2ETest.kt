@@ -4,7 +4,16 @@ import android.content.Context
 import android.os.Looper
 import android.util.Base64
 import app.iduanju.IdjApp
+import app.iduanju.core.cms.MacCMS
+import app.iduanju.core.plugin.PluginVideo
+import app.iduanju.ui.detail.DetailSourceSession
+import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.home.clearVisibleHomeHistory
+import app.iduanju.ui.home.progressForHomeFolder
+import app.iduanju.ui.home.visibleHomeProgress
+import app.iduanju.ui.home.visibleHomeProgressForSource
+import app.iduanju.ui.player.persistPlaybackProgress
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -125,6 +134,440 @@ class AdultHistoryBackupRestoreE2ETest {
 
         assertTrue(app.library.historyForFolder(folder.id, folderAdult = true, adultUnlocked = true, adultFolderIds = setOf(folder.id)).isEmpty())
         assertEquals(clearAt, app.library.watchHistoryMeta().adultClearedAt[folder.id])
+    }
+
+    @Test
+    fun sourceSwitchKeepsKnownFolderOriginForLaterAdultLockButPreservesUnknownLegacy() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val folder = app.settings.createFolder(
+            name = "切源来源元数据回归",
+            sourceKeys = listOf("plugin:source-switch-origin-${System.nanoTime()}"),
+            adult = false,
+        )
+        val current = WatchProgress(
+            seriesId = "source-switch-current-${folder.id}",
+            title = "当前片源",
+            cover = "",
+            episodeIndex = 2,
+            episodeNumber = 3,
+            seconds = 42.0,
+            duration = 90.0,
+            updatedAt = 500L,
+        )
+        val switched = current.forSwitchedSource(
+            targetSeriesId = "source-switch-target-${folder.id}",
+            targetTitle = "切换后的片源",
+            targetCover = "",
+            updatedAt = 600L,
+            origin = HomeFolderPlaybackOrigin(folder.id, folder.adult),
+        )
+        assertEquals(folder.id, switched.homeGroupId)
+        assertFalse(switched.homeGroupAdult)
+
+        val unknownLegacy = WatchProgress(
+            seriesId = "unknown-legacy-${folder.id}",
+            title = "旧记录",
+            cover = "",
+            episodeIndex = 0,
+            episodeNumber = 1,
+            seconds = 10.0,
+            duration = 60.0,
+            updatedAt = 550L,
+        )
+        app.library.record(switched)
+        app.library.record(unknownLegacy)
+
+        app.settings.updateFolder(folder.copy(adult = true))
+        val adultIds = app.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+        assertTrue(folder.id in adultIds)
+        val lockedContinueWatching = app.library.visibleContinueWatching(adultIds, adultUnlocked = false)
+        assertTrue(lockedContinueWatching.none { it.seriesId == switched.seriesId })
+        assertNotNull(lockedContinueWatching.firstOrNull { it.seriesId == unknownLegacy.seriesId })
+        assertTrue(app.library.history.any { it.seriesId == switched.seriesId })
+    }
+
+    @Test
+    fun repeatedDetailSourceSwitchesKeepOriginForExistingTargetsAndSubsequentPlayerWrites() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginA = "switch-a-$suffix"
+        val siteB = "switch-b-$suffix"
+        val pluginC = "switch-c-$suffix"
+        val sidA = PluginVideo.sid(pluginA, "series-a")
+        val sidB = MacCMS.sid(siteB, "series-b")
+        val sidC = PluginVideo.sid(pluginC, "series-c")
+        val folder = app.settings.createFolder(
+            name = "重复切源 origin 回归",
+            sourceKeys = listOf("plugin:$pluginA", "cms:$siteB", "plugin:$pluginC"),
+            adult = false,
+        )
+        val origin = HomeFolderPlaybackOrigin(folder.id, adult = false)
+        val initialSession = DetailSourceSession(sidA, origin)
+        val current = progress(sidA, folder.id, updatedAt = 500L).copy(homeGroupAdult = false, seconds = 42.0)
+        app.library.record(current)
+
+        val existingB = progress(sidB, "", updatedAt = 400L).copy(homeGroupAdult = false, seconds = 17.0)
+        app.library.record(existingB)
+        val firstSession = initialSession.switchTo(sidB)
+        val switchedB = switchedSourceProgress(
+            current = current,
+            target = existingB,
+            targetSeriesId = sidB,
+            targetTitle = "已有历史 B",
+            targetCover = "",
+            updatedAt = 600L,
+            origin = firstSession.homeFolderOrigin,
+        )!!
+        assertEquals(17.0, switchedB.seconds, 0.001)
+        assertEquals(folder.id, switchedB.homeGroupId)
+        app.library.record(switchedB)
+
+        val playerWriteB = switchedB.copy(seconds = 37.0, updatedAt = 700L)
+            .withHomeFolderOrigin(firstSession.homeFolderOrigin)
+        app.library.record(playerWriteB)
+        assertEquals(37.0, app.library.history.first { it.seriesId == sidB }.seconds, 0.001)
+        assertEquals(folder.id, app.library.history.first { it.seriesId == sidB }.homeGroupId)
+
+        val existingC = progress(sidC, "", updatedAt = 450L).copy(homeGroupAdult = false, seconds = 23.0)
+        app.library.record(existingC)
+        val secondSession = firstSession.switchTo(sidC)
+        val currentB = app.library.history.first { it.seriesId == sidB }
+        val switchedC = switchedSourceProgress(
+            current = currentB,
+            target = existingC,
+            targetSeriesId = sidC,
+            targetTitle = "已有历史 C",
+            targetCover = "",
+            updatedAt = 800L,
+            origin = secondSession.homeFolderOrigin,
+        )!!
+        assertEquals(23.0, switchedC.seconds, 0.001)
+        assertEquals(folder.id, switchedC.homeGroupId)
+        app.library.record(switchedC)
+
+        val playerWriteC = switchedC.copy(seconds = 51.0, updatedAt = 900L)
+            .withHomeFolderOrigin(secondSession.homeFolderOrigin)
+        app.library.record(playerWriteC)
+        assertEquals(sidC, secondSession.activeSid)
+        assertEquals(origin, secondSession.homeFolderOrigin)
+        assertEquals(51.0, app.library.history.first { it.seriesId == sidC }.seconds, 0.001)
+        assertEquals(folder.id, app.library.history.first { it.seriesId == sidC }.homeGroupId)
+
+        app.settings.updateFolder(folder.copy(adult = true))
+        val adultIds = app.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+        val adultSourceKeys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        val lockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        assertTrue(lockedHistory.none { it.seriesId == sidB || it.seriesId == sidC })
+        assertTrue(lockedContinue.none { it.seriesId == sidB || it.seriesId == sidC })
+        assertEquals(51.0, app.library.visibleHistory(adultIds, adultUnlocked = true, adultFolderSourceKeys = adultSourceKeys)
+            .first { it.seriesId == sidC }.seconds, 0.001)
+    }
+
+    @Test
+    fun oldBlankFolderHistoryUsesOnlyExactCurrentAdultSourceKeyAndSurvivesLockedClear() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val siteKey = "legacy-source-${System.nanoTime()}"
+        val folder = app.settings.createFolder(
+            name = "旧 SID 映射回归",
+            sourceKeys = listOf("cms:$siteKey"),
+            adult = false,
+        )
+        val mappedLegacy = progress(MacCMS.sid(siteKey, "legacy-series"), "", updatedAt = 500L).copy(homeGroupAdult = false)
+        val explicitDifferentFolder = progress(MacCMS.sid(siteKey, "other-folder-series"), "ordinary-folder", updatedAt = 450L)
+            .copy(homeGroupAdult = false)
+        val nonMatchingKnownSource = progress(MacCMS.sid("other-$siteKey", "series"), "", updatedAt = 400L)
+            .copy(homeGroupAdult = false)
+        val unknown = progress("unmapped-legacy-$siteKey", "", updatedAt = 350L).copy(homeGroupAdult = false)
+        val missingSid = progress("", "", updatedAt = 300L).copy(homeGroupAdult = false)
+        val bareNumeric = progress("1234567890123", "", updatedAt = 250L).copy(homeGroupAdult = false)
+        listOf(mappedLegacy, explicitDifferentFolder, nonMatchingKnownSource, unknown, missingSid, bareNumeric).forEach(app.library::record)
+
+        app.settings.updateFolder(folder.copy(adult = true))
+        val adultIds = app.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+        val adultSourceKeys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        val lockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        assertNull(lockedHistory.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        assertNull(lockedContinue.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        assertNotNull(lockedHistory.firstOrNull { it.seriesId == explicitDifferentFolder.seriesId })
+        assertNotNull(lockedHistory.firstOrNull { it.seriesId == nonMatchingKnownSource.seriesId })
+        assertNotNull(lockedHistory.firstOrNull { it.seriesId == unknown.seriesId })
+        assertNotNull(lockedHistory.firstOrNull { it.seriesId == missingSid.seriesId })
+        assertNotNull(lockedHistory.firstOrNull { it.seriesId == bareNumeric.seriesId })
+        assertNull(confirmedHomeSourceKeyForHistorySid(bareNumeric.seriesId))
+
+        val unlocked = app.library.visibleHistory(adultIds, adultUnlocked = true, adultFolderSourceKeys = adultSourceKeys)
+        assertNotNull(unlocked.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        val adultFolderRows = app.library.historyForFolder(
+            folderId = folder.id,
+            folderAdult = true,
+            adultUnlocked = true,
+            adultFolderIds = adultIds,
+            adultFolderSourceKeys = adultSourceKeys,
+            folderSourceKeys = folder.sourceKeys.toSet(),
+        )
+        assertNotNull(adultFolderRows.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+
+        app.library.clearVisibleHomeHistory(
+            adultUnlocked = false,
+            adultFolderIds = adultIds,
+            adultFolderSourceKeys = adultSourceKeys,
+        )
+        assertNotNull(app.library.history.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        assertNull(app.library.watchHistoryMeta().deleted[mappedLegacy.seriesId])
+        assertNotNull(app.library.watchHistoryMeta().deleted[unknown.seriesId])
+    }
+
+    @Test
+    fun switchingToExistingTargetInDifferentAdultFolderKeepsAttributionThroughPlayerWriteback() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val access = HomeAdultAccess.state
+        val wasUnlocked = access.unlocked
+        val tapBase = System.currentTimeMillis()
+        if (!wasUnlocked) {
+            access.interruptSequence()
+            repeat(5) { access.recordHomeTap(tapBase + it) }
+        }
+        try {
+            val suffix = System.nanoTime().toString()
+            val pluginId = "switch-origin-a-$suffix"
+            val siteKey = "switch-origin-b-$suffix"
+            val currentFolder = app.settings.createFolder(
+                name = "切源起始普通文件夹",
+                sourceKeys = listOf("plugin:$pluginId"),
+                adult = false,
+            )
+            val targetFolder = app.settings.createFolder(
+                name = "目标历史成人文件夹",
+                sourceKeys = listOf("cms:$siteKey"),
+                adult = true,
+            )
+            val unrelatedFolder = app.settings.createFolder(
+                name = "同 SID 无关普通文件夹",
+                sourceKeys = listOf("plugin:unrelated-$suffix"),
+                adult = false,
+            )
+            val currentSid = PluginVideo.sid(pluginId, "current-series")
+            val targetSid = MacCMS.sid(siteKey, "existing-target-series")
+            val blankTargetSid = MacCMS.sid(siteKey, "legacy-blank-folder-target")
+            val currentOrigin = HomeFolderPlaybackOrigin(currentFolder.id, adult = false)
+            val current = progress(currentSid, currentFolder.id, updatedAt = 500L).copy(homeGroupAdult = false, seconds = 41.0)
+            val existingTarget = progress(targetSid, targetFolder.id, updatedAt = 450L).copy(homeGroupAdult = true, seconds = 19.0)
+            val unrelatedSameSid = progress(targetSid, unrelatedFolder.id, updatedAt = 800L).copy(homeGroupAdult = false, seconds = 7.0)
+            val legacyBlankTarget = progress(blankTargetSid, "", updatedAt = 460L).copy(homeGroupAdult = false, seconds = 13.0)
+            app.library.record(current)
+            app.library.record(existingTarget)
+            app.library.record(unrelatedSameSid)
+            app.library.record(legacyBlankTarget)
+
+            val currentRow = app.library.progressForHomeFolder(currentSid, currentOrigin)
+            val globalLatest = app.library.visibleHomeProgress(targetSid)
+            val targetMatch = app.library.visibleHomeProgressForSource(targetSid, currentOrigin)
+            val visibleTarget = targetMatch?.progress
+            assertNotNull(currentRow)
+            assertEquals("naïve SID-only lookup selects the newer unrelated row", unrelatedFolder.id, globalLatest?.homeGroupId)
+            assertNotNull(visibleTarget)
+            assertEquals(targetFolder.id, visibleTarget?.homeGroupId)
+            assertTrue(visibleTarget?.homeGroupAdult == true)
+
+            val blankTargetMatch = requireNotNull(app.library.visibleHomeProgressForSource(blankTargetSid, currentOrigin))
+            assertEquals("a blank legacy folder ID is resolved only through its exact sourceKey", targetFolder.id, blankTargetMatch.origin?.folderId)
+            assertTrue(blankTargetMatch.origin?.adult == true)
+            val blankTargetSession = DetailSourceSession(currentSid, currentOrigin)
+                .switchTo(blankTargetSid, blankTargetMatch.origin)
+            val switchedBlankTarget = switchedSourceProgress(
+                current = currentRow,
+                target = blankTargetMatch.progress,
+                targetSeriesId = blankTargetSid,
+                targetTitle = "旧记录映射成人目标文件夹",
+                targetCover = "",
+                updatedAt = 620L,
+                origin = blankTargetMatch.origin ?: currentOrigin,
+            )!!
+            assertEquals(targetFolder.id, switchedBlankTarget.homeGroupId)
+            assertTrue(switchedBlankTarget.homeGroupAdult)
+            app.library.record(switchedBlankTarget)
+            val blankTargetWrite = switchedBlankTarget.copy(seconds = 29.0, updatedAt = 680L)
+            assertTrue(persistPlaybackProgress(app.library, blankTargetWrite, blankTargetSession.homeFolderOrigin, adultUnlocked = access.unlocked))
+            val savedBlankTarget = app.library.historyForFolder(
+                folderId = targetFolder.id,
+                folderAdult = true,
+                adultUnlocked = access.unlocked,
+                adultFolderIds = setOf(targetFolder.id),
+                folderSourceKeys = targetFolder.sourceKeys.toSet(),
+            ).first { it.seriesId == blankTargetSid }
+            assertEquals(targetFolder.id, savedBlankTarget.homeGroupId)
+            assertTrue(savedBlankTarget.homeGroupAdult)
+            assertEquals(29.0, savedBlankTarget.seconds, 0.001)
+
+            val nextSession = DetailSourceSession(currentSid, currentOrigin).switchTo(targetSid, targetMatch?.origin)
+            val switched = switchedSourceProgress(
+                current = currentRow,
+                target = visibleTarget,
+                targetSeriesId = targetSid,
+                targetTitle = "已有目标记录",
+                targetCover = "",
+                updatedAt = 600L,
+                origin = targetMatch?.origin ?: currentOrigin,
+            )!!
+            assertEquals(targetFolder.id, switched.homeGroupId)
+            assertTrue(switched.homeGroupAdult)
+            assertEquals(19.0, switched.seconds, 0.001)
+            app.library.record(switched)
+
+            val noExistingTarget = switchedSourceProgress(
+                current = currentRow,
+                target = null,
+                targetSeriesId = MacCMS.sid(siteKey, "no-existing-target"),
+                targetTitle = "无已有历史",
+                targetCover = "",
+                updatedAt = 650L,
+                origin = currentOrigin,
+            )!!
+            assertEquals(currentFolder.id, noExistingTarget.homeGroupId)
+            assertFalse(noExistingTarget.homeGroupAdult)
+            val noTargetSession = DetailSourceSession(currentSid, currentOrigin).switchTo(noExistingTarget.seriesId)
+            assertEquals(currentFolder.id, noTargetSession.homeFolderOrigin?.folderId)
+            val noTargetWrite = noExistingTarget.copy(seconds = 46.0, updatedAt = 660L)
+            assertTrue(persistPlaybackProgress(app.library, noTargetWrite, noTargetSession.homeFolderOrigin, adultUnlocked = access.unlocked))
+            val savedNoTarget = app.library.history.first { it.seriesId == noExistingTarget.seriesId }
+            assertEquals(currentFolder.id, savedNoTarget.homeGroupId)
+            assertFalse(savedNoTarget.homeGroupAdult)
+            assertEquals(46.0, savedNoTarget.seconds, 0.001)
+
+            val decoyCurrentSid = PluginVideo.sid("unrelated-$suffix", "current-only-in-decoy-folder")
+            val decoyCurrent = progress(decoyCurrentSid, unrelatedFolder.id, updatedAt = 750L)
+                .copy(homeGroupAdult = false, seconds = 58.0)
+            app.library.record(decoyCurrent)
+            val fallbackCurrent = app.library.progressForHomeFolder(decoyCurrentSid, currentOrigin)
+            assertEquals("explicit ordinary-folder lookup fell back to the unrelated same-SID row", unrelatedFolder.id, fallbackCurrent?.homeGroupId)
+
+            val noExactTargetSid = MacCMS.sid(siteKey, "no-exact-target-with-decoy-current")
+            assertNull(app.library.visibleHomeProgressForSource(noExactTargetSid, currentOrigin))
+            val directNoTargetCopy = requireNotNull(fallbackCurrent).forSwitchedSource(
+                targetSeriesId = noExactTargetSid,
+                targetTitle = "异 folder current decoy 后切源",
+                targetCover = "",
+                updatedAt = 760L,
+                origin = currentOrigin,
+            )
+            assertEquals(currentFolder.id, directNoTargetCopy.homeGroupId)
+            val switchedFromDecoy = switchedSourceProgress(
+                current = fallbackCurrent,
+                target = null,
+                targetSeriesId = noExactTargetSid,
+                targetTitle = "异 folder current decoy 后切源",
+                targetCover = "",
+                updatedAt = 760L,
+                origin = currentOrigin,
+            )!!
+            assertEquals(currentFolder.id, switchedFromDecoy.homeGroupId)
+            assertEquals(directNoTargetCopy.homeGroupId, switchedFromDecoy.homeGroupId)
+            val withDetailOrigin = switchedFromDecoy.withHomeFolderOrigin(currentOrigin)
+            assertEquals(currentFolder.id, withDetailOrigin.homeGroupId)
+            val decoySession = DetailSourceSession(decoyCurrentSid, currentOrigin).switchTo(noExactTargetSid)
+            assertEquals(currentFolder.id, decoySession.homeFolderOrigin?.folderId)
+            val decoyPlayerWrite = withDetailOrigin.copy(seconds = 61.0, updatedAt = 770L)
+            assertTrue(persistPlaybackProgress(app.library, decoyPlayerWrite, decoySession.homeFolderOrigin, adultUnlocked = access.unlocked))
+            val savedFromDecoy = app.library.history.first { it.seriesId == noExactTargetSid }
+            assertEquals(currentFolder.id, savedFromDecoy.homeGroupId)
+            assertFalse(savedFromDecoy.homeGroupAdult)
+            assertEquals(61.0, savedFromDecoy.seconds, 0.001)
+            assertEquals(unrelatedFolder.id, app.library.history.first { it.seriesId == decoyCurrentSid }.homeGroupId)
+
+            val playerWrite = switched.copy(seconds = 53.0, updatedAt = 700L)
+            assertTrue(persistPlaybackProgress(app.library, playerWrite, nextSession.homeFolderOrigin, adultUnlocked = access.unlocked))
+
+            val adultIds = app.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+            val adultKeys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+            val saved = app.library.historyForFolder(
+                folderId = targetFolder.id,
+                folderAdult = true,
+                adultUnlocked = access.unlocked,
+                adultFolderIds = adultIds,
+                adultFolderSourceKeys = adultKeys,
+                folderSourceKeys = targetFolder.sourceKeys.toSet(),
+            ).first { it.seriesId == targetSid }
+            assertEquals(targetFolder.id, saved.homeGroupId)
+            assertTrue(saved.homeGroupAdult)
+            assertEquals(53.0, saved.seconds, 0.001)
+            val unrelatedStillStored = app.library.history.first { it.seriesId == targetSid }
+            assertEquals(unrelatedFolder.id, unrelatedStillStored.homeGroupId)
+            assertEquals(7.0, unrelatedStillStored.seconds, 0.001)
+        } finally {
+            access.interruptSequence()
+            if (!wasUnlocked && access.unlocked) {
+                repeat(5) { access.recordHomeTap(tapBase + 10L + it) }
+            }
+        }
+    }
+
+    @Test
+    fun lockedContinueWatchingMapsStrictTdlibAndLegacyHuangguoSidsButKeepsMalformedRows() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val folder = app.settings.createFolder(
+            name = "Telegram 与黄果旧 SID 严格映射回归",
+            sourceKeys = listOf("channels", "huangguo"),
+            adult = true,
+        )
+        assertEquals(listOf("channels", "huangguo"), folder.sourceKeys)
+        val validTd = progress("td:-1001234567890:42:0", "", updatedAt = 600L).copy(homeGroupAdult = false)
+        val validLegacyHuangguo = progress("hg:video:legacy/id", "", updatedAt = 500L).copy(homeGroupAdult = false)
+        val malformedTd = progress("td:not-a-chat:42:0", "", updatedAt = 400L).copy(homeGroupAdult = false)
+        val malformedLegacyHuangguo = progress("hg:garbage", "", updatedAt = 300L).copy(homeGroupAdult = false)
+        val malformedCanonicalHuangguo = progress("huangguo:unknown:legacy-id", "", updatedAt = 200L).copy(homeGroupAdult = false)
+        val sameNamePluginSid = PluginVideo.sid("huangguo", "same-name-${System.nanoTime()}")
+        val sameNamePlugin = progress(sameNamePluginSid, "", updatedAt = 150L).copy(homeGroupAdult = false)
+        listOf(validTd, validLegacyHuangguo, malformedTd, malformedLegacyHuangguo, malformedCanonicalHuangguo, sameNamePlugin)
+            .forEach(app.library::record)
+
+        val adultIds = setOf(folder.id)
+        val adultSourceKeys = adultHomeFolderSourceKeys(listOf(folder))
+        val lockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        listOf(validTd, validLegacyHuangguo).forEach { row ->
+            val normalizedSid = LibraryStore.normalizePortableSid(row.seriesId)
+            assertNull(lockedHistory.firstOrNull { it.seriesId == normalizedSid })
+            assertNull(lockedContinue.firstOrNull { it.seriesId == normalizedSid })
+            assertNotNull("strictly mapped row remains stored: $normalizedSid", app.library.history.firstOrNull { it.seriesId == normalizedSid })
+        }
+        listOf(malformedTd, malformedLegacyHuangguo, malformedCanonicalHuangguo).forEach { row ->
+            val normalizedSid = LibraryStore.normalizePortableSid(row.seriesId)
+            assertNotNull("malformed/unknown row remains visible: $normalizedSid", lockedHistory.firstOrNull { it.seriesId == normalizedSid })
+            assertNotNull("malformed/unknown row remains in continue watching: $normalizedSid", lockedContinue.firstOrNull { it.seriesId == normalizedSid })
+        }
+        val normalizedPluginSid = LibraryStore.normalizePortableSid(sameNamePluginSid)
+        assertEquals("plugin:huangguo", confirmedHomeSourceKeyForHistorySid(normalizedPluginSid))
+        assertNotNull("same-name plugin remains distinct from the built-in Huangguo folder", lockedHistory.firstOrNull { it.seriesId == normalizedPluginSid })
+        assertNotNull(lockedContinue.firstOrNull { it.seriesId == normalizedPluginSid })
+        assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedPluginSid })
+    }
+
+    @Test
+    fun ambiguousLegacyPluginPrefixedHuangguoFolderKeyIsPreservedWithoutHidingBuiltinHistory() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val folder = app.settings.createFolder(
+            name = "旧 Huangguo key 不自动猜归属",
+            sourceKeys = listOf("plugin:huangguo"),
+            adult = true,
+        )
+        assertEquals(listOf("plugin:huangguo"), folder.sourceKeys)
+
+        val legacyBuiltin = progress("hg:video:ambiguous-old-key-$suffix", "", updatedAt = 850L)
+            .copy(homeGroupAdult = false)
+        app.library.record(legacyBuiltin)
+        val normalizedSid = LibraryStore.normalizePortableSid(legacyBuiltin.seriesId)
+        val adultIds = setOf(folder.id)
+        val adultSourceKeys = adultHomeFolderSourceKeys(listOf(folder))
+        val lockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+
+        assertEquals("huangguo", confirmedHomeSourceKeyForHistorySid(normalizedSid))
+        assertNotNull("ambiguous old key must not be auto-migrated to the built-in source", lockedHistory.firstOrNull { it.seriesId == normalizedSid })
+        assertNotNull(lockedContinue.firstOrNull { it.seriesId == normalizedSid })
+        assertNotNull(app.library.history.firstOrNull { it.seriesId == normalizedSid })
     }
 
     @Test

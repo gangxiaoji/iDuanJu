@@ -26,8 +26,10 @@ import app.iduanju.core.hongguo.HGPlayLine
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.tvbox.Programme
+import app.iduanju.data.LibraryStore
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.HomeFolderPlaybackOrigin
+import app.iduanju.data.withHomeFolderOrigin
 import app.iduanju.ui.home.HomeAdultAccess
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.UiEvidence
@@ -43,6 +45,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** The exact persistence path used by PlayerSession.recordProgress and integration tests. */
+internal fun persistPlaybackProgress(
+    library: LibraryStore,
+    progress: WatchProgress,
+    origin: HomeFolderPlaybackOrigin?,
+    adultUnlocked: Boolean,
+): Boolean {
+    if (origin?.adult == true && !adultUnlocked) return false
+    library.record(progress.withHomeFolderOrigin(origin))
+    return true
+}
 
 /** A resolved video queue whose owner manages chapter loading and the player lifetime. */
 class VideoQueueSession(val player: ExoPlayer, val detail: HGSeriesDetail, val index: Int,
@@ -1246,17 +1260,24 @@ class PlayerSession internal constructor(
         val ep = episode ?: return
         val now = System.currentTimeMillis()
         val origin = homeFolderOrigin
-        val originId = origin?.folderId.orEmpty()
-        val originAdult = origin?.adult == true
         if (d.isLive) {
-            lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty(), originId, originAdult))
+            persistPlaybackProgress(
+                lib,
+                WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty()),
+                origin,
+                HomeAdultAccess.state.unlocked,
+            )
             return
         }
         if (!mediaReady || !(firstFrame || player.playbackState == Player.STATE_READY)) return
         val pos = runCatching { player.currentPosition }.getOrDefault(clock.pos).coerceAtLeast(0L)
         val dur = runCatching { player.duration.coerceAtLeast(0L) }.getOrDefault(clock.dur)
-        lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now,
-            homeGroupId = originId, homeGroupAdult = originAdult))
+        persistPlaybackProgress(
+            lib,
+            WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now),
+            origin,
+            HomeAdultAccess.state.unlocked,
+        )
         val pluginEp = app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
         if (pluginEp != null && pos > 0L) {
             val (pid, rawSid, rawEid) = pluginEp

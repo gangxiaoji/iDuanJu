@@ -40,6 +40,7 @@ import app.iduanju.ui.tv.focus.TvPageShell
 import app.iduanju.ui.tv.formatSeconds
 import app.iduanju.ui.tv.theme.TvDimens
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.home.adultHomeFolderIds
 import app.iduanju.ui.home.visibleHistoryForHome
 import kotlinx.coroutines.CancellationException
@@ -174,16 +175,19 @@ internal fun visibleTvSyncPulledHistory(
     pulled: List<app.iduanju.data.WatchProgress>,
     adultUnlocked: Boolean,
     adultFolderIds: Set<String>,
-): List<app.iduanju.data.WatchProgress> = visibleHistoryForHome(pulled, adultUnlocked, adultFolderIds)
+    adultFolderSourceKeys: Set<String> = emptySet(),
+): List<app.iduanju.data.WatchProgress> = visibleHistoryForHome(pulled, adultUnlocked, adultFolderIds, adultFolderSourceKeys)
 
 /** 「最近一次从云端合并」：手机上看到哪，电视上 OK 接着看；列表为空时不显示。 */
 @Composable
 private fun PulledSection(pulled: List<app.iduanju.data.WatchProgress>) {
     val navigate = LocalTvNavigate.current
     val adultUnlocked = HomeAdultAccess.state.unlocked
-    val adultFolderIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
-    val visiblePulled = remember(pulled, adultUnlocked, adultFolderIds) {
-        visibleTvSyncPulledHistory(pulled, adultUnlocked, adultFolderIds)
+    val homeFolders = IdjApp.instance.settings.homeFolders
+    val adultFolderIds = adultHomeFolderIds(homeFolders)
+    val adultFolderSourceKeys = adultHomeFolderSourceKeys(homeFolders)
+    val visiblePulled = remember(pulled, adultUnlocked, adultFolderIds, adultFolderSourceKeys) {
+        visibleTvSyncPulledHistory(pulled, adultUnlocked, adultFolderIds, adultFolderSourceKeys)
     }
     if (visiblePulled.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm)) {

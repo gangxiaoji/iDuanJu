@@ -69,13 +69,16 @@ import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
+import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.WatchProgress
+import app.iduanju.data.switchedSourceProgress
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.progressForHomeFolder
+import app.iduanju.ui.home.visibleHomeProgressForSource
 import app.iduanju.ui.player.InlinePlayer
 import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
@@ -136,8 +139,11 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val lib = ia.library
-    var activeSid by remember(seriesId) { mutableStateOf(seriesId) }
-    val activeHomeFolderOrigin = homeFolderOrigin.takeIf { activeSid == seriesId }
+    var sourceSession by remember(seriesId, homeFolderOrigin) {
+        mutableStateOf(DetailSourceSession(seriesId, homeFolderOrigin))
+    }
+    val activeSid = sourceSession.activeSid
+    val activeHomeFolderOrigin = sourceSession.homeFolderOrigin
     var inlinePlaybackRequest by remember(seriesId) { mutableStateOf<Pair<String, Int?>>(seriesId to null) }
     LaunchedEffect(activeSid) {
         if (inlinePlaybackRequest.first != activeSid) inlinePlaybackRequest = activeSid to null
@@ -302,7 +308,10 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val play: (String, Int) -> Unit = { s, ep ->
         if (s == activeSid && live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
         inlinePlaybackRequest = s to ep
-        if (s != activeSid) activeSid = s
+        if (s != activeSid) {
+            val target = lib.visibleHomeProgressForSource(s, activeHomeFolderOrigin)
+            sourceSession = sourceSession.switchTo(s, target?.origin)
+        }
     }
     val inlineStartEp = if (inlinePlaybackRequest.first == activeSid) inlinePlaybackRequest.second ?: startEp else startEp
     val inlineLineId = d?.lines?.getOrNull(lineIndex)?.id
@@ -690,26 +699,21 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             onDismiss = { switchSourceOpen = false },
             onSelect = { cand ->
                 val curProg = lib.progressForHomeFolder(activeSid, activeHomeFolderOrigin)
-                val candProg = lib.progressForHomeFolder(cand.series.seriesId, activeHomeFolderOrigin)
-                if (homeFolderOrigin?.adult != true && curProg != null && candProg == null) {
-                    lib.record(
-                        WatchProgress(
-                            seriesId = cand.series.seriesId,
-                            title = cand.series.title,
-                            cover = cand.series.cover,
-                            episodeIndex = (curProg.episodeNumber - 1).coerceAtLeast(0),
-                            episodeNumber = curProg.episodeNumber.coerceAtLeast(1),
-                            seconds = curProg.seconds,
-                            duration = curProg.duration,
-                            updatedAt = System.currentTimeMillis(),
-                        ),
-                    )
-                }
+                val target = lib.visibleHomeProgressForSource(cand.series.seriesId, activeHomeFolderOrigin)
+                switchedSourceProgress(
+                    current = curProg,
+                    target = target?.progress,
+                    targetSeriesId = cand.series.seriesId,
+                    targetTitle = cand.series.title,
+                    targetCover = cand.series.cover,
+                    updatedAt = System.currentTimeMillis(),
+                    origin = target?.origin ?: activeHomeFolderOrigin,
+                )?.let(lib::record)
                 app.iduanju.data.Catalog.rememberPreview(cand.series.seriesId, cand.series.title, cand.series.cover)
                 switchSourceOpen = false
                 d = null
                 err = null
-                activeSid = cand.series.seriesId
+                sourceSession = sourceSession.switchTo(cand.series.seriesId, target?.origin)
             },
         )
     }
@@ -2001,17 +2005,20 @@ private data class SwitchSourceCandidate(
     val tier: Int,
 )
 
-internal fun sourceKeyOfSid(sid: String): String = when {
-    sid.startsWith("plugin:") -> {
-        val pid = app.iduanju.core.plugin.PluginVideo.pluginId(sid)
-        if (pid != null) "plugin:$pid" else sid
-    }
-    sid.startsWith("cms:") -> "cms:" + sid.removePrefix("cms:").substringBefore(':')
-    sid.startsWith("tvb:") -> "tvb:" + sid.removePrefix("tvb:").substringBefore(':')
-    sid.startsWith("hg:") -> "huangguo"
-    sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
-    else -> sid
+internal data class DetailSourceSession(
+    val activeSid: String,
+    val homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin?,
+) {
+    fun switchTo(
+        seriesId: String,
+        targetOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null,
+    ): DetailSourceSession = copy(
+        activeSid = seriesId,
+        homeFolderOrigin = targetOrigin?.takeIf { it.folderId.isNotBlank() } ?: homeFolderOrigin,
+    )
 }
+
+internal fun sourceKeyOfSid(sid: String): String = app.iduanju.data.sourceKeyOfSid(sid)
 
 internal fun mergeSwitchableSources(
     currentSid: String,

@@ -48,19 +48,30 @@ internal fun visibleHomeFolders(folders: List<HomeFolder>, adultUnlocked: Boolea
 internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
     folders.asSequence().filter { it.adult }.map { it.id }.toSet()
 
-/** Hides rows only when their exact folder ID is currently explicitly marked 18+. */
+internal fun adultHomeFolderSourceKeys(folders: List<HomeFolder>): Set<String> =
+    folders.asSequence().filter { it.adult }.flatMap { it.sourceKeys.asSequence() }.toSet()
+
+internal fun homeFolderSourceKeysForId(folders: List<HomeFolder>, folderId: String?): Set<String> =
+    folders.firstOrNull { it.id == folderId }?.sourceKeys?.toSet().orEmpty()
+
+/** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */
 internal fun visibleHistoryForHome(
     history: List<WatchProgress>,
     adultUnlocked: Boolean,
     adultFolderIds: Set<String>,
-): List<WatchProgress> = visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked)
+    adultFolderSourceKeys: Set<String> = emptySet(),
+): List<WatchProgress> = visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked, adultFolderSourceKeys)
 
 /** A locked adult folder never invokes its history loader. */
 internal fun adultFolderHistory(
     adultUnlocked: Boolean,
     folderId: String,
     loader: () -> List<WatchProgress>,
-): List<WatchProgress> = if (!adultUnlocked) emptyList() else loader().filter { it.homeGroupId == folderId }
+    folderSourceKeys: Set<String> = emptySet(),
+): List<WatchProgress> = if (!adultUnlocked) emptyList() else loader().filter { row ->
+    row.homeGroupId == folderId || (row.homeGroupId.isBlank() &&
+        app.iduanju.data.confirmedHomeSourceKeyForHistorySid(row.seriesId)?.let(folderSourceKeys::contains) == true)
+}
 
 /** Ordinary shelves remain usable; adult shelves are scoped and lazy until the process-local gate opens. */
 internal fun historyForHomeFolder(
@@ -69,15 +80,21 @@ internal fun historyForHomeFolder(
     adultUnlocked: Boolean,
     adultFolderIds: Set<String>,
     loader: () -> List<WatchProgress>,
+    adultFolderSourceKeys: Set<String> = emptySet(),
+    folderSourceKeys: Set<String> = emptySet(),
 ): List<WatchProgress> = if (folderAdult) {
-    if (folderId.isNullOrBlank()) emptyList() else adultFolderHistory(adultUnlocked, folderId, loader)
+    if (folderId.isNullOrBlank()) emptyList() else adultFolderHistory(adultUnlocked, folderId, loader, folderSourceKeys)
 } else {
-    visibleHistoryForHome(loader(), adultUnlocked, adultFolderIds)
+    visibleHistoryForHome(loader(), adultUnlocked, adultFolderIds, adultFolderSourceKeys)
 }
 
 /** Shared history surfaces call this accessor; locked adult partitions are not loaded or observed. */
 internal fun LibraryStore.visibleHomeHistory(): List<WatchProgress> =
-    visibleHistory(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked)
+    visibleHistory(
+        adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+        HomeAdultAccess.state.unlocked,
+        adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
+    )
 
 /** Continue-watching UI has a dedicated exact-folder-ID filter, including pre-marking rows. */
 internal fun LibraryStore.visibleHomeContinueWatching(
@@ -88,11 +105,64 @@ internal fun LibraryStore.visibleHomeContinueWatching(
     HomeAdultAccess.state.unlocked,
     folderId,
     folderAdult,
+    adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
+    homeFolderSourceKeysForId(IdjApp.instance.settings.homeFolders, folderId),
 )
 
 /** Single-record reads used by UI share the same exact-folder-ID gate as history lists. */
 internal fun LibraryStore.visibleHomeProgress(seriesId: String): WatchProgress? =
-    visibleProgress(adultHomeFolderIds(IdjApp.instance.settings.homeFolders), HomeAdultAccess.state.unlocked, seriesId)
+    visibleProgress(
+        adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+        HomeAdultAccess.state.unlocked,
+        seriesId,
+        adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
+    )
+
+internal data class HomeSourceProgressMatch(
+    val progress: WatchProgress,
+    val origin: HomeFolderPlaybackOrigin?,
+)
+
+/** Resolve a source-switch target only within folders that own its confirmed source key. */
+internal fun LibraryStore.visibleHomeProgressForSource(
+    seriesId: String,
+    currentOrigin: HomeFolderPlaybackOrigin?,
+): HomeSourceProgressMatch? {
+    val folders = IdjApp.instance.settings.homeFolders
+    val folderById = folders.associateBy { it.id }
+    val normalizedSid = LibraryStore.normalizePortableSid(seriesId)
+    val sourceKey = app.iduanju.data.confirmedHomeSourceKeyForHistorySid(normalizedSid)
+    val matchingFolders = sourceKey?.let { key -> folders.filter { key in it.sourceKeys } }.orEmpty()
+    val rows = visibleHomeHistory().filter { LibraryStore.normalizePortableSid(it.seriesId) == normalizedSid }
+
+    val currentFolderRow = currentOrigin?.folderId?.takeIf { it.isNotBlank() }?.let { folderId ->
+        rows.firstOrNull { it.homeGroupId == folderId }
+    }
+    val sourceFolderRows = rows.filter { row ->
+        row.homeGroupId.isNotBlank() && matchingFolders.any { it.id == row.homeGroupId }
+    }
+    val currentFolder = currentOrigin?.let { folderById[it.folderId] }
+    val currentFolderOwnsSource = sourceKey != null && currentFolder?.sourceKeys?.contains(sourceKey) == true
+    val legacyRow = if (currentFolderOwnsSource || matchingFolders.size == 1) {
+        rows.firstOrNull { row ->
+            row.homeGroupId.isBlank() && sourceKey != null &&
+                app.iduanju.data.confirmedHomeSourceKeyForHistorySid(row.seriesId) == sourceKey
+        }
+    } else null
+    val row = currentFolderRow ?: sourceFolderRows.singleOrNull() ?: legacyRow ?: return null
+
+    val matchedFolder = if (row.homeGroupId.isNotBlank()) folderById[row.homeGroupId] else when {
+        currentFolderOwnsSource -> currentFolder
+        matchingFolders.size == 1 -> matchingFolders.single()
+        else -> null
+    }
+    val origin = if (row.homeGroupId.isNotBlank()) {
+        HomeFolderPlaybackOrigin(row.homeGroupId, matchedFolder?.adult ?: row.homeGroupAdult)
+    } else {
+        matchedFolder?.let { HomeFolderPlaybackOrigin(it.id, it.adult) } ?: currentOrigin
+    }
+    return HomeSourceProgressMatch(row, origin)
+}
 
 /** Folder-scoped player/detail reads use current adult-folder IDs, including pre-marking rows. */
 internal fun LibraryStore.progressForHomeFolder(
@@ -103,14 +173,18 @@ internal fun LibraryStore.progressForHomeFolder(
     origin,
     HomeAdultAccess.state.unlocked,
     adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+    adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
+    homeFolderSourceKeysForId(IdjApp.instance.settings.homeFolders, origin?.folderId),
 )
 
 internal fun LibraryStore.clearVisibleHomeHistory(
     adultUnlocked: Boolean = HomeAdultAccess.state.unlocked,
     adultFolderIds: Set<String> = adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+    adultFolderSourceKeys: Set<String> = adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
 ) {
     clearHistory(
         keepAdultPartitions = !adultUnlocked,
         preserveOrdinaryHistoryFolderIds = if (adultUnlocked) emptySet() else adultFolderIds,
+        preserveOrdinaryHistorySourceKeys = if (adultUnlocked) emptySet() else adultFolderSourceKeys,
     )
 }

@@ -2,6 +2,7 @@ package app.iduanju.ui.detail
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** 换源候选片源汇总回归测试（Issue #98：超过 12 个已启用片源时不得截断）。 */
@@ -54,6 +55,27 @@ class SwitchSourcePlannerTest {
         assertEquals("cms:my_site", sourceKeyOfSid("cms:my_site:456"))
         assertEquals("tvb:uid9", sourceKeyOfSid("tvb:uid9:vod1"))
         assertEquals("huangguo", sourceKeyOfSid("hg:abc"))
+        assertEquals("huangguo", sourceKeyOfSid("huangguo:video:abc"))
+        assertEquals("plugin:huangguo", sourceKeyOfSid("plugin:huangguo:series"))
         assertEquals("hongguo", sourceKeyOfSid("7661844828728085528"))
+    }
+
+    @Test
+    fun historySourceMappingRejectsBareNumericAndUnknownSids() {
+        assertEquals("cms:my_site", app.iduanju.data.confirmedHomeSourceKeyForHistorySid("cms:my_site:456"))
+        assertEquals("huangguo", app.iduanju.data.confirmedHomeSourceKeyForHistorySid("hg:video:legacy/id"))
+        val sameNamePluginSid = app.iduanju.core.plugin.PluginVideo.sid("huangguo", "series")
+        assertEquals("plugin:huangguo", app.iduanju.data.confirmedHomeSourceKeyForHistorySid(sameNamePluginSid))
+        assertEquals("channels", app.iduanju.data.confirmedHomeSourceKeyForHistorySid("tg:drama_channel:42:0"))
+        assertEquals("channels", app.iduanju.data.confirmedHomeSourceKeyForHistorySid("td:-1001234567890:42:0"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("td:not-a-chat:42:0"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("td:-1001234567890:99999999999:0"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("hg:garbage"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("huangguo:unknown:legacy-id"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("huangguo:video:"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("plugin:empty-series:"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("7661844828728085528"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid("unmapped:legacy"))
+        assertNull(app.iduanju.data.confirmedHomeSourceKeyForHistorySid(""))
     }
 }

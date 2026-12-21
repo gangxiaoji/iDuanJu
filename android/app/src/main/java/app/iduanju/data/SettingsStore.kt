@@ -530,7 +530,8 @@ class SettingsStore(ctx: Context) {
             if (t.startsWith("site:")) return t.removePrefix("site:")
             if (t.startsWith("builtin:")) return t.removePrefix("builtin:")
             if (t.startsWith("plugin:") || t.startsWith("cms:")) return t
-            if (t in setOf("hongguo", "channels", "manga", "novel", "music")) return t
+            // Huangguo is a built-in HomeSource; keep it distinct from explicit plugin:huangguo.
+            if (t in setOf("hongguo", "huangguo", "channels", "manga", "novel", "music")) return t
             if (t.startsWith("cms_")) return "cms:$t"
             return "plugin:$t"
         }
