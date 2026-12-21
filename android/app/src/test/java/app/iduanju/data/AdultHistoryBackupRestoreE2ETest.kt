@@ -545,6 +545,30 @@ class AdultHistoryBackupRestoreE2ETest {
     }
 
     @Test
+    fun newlyCreatedBuiltinHuangguoFolderRoundTripsWithoutNormalizingSameNamePluginKey() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val builtinFolder = app.settings.createFolder(
+            name = "内建黄瓜 key 往返",
+            sourceKeys = listOf("huangguo"),
+            adult = true,
+        )
+        val sameNamePluginFolder = app.settings.createFolder(
+            name = "同名插件 key 往返",
+            sourceKeys = listOf("plugin:huangguo"),
+            adult = true,
+        )
+
+        assertEquals(listOf("huangguo"), builtinFolder.sourceKeys)
+        assertEquals(listOf("plugin:huangguo"), sameNamePluginFolder.sourceKeys)
+        val restored = SettingsStore.parseHomeFolders(
+            SettingsStore.homeFoldersToJson(listOf(builtinFolder, sameNamePluginFolder)),
+        )
+
+        assertEquals(builtinFolder, restored.first { it.id == builtinFolder.id })
+        assertEquals(sameNamePluginFolder, restored.first { it.id == sameNamePluginFolder.id })
+    }
+
+    @Test
     fun ambiguousLegacyPluginPrefixedHuangguoFolderKeyIsPreservedWithoutHidingBuiltinHistory() {
         val app = RuntimeEnvironment.getApplication() as IdjApp
         val suffix = System.nanoTime().toString()
