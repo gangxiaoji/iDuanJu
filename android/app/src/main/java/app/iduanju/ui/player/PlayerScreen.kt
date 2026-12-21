@@ -55,10 +55,10 @@ import kotlinx.coroutines.delay
  * and panels and never reads the clock, so playback ticks do not recompose it.
  */
 @Composable
-fun PlayerScreen(seriesId: String, startEp: Int, onBack: () -> Unit, queue: VideoQueueSession? = null, onSwitchSeries: (String) -> Unit = {}) {
+fun PlayerScreen(seriesId: String, startEp: Int, onBack: () -> Unit, queue: VideoQueueSession? = null, onSwitchSeries: (String) -> Unit = {}, homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null) {
     // The player is dark in both themes.
     IdjTheme(dark = true) {
-        PlayerContent(seriesId, startEp, onBack, queue, onSwitchSeries, inline = false, modifier = Modifier.fillMaxSize())
+        PlayerContent(seriesId, startEp, onBack, queue, onSwitchSeries, inline = false, homeFolderOrigin = homeFolderOrigin, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -70,9 +70,10 @@ fun InlinePlayer(
     lineId: String? = null,
     modifier: Modifier = Modifier,
     onSwitchSeries: (String) -> Unit = {},
+    homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null,
 ) {
     IdjTheme(dark = true) {
-        PlayerContent(seriesId, startEp, onBack = {}, queue = null, onSwitchSeries = onSwitchSeries, inline = true, lineId = lineId, modifier = modifier)
+        PlayerContent(seriesId, startEp, onBack = {}, queue = null, onSwitchSeries = onSwitchSeries, inline = true, lineId = lineId, homeFolderOrigin = homeFolderOrigin, modifier = modifier)
     }
 }
 
@@ -85,6 +86,7 @@ private fun PlayerContent(
     onSwitchSeries: (String) -> Unit,
     inline: Boolean,
     lineId: String? = null,
+    homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -94,7 +96,7 @@ private fun PlayerContent(
     val dims = remember(metrics) { PlayerDimens(metrics) }
     val inPip by PipHost.isInPip
 
-    val session = remember(seriesId, queue?.player) { PlayerSession(ctx.applicationContext, seriesId, startEp, queue, scope, startLineId = lineId) }
+    val session = remember(seriesId, queue?.player, homeFolderOrigin) { PlayerSession(ctx.applicationContext, seriesId, startEp, queue, scope, startLineId = lineId, homeFolderOrigin = homeFolderOrigin) }
     val ui = remember(seriesId) { PlayerUi(ctx.applicationContext) }
     var inlineFullscreen by remember(seriesId) { mutableStateOf(false) }
     var restoreManualLandscape by remember(seriesId) { mutableStateOf<Boolean?>(null) }

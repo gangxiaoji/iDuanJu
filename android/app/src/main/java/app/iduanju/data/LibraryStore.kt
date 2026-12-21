@@ -1,6 +1,7 @@
 package app.iduanju.data
 
 import android.content.Context
+import android.util.Base64
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,8 @@ data class WatchProgress(
     val episodeIndex: Int, val episodeNumber: Int, val seconds: Double, val duration: Double, val updatedAt: Long,
     /** Channel name and group of a live list; empty for dramas. */
     val episodeTitle: String = "", val episodeGroup: String = "",
+    /** Explicit home-folder origin; old history without these fields stays unassigned. */
+    val homeGroupId: String = "", val homeGroupAdult: Boolean = false,
 ) {
     val fraction: Float get() = if (duration > 0) (seconds / duration).toFloat().coerceIn(0f, 1f) else 0f
     val isLive: Boolean get() = seriesId.startsWith("tvl:")
@@ -61,10 +64,16 @@ data class SearchHistoryMeta(
 data class WatchHistoryMeta(
     val deleted: Map<String, Long> = emptyMap(),
     val clearedAt: Long = 0L,
+    val adultDeleted: Map<String, Map<String, Long>> = emptyMap(),
+    val adultClearedAt: Map<String, Long> = emptyMap(),
 ) {
     fun toJSON(): JSONObject = JSONObject().apply {
         put("deleted", JSONObject().apply { deleted.forEach { (k, v) -> put(k, v) } })
         put("clearedAt", clearedAt)
+        put("adultDeleted", JSONObject().apply {
+            adultDeleted.forEach { (folderId, items) -> put(folderId, JSONObject().apply { items.forEach { (sid, at) -> put(sid, at) } }) }
+        })
+        put("adultClearedAt", JSONObject().apply { adultClearedAt.forEach { (folderId, at) -> put(folderId, at) } })
     }
 
     companion object {
@@ -77,7 +86,18 @@ data class WatchHistoryMeta(
             if (o == null) return WatchHistoryMeta()
             val deleted = LinkedHashMap<String, Long>()
             o.optJSONObject("deleted")?.let { d -> d.keys().forEach { k -> deleted[k] = d.optLong(k, 0L) } }
-            return WatchHistoryMeta(deleted = deleted, clearedAt = o.optLong("clearedAt", 0L))
+            val adultDeleted = LinkedHashMap<String, Map<String, Long>>()
+            o.optJSONObject("adultDeleted")?.let { folders ->
+                folders.keys().forEach { folderId ->
+                    val records = folders.optJSONObject(folderId) ?: return@forEach
+                    val bySid = LinkedHashMap<String, Long>()
+                    records.keys().forEach { sid -> bySid[sid] = records.optLong(sid, 0L) }
+                    adultDeleted[folderId] = bySid
+                }
+            }
+            val adultClearedAt = LinkedHashMap<String, Long>()
+            o.optJSONObject("adultClearedAt")?.let { folders -> folders.keys().forEach { folderId -> adultClearedAt[folderId] = folders.optLong(folderId, 0L) } }
+            return WatchHistoryMeta(deleted = deleted, clearedAt = o.optLong("clearedAt", 0L), adultDeleted = adultDeleted, adultClearedAt = adultClearedAt)
         }
     }
 }
@@ -119,6 +139,8 @@ class LibraryStore(ctx: Context) {
     private var pendingSave: Job? = null
 
     val history = mutableStateListOf<WatchProgress>()
+    /** Adult-folder entries live in per-folder preference partitions and are loaded only after access is granted. */
+    private val adultHistoryCache = mutableStateMapOf<String, List<WatchProgress>>()
     private val historyDeleted = LinkedHashMap<String, Long>()
     private var historyClearedAt: Long = 0L
     val favorites = mutableStateMapOf<String, Triple<String, String, Long>>()
@@ -140,6 +162,7 @@ class LibraryStore(ctx: Context) {
 
     private fun loadFromPrefsLocked() {
         history.clear()
+        adultHistoryCache.clear()
         historyDeleted.clear()
         historyClearedAt = 0L
         favorites.clear()
@@ -155,12 +178,21 @@ class LibraryStore(ctx: Context) {
         peekCache.clear()
         runCatching {
             val a = JSONArray(sp.getString("history", "[]"))
+            val adultMigrations = LinkedHashMap<String, JSONArray>()
             for (i in 0 until a.length()) a.getJSONObject(i).let {
                 val sid = normalizePortableSid(it.getString("sid"))
-                val wp = WatchProgress(sid, it.optString("title"), it.optString("cover"), it.optInt("idx"),
-                    it.optInt("ep", 1), it.optDouble("sec", 0.0), it.optDouble("dur", 0.0), it.optLong("at"), it.optString("epTitle"), it.optString("epGroup"))
-                history.add(wp)
-                updatePeek(wp.seriesId, wp.title, wp.cover)
+                val wp = watchProgressFromJson(it, sid)
+                if (wp.homeGroupAdult && wp.homeGroupId.isNotBlank()) {
+                    adultMigrations.getOrPut(wp.homeGroupId) { JSONArray() }.put(it)
+                } else {
+                    history.add(wp)
+                    updatePeek(wp.seriesId, wp.title, wp.cover)
+                }
+            }
+            adultMigrations.forEach { (folderId, items) ->
+                val key = adultHistoryKey(folderId)
+                if (sp.getString(key, null).isNullOrBlank()) sp.edit().putString(key, items.toString()).apply()
+                addAdultFolderIndex(folderId)
             }
             val f = JSONObject(sp.getString("fav", "{}"))
             f.keys().forEach { rawK ->
@@ -199,6 +231,69 @@ class LibraryStore(ctx: Context) {
         }
     }
 
+    private fun watchProgressFromJson(o: JSONObject, sid: String): WatchProgress = WatchProgress(
+        seriesId = sid,
+        title = o.optString("title"),
+        cover = o.optString("cover"),
+        episodeIndex = o.optInt("idx"),
+        episodeNumber = o.optInt("ep", 1),
+        seconds = o.optDouble("sec", 0.0),
+        duration = o.optDouble("dur", 0.0),
+        updatedAt = o.optLong("at"),
+        episodeTitle = o.optString("epTitle"),
+        episodeGroup = o.optString("epGroup"),
+        homeGroupId = o.optString("homeGroupId"),
+        homeGroupAdult = o.optBoolean("homeGroupAdult", false),
+    )
+
+    private fun adultHistoryKey(folderId: String): String = ADULT_HISTORY_PREFIX +
+        Base64.encodeToString(folderId.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun adultHistoryMetaKey(folderId: String): String = ADULT_HISTORY_META_PREFIX +
+        Base64.encodeToString(folderId.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun readAdultHistoryMeta(folderId: String): WatchHistoryMeta =
+        WatchHistoryMeta.fromJSON(sp.getString(adultHistoryMetaKey(folderId), null))
+
+    private fun writeAdultHistoryMeta(folderId: String, meta: WatchHistoryMeta) {
+        sp.edit().putString(adultHistoryMetaKey(folderId), meta.toJSON().toString()).apply()
+    }
+
+    private fun storedAdultFolderIds(): Set<String> = runCatching {
+        val a = JSONArray(sp.getString(ADULT_HISTORY_INDEX, "[]") ?: "[]")
+        buildSet { for (i in 0 until a.length()) a.optString(i).takeIf(String::isNotBlank)?.let(::add) }
+    }.getOrDefault(emptySet())
+
+    private fun addAdultFolderIndex(folderId: String) {
+        sp.edit().putString(ADULT_HISTORY_INDEX, JSONArray((storedAdultFolderIds() + folderId).sorted()).toString()).apply()
+    }
+
+    private fun writeAdultFolderHistory(folderId: String, items: List<WatchProgress>) {
+        val arr = JSONArray()
+        items.forEach { p ->
+            arr.put(JSONObject().put("sid", p.seriesId).put("title", p.title).put("cover", p.cover).put("idx", p.episodeIndex)
+                .put("ep", p.episodeNumber).put("sec", p.seconds).put("dur", p.duration).put("at", p.updatedAt)
+                .put("epTitle", p.episodeTitle).put("epGroup", p.episodeGroup).put("homeGroupId", p.homeGroupId).put("homeGroupAdult", true))
+        }
+        sp.edit().putString(adultHistoryKey(folderId), arr.toString()).apply()
+    }
+
+    private fun readAdultFolderHistory(folderId: String): List<WatchProgress> {
+        adultHistoryCache[folderId]?.let { return it }
+        val parsed = runCatching {
+            val a = JSONArray(sp.getString(adultHistoryKey(folderId), "[]") ?: "[]")
+            buildList {
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val sid = normalizePortableSid(o.optString("sid"))
+                    if (sid.isNotBlank()) add(watchProgressFromJson(o, sid))
+                }
+            }
+        }.getOrDefault(emptyList())
+        adultHistoryCache[folderId] = parsed
+        return parsed
+    }
+
     private fun updatePeek(sid: String, title: String, cover: String) {
         if (sid.isEmpty()) return
         val prev = peekCache[sid]
@@ -211,10 +306,15 @@ class LibraryStore(ctx: Context) {
     fun peekTitleSafe(sid: String): String = peekCache[sid]?.first.orEmpty()
     fun peekCoverSafe(sid: String): String = peekCache[sid]?.second.orEmpty()
 
-    fun watchHistoryMeta(): WatchHistoryMeta = WatchHistoryMeta(
-        deleted = historyDeleted.toMap(),
-        clearedAt = historyClearedAt,
-    )
+    fun watchHistoryMeta(): WatchHistoryMeta {
+        val adultMeta = storedAdultFolderIds().associateWith(::readAdultHistoryMeta)
+        return WatchHistoryMeta(
+            deleted = historyDeleted.toMap(),
+            clearedAt = historyClearedAt,
+            adultDeleted = adultMeta.mapNotNull { (folderId, meta) -> meta.deleted.takeIf { it.isNotEmpty() }?.let { folderId to it } }.toMap(),
+            adultClearedAt = adultMeta.mapNotNull { (folderId, meta) -> meta.clearedAt.takeIf { it > 0L }?.let { folderId to it } }.toMap(),
+        )
+    }
 
     fun favoritesMeta(): FavoritesMeta = FavoritesMeta(
         added = favAdded.toMap(),
@@ -286,8 +386,55 @@ class LibraryStore(ctx: Context) {
     val continueWatching: List<WatchProgress> get() = history.sortedByDescending { it.updatedAt }
     fun progress(sid: String): WatchProgress? = history.firstOrNull { it.seriesId == sid }
 
+    /** Ordinary history stays resident; adult partitions are read only after the process gate opens. */
+    fun visibleHistory(adultFolderIds: Set<String>, adultUnlocked: Boolean): List<WatchProgress> {
+        val ordinary = if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+        val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
+        return (ordinary + adult).sortedByDescending { it.updatedAt }
+    }
+
+    fun historyForFolder(folderId: String, folderAdult: Boolean, adultUnlocked: Boolean): List<WatchProgress> {
+        if (folderAdult && !adultUnlocked) return emptyList()
+        return if (folderAdult) readAdultFolderHistory(folderId).filter { it.homeGroupId == folderId }
+        else {
+            val ordinary = if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+            val adult = if (adultUnlocked) readAdultFolderHistory(folderId) else emptyList()
+            (ordinary + adult).sortedByDescending { it.updatedAt }
+        }
+    }
+
+    fun progressForFolder(sid: String, origin: HomeFolderPlaybackOrigin?, adultUnlocked: Boolean): WatchProgress? {
+        if (origin == null || origin.folderId.isBlank()) return progress(sid)
+        if (origin.adult && !adultUnlocked) return null
+        val scoped = if (origin.adult) readAdultFolderHistory(origin.folderId)
+            else (if (adultUnlocked) history.toList() else history.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }) +
+                if (adultUnlocked) readAdultFolderHistory(origin.folderId) else emptyList()
+        val scopedMatch = scoped.firstOrNull { it.seriesId == sid && (!origin.adult || it.homeGroupId == origin.folderId) }
+        return if (origin.adult) scopedMatch else scopedMatch ?: progress(sid)
+    }
+
+    /** Backup/sync call this explicitly to preserve every stored partition. */
+    fun exportHistoryWithAdults(): List<WatchProgress> =
+        (history.toList() + storedAdultFolderIds().flatMap(::readAdultFolderHistory)).distinctBy { it.homeGroupId to it.seriesId }
+
     fun record(p: WatchProgress) {
         val sid = normalizePortableSid(p.seriesId)
+        if (p.homeGroupAdult && p.homeGroupId.isNotBlank()) {
+            val meta = readAdultHistoryMeta(p.homeGroupId)
+            val floor = maxOf(meta.deleted[sid] ?: 0L, meta.clearedAt)
+            val timestamp = maxOf(p.updatedAt, floor + 1L)
+            val folderItems = readAdultFolderHistory(p.homeGroupId).toMutableList()
+            val normalizedAdult = p.copy(seriesId = sid, updatedAt = timestamp, homeGroupAdult = true)
+            folderItems.removeAll { it.seriesId == sid }
+            folderItems.add(0, normalizedAdult)
+            while (folderItems.size > 200) folderItems.removeAt(folderItems.lastIndex)
+            adultHistoryCache[p.homeGroupId] = folderItems
+            addAdultFolderIndex(p.homeGroupId)
+            writeAdultFolderHistory(p.homeGroupId, folderItems)
+            writeAdultHistoryMeta(p.homeGroupId, meta.copy(deleted = meta.deleted - sid))
+            updatePeek(normalizedAdult.seriesId, normalizedAdult.title, normalizedAdult.cover)
+            return
+        }
         val floor = maxOf(historyDeleted[sid] ?: 0L, historyClearedAt)
         val ts = maxOf(p.updatedAt, floor + 1L)
         historyDeleted.remove(sid)
@@ -299,8 +446,18 @@ class LibraryStore(ctx: Context) {
         save()
     }
 
-    fun clearHistory() {
+    fun clearHistory(keepAdultPartitions: Boolean = false) {
+        val allAdultIds = storedAdultFolderIds()
+        val adultIds = if (keepAdultPartitions) emptyList() else allAdultIds
         val now = System.currentTimeMillis()
+        adultIds.forEach { folderId ->
+            val items = readAdultFolderHistory(folderId)
+            val meta = readAdultHistoryMeta(folderId)
+            val clearAt = maxOf(now, (items.maxOfOrNull { it.updatedAt } ?: 0L) + 1L, meta.clearedAt + 1L)
+            adultHistoryCache[folderId] = emptyList()
+            writeAdultFolderHistory(folderId, emptyList())
+            writeAdultHistoryMeta(folderId, meta.copy(clearedAt = clearAt))
+        }
         val maxExisting = history.maxOfOrNull { it.updatedAt } ?: 0L
         val clearTs = maxOf(now, maxExisting + 1L, historyClearedAt + 1L)
         for (p in history) {
@@ -321,6 +478,21 @@ class LibraryStore(ctx: Context) {
         history.removeAll { it.seriesId == sid || it.seriesId == nsid }
         trimHistoryMeta()
         save()
+    }
+
+    fun removeProgress(progress: WatchProgress) {
+        if (progress.homeGroupAdult && progress.homeGroupId.isNotBlank()) {
+            val folderId = progress.homeGroupId
+            val current = readAdultFolderHistory(folderId)
+            val existingAt = current.firstOrNull { it.seriesId == progress.seriesId }?.updatedAt ?: 0L
+            val meta = readAdultHistoryMeta(folderId)
+            val deleted = LinkedHashMap(meta.deleted)
+            deleted[progress.seriesId] = maxOf(System.currentTimeMillis(), existingAt + 1L, (deleted[progress.seriesId] ?: 0L) + 1L)
+            val items = current.filterNot { it.seriesId == progress.seriesId }
+            adultHistoryCache[folderId] = items
+            writeAdultFolderHistory(folderId, items)
+            writeAdultHistoryMeta(folderId, meta.copy(deleted = deleted))
+        } else removeProgress(progress.seriesId)
     }
 
     /** Merges cloud watch history (e.g. from Hongguo account); manual sync (`restoreCleared = true`) restores cleared/deleted cloud entries. */
@@ -484,11 +656,13 @@ class LibraryStore(ctx: Context) {
         incomingProgressMeta: WatchHistoryMeta = WatchHistoryMeta(),
         incomingFavoritesMeta: FavoritesMeta = FavoritesMeta(),
     ) {
-        if (incomingProgress.isNotEmpty() || incomingProgressMeta.clearedAt > 0L || incomingProgressMeta.deleted.isNotEmpty()) {
+        val incomingAdult = incomingProgress.filter { it.homeGroupAdult && it.homeGroupId.isNotBlank() }.groupBy { it.homeGroupId }
+        val incomingOrdinary = incomingProgress.filterNot { it.homeGroupAdult && it.homeGroupId.isNotBlank() }
+        if (incomingOrdinary.isNotEmpty() || incomingProgressMeta.clearedAt > 0L || incomingProgressMeta.deleted.isNotEmpty()) {
             val (mergedHistory, mergedHMeta) = mergeWatchHistoryState(
                 localItems = history.toList(),
                 localMeta = watchHistoryMeta(),
-                incomingItems = incomingProgress,
+                incomingItems = incomingOrdinary,
                 incomingMeta = incomingProgressMeta,
             )
             history.clear()
@@ -496,6 +670,22 @@ class LibraryStore(ctx: Context) {
             historyDeleted.clear(); historyDeleted.putAll(mergedHMeta.deleted)
             historyClearedAt = mergedHMeta.clearedAt
             for (p in mergedHistory) updatePeek(p.seriesId, p.title, p.cover)
+        }
+        val adultFolderIds = incomingAdult.keys + incomingProgressMeta.adultDeleted.keys + incomingProgressMeta.adultClearedAt.keys
+        adultFolderIds.forEach { folderId ->
+            val (merged, mergedMeta) = mergeWatchHistoryState(
+                localItems = readAdultFolderHistory(folderId),
+                localMeta = readAdultHistoryMeta(folderId),
+                incomingItems = incomingAdult[folderId].orEmpty(),
+                incomingMeta = WatchHistoryMeta(
+                    deleted = incomingProgressMeta.adultDeleted[folderId].orEmpty(),
+                    clearedAt = incomingProgressMeta.adultClearedAt[folderId] ?: 0L,
+                ),
+            )
+            adultHistoryCache[folderId] = merged
+            addAdultFolderIndex(folderId)
+            writeAdultFolderHistory(folderId, merged)
+            writeAdultHistoryMeta(folderId, mergedMeta.copy(adultDeleted = emptyMap(), adultClearedAt = emptyMap()))
         }
 
         if (incomingFavorites.isNotEmpty() || incomingFavoritesMeta.clearedAt > 0L || incomingFavoritesMeta.deleted.isNotEmpty()) {
@@ -566,7 +756,8 @@ class LibraryStore(ctx: Context) {
     ) {
         val a = JSONArray()
         h.forEach { a.put(JSONObject().put("sid", it.seriesId).put("title", it.title).put("cover", it.cover).put("idx", it.episodeIndex)
-            .put("ep", it.episodeNumber).put("sec", it.seconds).put("dur", it.duration).put("at", it.updatedAt).put("epTitle", it.episodeTitle).put("epGroup", it.episodeGroup)) }
+            .put("ep", it.episodeNumber).put("sec", it.seconds).put("dur", it.duration).put("at", it.updatedAt).put("epTitle", it.episodeTitle).put("epGroup", it.episodeGroup)
+            .put("homeGroupId", it.homeGroupId).put("homeGroupAdult", it.homeGroupAdult)) }
         val f = JSONObject()
         fav.forEach { (k, v) -> f.put(k, JSONObject().put("title", v.first).put("cover", v.second).put("at", v.third)) }
         sp.edit()
@@ -594,6 +785,9 @@ class LibraryStore(ctx: Context) {
         const val SYNTHETIC_CLOUD_TS_MAX = 999L
         private const val MAX_SEARCH_TOMBSTONES = 100
         private const val MAX_HISTORY_TOMBSTONES = 500
+        private const val ADULT_HISTORY_PREFIX = "adultHistory."
+        private const val ADULT_HISTORY_META_PREFIX = "adultHistoryMeta."
+        private const val ADULT_HISTORY_INDEX = "adultHistoryFolders"
 
         /**
          * Normalizes cloud history/favorite timestamps while preserving cloud newest-first order when
@@ -633,6 +827,17 @@ class LibraryStore(ctx: Context) {
         ): Pair<List<WatchProgress>, WatchHistoryMeta> {
             val clearedAt = maxOf(localMeta.clearedAt, incomingMeta.clearedAt)
             val deleted = LinkedHashMap<String, Long>()
+            val adultDeleted = LinkedHashMap<String, MutableMap<String, Long>>()
+            for (meta in listOf(localMeta, incomingMeta)) {
+                meta.adultDeleted.forEach { (folderId, records) ->
+                    val merged = adultDeleted.getOrPut(folderId) { LinkedHashMap() }
+                    records.forEach { (sid, at) -> if (at > (merged[sid] ?: 0L)) merged[sid] = at }
+                }
+            }
+            val adultClearedAt = LinkedHashMap<String, Long>()
+            for (meta in listOf(localMeta, incomingMeta)) {
+                meta.adultClearedAt.forEach { (folderId, at) -> if (at > (adultClearedAt[folderId] ?: 0L)) adultClearedAt[folderId] = at }
+            }
             for ((k, v) in localMeta.deleted) {
                 val nk = normalizePortableSid(k)
                 if (v > (deleted[nk] ?: 0L)) deleted[nk] = v
@@ -733,7 +938,12 @@ class LibraryStore(ctx: Context) {
             val trimmedDeleted = if (deleted.size > MAX_HISTORY_TOMBSTONES) {
                 deleted.entries.sortedByDescending { it.value }.take(MAX_HISTORY_TOMBSTONES).associate { it.key to it.value }
             } else deleted
-            return sorted to WatchHistoryMeta(deleted = trimmedDeleted, clearedAt = clearedAt)
+            return sorted to WatchHistoryMeta(
+                deleted = trimmedDeleted,
+                clearedAt = clearedAt,
+                adultDeleted = adultDeleted.mapValues { (_, records) -> records.toMap() },
+                adultClearedAt = adultClearedAt,
+            )
         }
 
         /** Tombstone-aware LWW merge for favorites. */

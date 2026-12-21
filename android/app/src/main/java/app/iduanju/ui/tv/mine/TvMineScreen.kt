@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import app.iduanju.BuildConfig
 import app.iduanju.IdjApp
 import app.iduanju.data.WatchProgress
+import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.player.PlayerPrefs
 import app.iduanju.ui.player.speedText
 import app.iduanju.ui.theme.IdjThemeColors
@@ -151,7 +152,7 @@ private fun MineWorkbenchHeader(subTab: Int, pluginCount: Int, onSelect: (Int) -
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CompactStat(lib.history.size.toString(), "历史")
+            CompactStat(lib.visibleHomeHistory().size.toString(), "历史")
             CompactStat(lib.favorites.size.toString(), "收藏")
             CompactStat("$enabled/${plugins.size}", "片源")
         }
@@ -180,7 +181,7 @@ private fun LibraryOverviewTab(
     Spacer(Modifier.height(TvDimens.spaceLg))
     TvGroupHeader("资料库管理")
     TvListGroup(Modifier.fillMaxWidth()) {
-        TvListRow("mine:row:history", "观看历史", actions.onHistory, icon = TvIcon.History, subtitle = "续看进度支持通过 WebDAV 多端双向同步", trailing = { CountTrailing(lib.history.size) })
+        TvListRow("mine:row:history", "观看历史", actions.onHistory, icon = TvIcon.History, subtitle = "续看进度支持通过 WebDAV 多端双向同步", trailing = { CountTrailing(lib.visibleHomeHistory().size) })
         TvListRow("mine:row:favorites", "我的收藏", actions.onFavorites, icon = TvIcon.HeartOutline, subtitle = "集中管理收藏剧集，一键播放或移出", trailing = { CountTrailing(lib.favorites.size) })
     }
 }
@@ -373,7 +374,7 @@ private fun UpdateInterfaceCard(actions: MineActions) {
 
 @Composable
 private fun ContinueShelf(scroll: androidx.compose.foundation.ScrollState, onAll: () -> Unit, onPlay: (WatchProgress) -> Unit) {
-    val records = IdjApp.instance.library.continueWatching.filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
+    val records = IdjApp.instance.library.visibleHomeHistory().filter { TvSourceRepo.isShowVisible(it.seriesId) }.take(CONTINUE_LIMIT)
     if (records.isEmpty()) return
     HomeShelfTitle("继续观看")
     TvShelf("继续观看", scroll, action = Triple("全部", "mine:continue:all", onAll), actionHeight = TvDimens.wideCardWidth * 9f / 16f) {

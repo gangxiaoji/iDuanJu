@@ -27,6 +27,8 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.tvbox.Programme
 import app.iduanju.data.WatchProgress
+import app.iduanju.data.HomeFolderPlaybackOrigin
+import app.iduanju.ui.home.HomeAdultAccess
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -141,6 +143,7 @@ class PlayerSession internal constructor(
     private val scope: CoroutineScope,
     private val startLineId: String? = null,
     private val tvPlayback: Boolean = false,
+    private val homeFolderOrigin: HomeFolderPlaybackOrigin? = null,
 ) {
     private val lib = IdjApp.instance.library
     val fixture = BuildConfig.DEBUG && PlayerFixture.isFixture(seriesId)
@@ -425,7 +428,7 @@ class PlayerSession internal constructor(
                             lineIndex = fallback
                             episodes.indexOfFirst { it.ep == startEp }
                         }
-                    } else lib.progress(seriesId)?.episodeIndex?.takeIf { it in episodes.indices } ?: 0
+                    } else lib.progressForFolder(seriesId, homeFolderOrigin, HomeAdultAccess.state.unlocked)?.episodeIndex?.takeIf { it in episodes.indices } ?: 0
                 }
                 moveTo(at.takeIf { it >= 0 } ?: 0)
             } catch (e: CancellationException) { throw e }
@@ -600,7 +603,7 @@ class PlayerSession internal constructor(
     private fun resumeAnchor(): Long? = if (live) null else (if (mediaReady && firstFrame) clock.pos else startedAt).takeIf { it > 0L }
 
     private fun resumeFor(index: Int): Long {
-        val r = lib.progress(seriesId) ?: return 0L
+        val r = lib.progressForFolder(seriesId, homeFolderOrigin, HomeAdultAccess.state.unlocked) ?: return 0L
         val sameEpisode = if (tvPlayback) episodes.getOrNull(index)?.ep == r.episodeNumber else r.episodeIndex == index
         return if (sameEpisode && r.seconds > 3 && r.fraction < 0.95f) (r.seconds * 1000).toLong() else 0L
     }
@@ -1237,17 +1240,22 @@ class PlayerSession internal constructor(
 
     private fun recordProgress(force: Boolean) {
         if (queued || seriesId == PlayerFixture.COLOR_BARS) return
+        if (homeFolderOrigin?.adult == true && !HomeAdultAccess.state.unlocked) return
         val d = detail ?: return
         val ep = episode ?: return
         val now = System.currentTimeMillis()
+        val origin = homeFolderOrigin
+        val originId = origin?.folderId.orEmpty()
+        val originAdult = origin?.adult == true
         if (d.isLive) {
-            lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty()))
+            lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty(), originId, originAdult))
             return
         }
         if (!mediaReady || !(firstFrame || player.playbackState == Player.STATE_READY)) return
         val pos = runCatching { player.currentPosition }.getOrDefault(clock.pos).coerceAtLeast(0L)
         val dur = runCatching { player.duration.coerceAtLeast(0L) }.getOrDefault(clock.dur)
-        lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now))
+        lib.record(WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now,
+            homeGroupId = originId, homeGroupAdult = originAdult))
         val pluginEp = app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
         if (pluginEp != null && pos > 0L) {
             val (pid, rawSid, rawEid) = pluginEp

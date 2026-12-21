@@ -276,7 +276,7 @@ internal fun rootBottomInset(): Dp =
     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + if (LocalLayoutMetrics.current.useRail) 8.dp else 72.dp
 
 @Composable
-fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay: (String) -> Unit = {}, onOpenManga: (String) -> Unit = {}, onImmersiveChanged: (Boolean) -> Unit = {}) {
+fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?) -> Unit, onSearch: () -> Unit = {}, onPlay: (String, app.iduanju.data.HomeFolderPlaybackOrigin?) -> Unit = { _, _ -> }, onOpenManga: (String) -> Unit = {}, onImmersiveChanged: (Boolean) -> Unit = {}) {
     val c = IdjThemeColors
     val settings = IdjApp.instance.settings
     val allManageable by remember { derivedStateOf { allManageableHomePages() } }
@@ -616,6 +616,7 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                                 sourceKeys = created.sourceKeys,
                                 locked = created.locked,
                                 insertNearKey = createFolderSeedKey,
+                                adult = created.adult,
                             )
                             showCreateFolder = false
                             createFolderSeedKey = null
@@ -690,18 +691,22 @@ fun HomeScreen(onOpenDetail: (String) -> Unit, onSearch: () -> Unit = {}, onPlay
                 val page = pages.getOrElse(index) { pages.first() }
                 val primaryKey = pages.firstOrNull { it.kind != HomePageKind.FEATURE }?.key
                 val isPrimary = page.key == primaryKey
+                val pageFolder = settings.homeFolders.firstOrNull { page.key in it.sourceKeys }
+                val origin = pageFolder?.let { app.iduanju.data.HomeFolderPlaybackOrigin(it.id, it.adult) }
+                val openFromPage: (String) -> Unit = { sid -> onOpenDetail(sid, origin) }
+                val playFromPage: (String) -> Unit = { sid -> onPlay(sid, origin) }
                 val report = remember(page.key) { { on: Boolean -> if ((scrolled[page.key] == true) != on) scrolled[page.key] = on } }
                 CompositionLocalProvider(LocalFeedScrolled provides report) {
                     when (val target = page.target) {
                         "empty-plugins" -> HomePluginsEmptyPage()
-                        is CMSSite -> SiteFeedPage(target, onOpenDetail, isPrimary = isPrimary)
-                        is PluginStore.Installed -> PluginEditorialPage(target, isPrimary = isPrimary, onOpen = onOpenDetail)
-                        HomeSource.huangguo -> app.iduanju.huangguo.HuangguoFeedPage(onOpenDetail)
+                        is CMSSite -> SiteFeedPage(target, openFromPage, isPrimary = isPrimary, homeFolder = pageFolder)
+                        is PluginStore.Installed -> PluginEditorialPage(target, isPrimary = isPrimary, onOpen = openFromPage, homeFolder = pageFolder)
+                        HomeSource.huangguo -> app.iduanju.huangguo.HuangguoFeedPage(openFromPage)
                         HomeSource.manga -> app.iduanju.manga.MangaHomePage(onOpenManga)
                         HomeSource.novel -> app.iduanju.novel.NovelScreen(onBack = {}, embedded = true, onFullScreenChange = { novelFullScreen = it })
-                        HomeSource.channels -> app.iduanju.tg.ChannelFeedPage(onPlay)
-                        HomeSource.ai -> AiPage(onOpenDetail)
-                        else -> FeedPage(target as HomeSource, onOpenDetail)
+                        HomeSource.channels -> app.iduanju.tg.ChannelFeedPage(playFromPage)
+                        HomeSource.ai -> AiPage(openFromPage)
+                        else -> FeedPage(target as HomeSource, openFromPage, pageFolder)
                     }
                 }
             }
@@ -849,4 +854,3 @@ private fun AiPage(onOpen: (String) -> Unit) {
         }
     }
 }
-

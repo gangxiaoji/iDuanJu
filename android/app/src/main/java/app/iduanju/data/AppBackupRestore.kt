@@ -411,6 +411,8 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
                 updatedAt = o.optLong("updatedAtMs", System.currentTimeMillis()),
                 episodeTitle = o.optString("epTitle"),
                 episodeGroup = o.optString("epGroup"),
+                homeGroupId = o.optString("homeGroupId"),
+                homeGroupAdult = o.optBoolean("homeGroupAdult", false),
             )
         }
     }
@@ -733,27 +735,7 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
             st.setHomeHiddenBatch(incHidden, true)
         }
         hp.optJSONArray("homeFolders")?.let { arr ->
-            val incFolders = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").trim()
-                    val name = o.optString("name").trim()
-                    val keys = o.optJSONArray("sourceKeys")?.let { ka ->
-                        (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(SettingsStore::normalizeHomeKey) }
-                    }.orEmpty()
-                    if (id.isNotEmpty() && name.isNotEmpty() && keys.isNotEmpty()) {
-                        add(HomeFolder(
-                            id = id,
-                            name = name,
-                            icon = o.optString("icon", "folder").ifBlank { "folder" },
-                            sourceKeys = keys,
-                            lastActiveKey = o.optString("lastActiveKey").takeIf(String::isNotBlank)?.let(SettingsStore::normalizeHomeKey),
-                            locked = o.optBoolean("locked", false),
-                        ))
-                    }
-                }
-            }
-            st.replaceFoldersFromSync(incFolders)
+            st.replaceFoldersFromSync(SettingsStore.parseHomeFolders(arr))
         }
         hp.optJSONObject("homeAliases")?.let { obj ->
             val map = LinkedHashMap<String, String>()
@@ -1020,7 +1002,8 @@ private fun AppBackup.mergeAndroidPrefs(ctx: Context, allPrefs: JSONObject) {
                 val outArr = JSONArray()
                 merged.forEach {
                     outArr.put(JSONObject().put("sid", it.seriesId).put("title", it.title).put("cover", it.cover).put("idx", it.episodeIndex)
-                        .put("ep", it.episodeNumber).put("sec", it.seconds).put("dur", it.duration).put("at", it.updatedAt).put("epTitle", it.episodeTitle).put("epGroup", it.episodeGroup))
+                        .put("ep", it.episodeNumber).put("sec", it.seconds).put("dur", it.duration).put("at", it.updatedAt).put("epTitle", it.episodeTitle).put("epGroup", it.episodeGroup)
+                        .put("homeGroupId", it.homeGroupId).put("homeGroupAdult", it.homeGroupAdult))
                 }
                 ed.putString("history", outArr.toString())
                 ed.putString("historyMeta", mergedMeta.toJSON().toString())
@@ -1180,6 +1163,8 @@ private fun AppBackup.parseHistoryJson(raw: String): List<WatchProgress> {
                 updatedAt = o.optLong("at", 0L),
                 episodeTitle = o.optString("epTitle"),
                 episodeGroup = o.optString("epGroup"),
+                homeGroupId = o.optString("homeGroupId"),
+                homeGroupAdult = o.optBoolean("homeGroupAdult", false),
             )
         }
     }

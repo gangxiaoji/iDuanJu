@@ -49,6 +49,8 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.ui.Routes
 import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.HomeFmt
+import app.iduanju.ui.home.clearVisibleHomeHistory
+import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.theme.IdjThemeColors
 import app.iduanju.ui.tv.TvRoutes
 import app.iduanju.ui.tv.components.LocalTvOverlayHost
@@ -106,7 +108,7 @@ fun TvHistoryScreen() {
     val host = LocalTvOverlayHost.current
     val toast = LocalTvToast.current
     val lib = IdjApp.instance.library
-    val records = lib.continueWatching
+    val records = lib.visibleHomeHistory()
     var focusTarget by remember { mutableStateOf<String?>(null) }
     var deletion by remember { mutableStateOf(0) }
     LibraryFocusAfterChange(focusTarget) { focusTarget = null }
@@ -123,7 +125,7 @@ fun TvHistoryScreen() {
                 if (TvSourceRepo.isShowVisible(it.seriesId)) navigate(Routes.resume(it))
                 else toast.show("片源当前不可用，请在片源管理中检查")
             }, onRemove = { p, neighbor ->
-                lib.removeProgress(p.seriesId); deletion++; toast.show("已删除观看记录"); focusTarget = neighbor
+                lib.removeProgress(p); deletion++; toast.show("已删除观看记录"); focusTarget = neighbor
             })
         }
     }
@@ -131,7 +133,7 @@ fun TvHistoryScreen() {
 
 @Composable
 private fun ClearHistoryButton(count: Int, host: app.iduanju.ui.tv.components.TvOverlayHost, toast: app.iduanju.ui.tv.focus.TvToast, onCleared: () -> Unit) {
-    val onConfirm: () -> Unit = { app.iduanju.IdjApp.instance.library.clearHistory(); toast.show("已清空观看记录"); onCleared() }
+    val onConfirm: () -> Unit = { app.iduanju.IdjApp.instance.library.clearVisibleHomeHistory(); toast.show("已清空观看记录"); onCleared() }
     TvButton("history:clear", "清空", { host.confirm("清空全部观看记录？", "只删除本机的观看进度，收藏不受影响。", "清空 $count 条记录", onConfirm) },
         icon = { app.iduanju.ui.tv.components.TvIconView(TvIcon.Delete, tint = IdjThemeColors.secondary) })
 }

@@ -131,11 +131,12 @@ object EpisodeGroups {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) -> Unit = {}) {
+fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) -> Unit = {}, homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null) {
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val lib = ia.library
     var activeSid by remember(seriesId) { mutableStateOf(seriesId) }
+    val activeHomeFolderOrigin = homeFolderOrigin.takeIf { activeSid == seriesId }
     var inlinePlaybackRequest by remember(seriesId) { mutableStateOf<Pair<String, Int?>>(seriesId to null) }
     LaunchedEffect(activeSid) {
         if (inlinePlaybackRequest.first != activeSid) inlinePlaybackRequest = activeSid to null
@@ -240,7 +241,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val isTabletPortrait = !metrics.isLandscape && metrics.tier != SizeTier.Compact
     val epGroupSize = if (isTabletPortrait) 50 else 30
 
-    val resume = lib.progress(activeSid)
+    val resume = lib.progressForFolder(activeSid, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
     var lineIndex by remember(activeSid) { mutableIntStateOf(0) }
     LaunchedEffect(d, activeSid) {
         d?.lines?.let { ls ->
@@ -379,6 +380,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 DetailInlineHero(
                                     d = dd,
                                     sid = activeSid,
+                                    homeFolderOrigin = activeHomeFolderOrigin,
                                     coverHint = dd.cover,
                                     titleHint = dd.title,
                                     startEp = inlineStartEp,
@@ -441,6 +443,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         DetailInlineHero(
                             d = dd,
                             sid = activeSid,
+                            homeFolderOrigin = activeHomeFolderOrigin,
                             coverHint = dd.cover,
                             titleHint = dd.title,
                             collapseProgress = if (reduceMotion) 0f else collapseProgress,
@@ -519,6 +522,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         DetailInlineHero(
                             d = d,
                             sid = activeSid,
+                            homeFolderOrigin = activeHomeFolderOrigin,
                             coverHint = remember(activeSid) { app.iduanju.data.Catalog.peekCover(activeSid) },
                             titleHint = remember(activeSid) { app.iduanju.data.Catalog.peekTitle(activeSid) },
                             collapseProgress = if (reduceMotion) 0f else collapseProgress,
@@ -684,8 +688,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             sources = availableSwitchSources,
             onDismiss = { switchSourceOpen = false },
             onSelect = { cand ->
-                val curProg = lib.progress(activeSid)
-                if (curProg != null && lib.progress(cand.series.seriesId) == null) {
+                val curProg = lib.progressForFolder(activeSid, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
+                val candProg = lib.progressForFolder(cand.series.seriesId, activeHomeFolderOrigin, app.iduanju.ui.home.HomeAdultAccess.state.unlocked)
+                if (homeFolderOrigin?.adult != true && curProg != null && candProg == null) {
                     lib.record(
                         WatchProgress(
                             seriesId = cand.series.seriesId,
@@ -753,6 +758,7 @@ private fun PrimaryPlayButton(
 private fun DetailInlineHero(
     d: HGSeriesDetail?,
     sid: String,
+    homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin?,
     coverHint: String = "",
     titleHint: String = "",
     collapseProgress: Float = 0f,
@@ -783,6 +789,7 @@ private fun DetailInlineHero(
                     lineId = lineId,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
                     onSwitchSeries = onOpenSeries,
+                    homeFolderOrigin = homeFolderOrigin,
                 )
             } else {
                 Box(

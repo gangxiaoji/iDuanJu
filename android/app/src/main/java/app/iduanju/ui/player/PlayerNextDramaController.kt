@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import app.iduanju.IdjApp
 import app.iduanju.ui.components.GlassBackdropState
 import app.iduanju.ui.components.Motion
+import app.iduanju.ui.home.visibleHomeHistory
 import kotlinx.coroutines.delay
 
 /** 播完连刷推荐 countdown before the recommended drama starts. */
@@ -94,7 +95,7 @@ internal class NextDramaController(private val ctx: Context, private val session
             val d = session.detail
             if (!capable || !enabled || !nearFinal || d == null || pick != null) return@LaunchedEffect
             loading = true
-            val watched = lib.history.mapTo(HashSet()) { it.seriesId }
+            val watched = lib.visibleHomeHistory().mapTo(HashSet()) { it.seriesId }
             val p = try { PlayerNextDrama.pickNextDrama(d, watched) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { android.util.Log.w("IDJ", "next drama pick failed", e); null }

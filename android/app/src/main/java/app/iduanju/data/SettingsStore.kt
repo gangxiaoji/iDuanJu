@@ -12,7 +12,12 @@ data class HomeFolder(
     val sourceKeys: List<String> = emptyList(),
     val lastActiveKey: String? = null,
     val locked: Boolean = false,
+    /** Set only by an explicit checkbox in the folder editor; absent legacy fields default to false. */
+    val adult: Boolean = false,
 )
+
+/** Explicit navigation context used only when real playback progress is recorded. */
+data class HomeFolderPlaybackOrigin(val folderId: String, val adult: Boolean)
 
 /** Shared tab ordering and labels for phone navigation, tablet rails, TV rails and Sync v2. */
 object BottomTabPrefs {
@@ -310,14 +315,14 @@ class SettingsStore(ctx: Context) {
         writeStringMap(KEY_HOME_ALIASES, next)
     }
 
-    fun createFolder(name: String, icon: String = "folder", sourceKeys: List<String>, locked: Boolean = false, insertNearKey: String? = null): HomeFolder {
+    fun createFolder(name: String, icon: String = "folder", sourceKeys: List<String>, locked: Boolean = false, insertNearKey: String? = null, adult: Boolean = false): HomeFolder {
         val cleanName = name.trim().take(20).ifEmpty { "新建文件夹" }
         val normKeys = sourceKeys.map(::normalizeHomeKey).filter { it.isNotBlank() }.distinct()
         val fid = "f_" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
         val cleanedExisting = homeFolders.map { f ->
             f.copy(sourceKeys = f.sourceKeys.filterNot { it in normKeys })
         }.filter { it.sourceKeys.isNotEmpty() }
-        val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked)
+        val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked, adult = adult)
         val nextFolders = cleanedExisting + folder
         homeFolders = nextFolders
         if (locked) unlockedFolderIds = unlockedFolderIds - fid
@@ -465,35 +470,11 @@ class SettingsStore(ctx: Context) {
     }
 
     private fun readFolders(): List<HomeFolder> = runCatching {
-        val arr = org.json.JSONArray(sp.getString(KEY_HOME_FOLDERS, "[]") ?: "[]")
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id").trim()
-                val name = o.optString("name").trim()
-                if (id.isEmpty() || name.isEmpty()) continue
-                val ks = o.optJSONArray("sourceKeys")?.let { ka ->
-                    (0 until ka.length()).mapNotNull { ka.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }.distinct()
-                }.orEmpty()
-                if (ks.isEmpty()) continue
-                val last = o.optString("lastActiveKey").takeIf { it.isNotBlank() }?.let(::normalizeHomeKey)
-                add(HomeFolder(id = id, name = name, icon = o.optString("icon", "folder").ifBlank { "folder" }, sourceKeys = ks, lastActiveKey = last ?: ks.first(), locked = o.optBoolean("locked", false)))
-            }
-        }
+        parseHomeFolders(org.json.JSONArray(sp.getString(KEY_HOME_FOLDERS, "[]") ?: "[]"))
     }.getOrDefault(emptyList())
 
     private fun writeFolders(list: List<HomeFolder>) {
-        val arr = org.json.JSONArray()
-        for (f in list) {
-            arr.put(org.json.JSONObject()
-                .put("id", f.id)
-                .put("name", f.name)
-                .put("icon", f.icon)
-                .put("sourceKeys", org.json.JSONArray(f.sourceKeys))
-                .put("lastActiveKey", f.lastActiveKey ?: "")
-                .put("locked", f.locked))
-        }
-        sp.edit().putString(KEY_HOME_FOLDERS, arr.toString()).apply()
+        sp.edit().putString(KEY_HOME_FOLDERS, homeFoldersToJson(list).toString()).apply()
     }
 
     private fun readStringMap(key: String): Map<String, String> = runCatching {
@@ -552,6 +533,42 @@ class SettingsStore(ctx: Context) {
             if (t in setOf("hongguo", "channels", "manga", "novel", "music")) return t
             if (t.startsWith("cms_")) return "cms:$t"
             return "plugin:$t"
+        }
+
+        internal fun parseHomeFolders(arr: org.json.JSONArray): List<HomeFolder> = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                val name = o.optString("name").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val keys = o.optJSONArray("sourceKeys")?.let { sourceKeys ->
+                    (0 until sourceKeys.length()).mapNotNull { sourceKeys.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }.distinct()
+                }.orEmpty()
+                if (keys.isEmpty()) continue
+                val last = o.optString("lastActiveKey").takeIf(String::isNotBlank)?.let(::normalizeHomeKey)
+                add(HomeFolder(
+                    id = id,
+                    name = name,
+                    icon = o.optString("icon", "folder").ifBlank { "folder" },
+                    sourceKeys = keys,
+                    lastActiveKey = last ?: keys.first(),
+                    locked = o.optBoolean("locked", false),
+                    adult = o.optBoolean("adult", false),
+                ))
+            }
+        }
+
+        internal fun homeFoldersToJson(folders: List<HomeFolder>): org.json.JSONArray = org.json.JSONArray().apply {
+            folders.forEach { f ->
+                put(org.json.JSONObject()
+                    .put("id", f.id)
+                    .put("name", f.name)
+                    .put("icon", f.icon)
+                    .put("sourceKeys", org.json.JSONArray(f.sourceKeys))
+                    .put("lastActiveKey", f.lastActiveKey ?: "")
+                    .put("locked", f.locked)
+                    .put("adult", f.adult))
+            }
         }
     }
 

@@ -369,6 +369,52 @@ class PluginHostTest {
         assertEquals("cookie-secret", hops[1].cookie)
     }
 
+    @Test fun crossOrigin307And308DoNotReplayRequestBodyButSameOriginPreservesIt() {
+        data class Seen(val url: String, val method: String, val body: String)
+        for (status in listOf(307, 308)) {
+            val crossHost = host()
+            val crossSeen = mutableListOf<Seen>()
+            crossHost.guardedRequestFixture = { _, request ->
+                val body = okio.Buffer().also { request.body?.writeTo(it) }.readUtf8()
+                crossSeen += Seen(request.url.toString(), request.method, body)
+                if (request.url.encodedPath == "/start") {
+                    Triple(status, mapOf("location" to "https://other.example.com/final"), ByteArray(0))
+                } else Triple(200, emptyMap(), ByteArray(0))
+            }
+            val crossError = runCatching {
+                crossHost.handle("http.request", JSONObject()
+                    .put("url", "https://www.example.com/start")
+                    .put("method", "POST")
+                    .put("bodyType", "text")
+                    .put("body", "payload")
+                    .toString())
+            }.exceptionOrNull()
+            assertTrue("cross-origin $status must fail", crossError is PluginException)
+            assertEquals("E_NETWORK", (crossError as PluginException).code)
+            assertEquals(1, crossSeen.size)
+            assertEquals("payload", crossSeen.single().body)
+
+            val sameHost = host()
+            val sameSeen = mutableListOf<Seen>()
+            sameHost.guardedRequestFixture = { _, request ->
+                val body = okio.Buffer().also { request.body?.writeTo(it) }.readUtf8()
+                sameSeen += Seen(request.url.toString(), request.method, body)
+                if (request.url.encodedPath == "/start") {
+                    Triple(status, mapOf("location" to "https://www.example.com/final"), ByteArray(0))
+                } else Triple(200, emptyMap(), ByteArray(0))
+            }
+            val sameResult = JSONObject(sameHost.handle("http.request", JSONObject()
+                .put("url", "https://www.example.com/start")
+                .put("method", "POST")
+                .put("bodyType", "text")
+                .put("body", "payload")
+                .toString())!!)
+            assertEquals(200, sameResult.getInt("status"))
+            assertEquals(listOf("POST", "POST"), sameSeen.map { it.method })
+            assertEquals(listOf("payload", "payload"), sameSeen.map { it.body })
+        }
+    }
+
     @Test fun httpRedirectCapRemainsTenManualHops() {
         val h = host()
         var requests = 0

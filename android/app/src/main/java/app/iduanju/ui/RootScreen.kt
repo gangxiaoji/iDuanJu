@@ -219,6 +219,11 @@ fun RootScreen(initialRoute: String? = null) {
             }
             tab = tabRoutes.indexOf(nav.currentBackStackEntry?.destination?.route).takeIf { it >= 0 } ?: i
         }
+        val onSelectTabFromDock: (Int) -> Unit = { i ->
+            if (tabRoutes.getOrNull(i) == "home") app.iduanju.ui.home.HomeAdultAccess.state.recordHomeTap(android.os.SystemClock.elapsedRealtime())
+            else app.iduanju.ui.home.HomeAdultAccess.state.interruptSequence()
+            onSelectTab(i)
+        }
 
         // "home/<source>" (我的 → Telegram 频道 / 漫画) switches to the 首页 tab and shows that source page.
         val navigate: (String) -> Unit = { r ->
@@ -273,7 +278,7 @@ fun RootScreen(initialRoute: String? = null) {
                             GlassNavigationRail(
                                 selected = tab,
                                 items = navItems,
-                                onSelect = onSelectTab,
+                                onSelect = onSelectTabFromDock,
                                 backdrop = null,
                                 onSearch = { nav.navigate("search") },
                                 searchIcon = { on -> YMTabIcon(YMTabGlyph.SEARCH, size = 20.dp, active = on) },
@@ -347,9 +352,9 @@ fun RootScreen(initialRoute: String? = null) {
                             composable("home") {
                                 CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                                     HomeScreen(
-                                        onOpenDetail = { nav.navigate(Routes.detail(it)) },
+                                        onOpenDetail = { sid, origin -> nav.navigate(Routes.detail(sid, origin)) },
                                         onSearch = { nav.navigate("search") },
-                                        onPlay = { nav.navigate(Routes.player(it, 0)) },
+                                        onPlay = { sid, origin -> nav.navigate(Routes.player(sid, 0, origin)) },
                                         onOpenManga = { nav.navigate("manga/" + android.net.Uri.encode(it)) },
                                         onImmersiveChanged = { novelImmersive = it },
                                     )
@@ -557,13 +562,20 @@ fun RootScreen(initialRoute: String? = null) {
                                 app.iduanju.ui.category.BoardScreen(spec, onBack = { nav.popBackStack() }, onOpenDetail = { nav.navigate(Routes.detail(it)) })
                             }
                         }
-                        composable("detail/{sid}", arguments = listOf(navArgument("sid") { type = NavType.StringType })) { e ->
+                        composable("detail/{sid}?folderId={folderId}&folderAdult={folderAdult}", arguments = listOf(
+                            navArgument("sid") { type = NavType.StringType },
+                            navArgument("folderId") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("folderAdult") { type = NavType.BoolType; defaultValue = false },
+                        )) { e ->
                             val sid = e.arguments!!.getString("sid")!!
+                            val folderId = e.arguments?.getString("folderId").orEmpty()
+                            val origin = folderId.takeIf { it.isNotBlank() }?.let { app.iduanju.data.HomeFolderPlaybackOrigin(it, e.arguments?.getBoolean("folderAdult") == true) }
                             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                                 DetailScreen(
                                     seriesId = sid,
                                     onBack = { nav.popBackStack() },
-                                    onOpenSeries = { nav.navigate(Routes.detail(it)) },
+                                    onOpenSeries = { nav.navigate(Routes.detail(it, origin)) },
+                                    homeFolderOrigin = origin,
                                 )
                             }
                         }
@@ -572,21 +584,26 @@ fun RootScreen(initialRoute: String? = null) {
                         composable("mangaRead/{id}/{i}/{p}", arguments = listOf(navArgument("i") { type = NavType.IntType }, navArgument("p") { type = NavType.IntType })) { e ->
                             app.iduanju.manga.MangaReaderScreen(e.arguments!!.getString("id")!!, e.arguments!!.getInt("i"), e.arguments!!.getInt("p"), onBack = { nav.popBackStack() }) }
                         composable(
-                            "player/{sid}/{ep}",
+                            "player/{sid}/{ep}?folderId={folderId}&folderAdult={folderAdult}",
                             arguments = listOf(
                                 navArgument("sid") { type = NavType.StringType },
                                 navArgument("ep") { type = NavType.IntType },
+                                navArgument("folderId") { type = NavType.StringType; defaultValue = "" },
+                                navArgument("folderAdult") { type = NavType.BoolType; defaultValue = false },
                             ),
                             enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(if (reduceMotion) Motion.REDUCED_FADE else 180)) },
                             exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(if (reduceMotion) Motion.REDUCED_FADE else 160)) },
                             popEnterTransition = { androidx.compose.animation.EnterTransition.None },
                             popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(if (reduceMotion) Motion.REDUCED_FADE else 160)) },
                         ) { e ->
+                            val folderId = e.arguments?.getString("folderId").orEmpty()
+                            val origin = folderId.takeIf { it.isNotBlank() }?.let { app.iduanju.data.HomeFolderPlaybackOrigin(it, e.arguments?.getBoolean("folderAdult") == true) }
                             PlayerScreen(
                                 seriesId = e.arguments!!.getString("sid")!!,
                                 startEp = e.arguments!!.getInt("ep"),
                                 onBack = { nav.popBackStack() },
-                                onSwitchSeries = { sid -> nav.navigate(Routes.player(sid, 0)) { popUpTo("player/{sid}/{ep}") { inclusive = true } } },
+                                onSwitchSeries = { sid -> nav.navigate(Routes.player(sid, 0, origin)) { popUpTo("player/{sid}/{ep}?folderId={folderId}&folderAdult={folderAdult}") { inclusive = true } } },
+                                homeFolderOrigin = origin,
                             )
                         }
                     }
@@ -631,7 +648,7 @@ fun RootScreen(initialRoute: String? = null) {
                             SwipeableGlassTabBar(
                                 selected = tab,
                                 items = navItems,
-                                onSelect = onSelectTab,
+                                onSelect = onSelectTabFromDock,
                             )
                         }
                     }

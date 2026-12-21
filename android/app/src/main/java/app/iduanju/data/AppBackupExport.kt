@@ -290,7 +290,7 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
 
     // Progress + LWW deletion tombstones
     val progArr = JSONArray()
-    app.library.history.forEach { p ->
+    app.library.exportHistoryWithAdults().forEach { p ->
         progArr.put(JSONObject()
             .put("sid", LibraryStore.normalizePortableSid(p.seriesId))
             .put("title", p.title)
@@ -301,7 +301,9 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
             .put("dur", p.duration)
             .put("updatedAtMs", p.updatedAt)
             .put("epTitle", p.episodeTitle)
-            .put("epGroup", p.episodeGroup))
+            .put("epGroup", p.episodeGroup)
+            .put("homeGroupId", p.homeGroupId)
+            .put("homeGroupAdult", p.homeGroupAdult))
     }
     out.put("progress", progArr)
     out.put("progressMeta", app.library.watchHistoryMeta().toJSON())
@@ -602,17 +604,7 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
         put("homeOrder", JSONArray(st.homeOrder))
         put("homeHidden", JSONArray(st.homeHidden.sorted()))
         if (st.homeFolders.isNotEmpty()) {
-            val fArr = JSONArray()
-            for (f in st.homeFolders) {
-                fArr.put(JSONObject()
-                    .put("id", f.id)
-                    .put("name", f.name)
-                    .put("icon", f.icon)
-                    .put("sourceKeys", JSONArray(f.sourceKeys))
-                    .put("lastActiveKey", f.lastActiveKey ?: "")
-                    .put("locked", f.locked))
-            }
-            put("homeFolders", fArr)
+            put("homeFolders", SettingsStore.homeFoldersToJson(st.homeFolders))
         }
         val aObj = JSONObject()
         st.homeAliases.forEach { (k, v) -> aObj.put(k, v) }
@@ -639,6 +631,8 @@ private fun AppBackup.buildPortable(ctx: Context, app: IdjApp): JSONObject {
 internal fun AppBackup.shouldBackupPrefKey(prefName: String, key: String): Boolean {
     // WebDAV credentials never leave device; Hongguo auth syncs cleanly via `portable.hongguoAccount`.
     if (key.startsWith("stv.hg.web.") || key.startsWith("hg.web.") || key.startsWith("stv.webdav.") || key.startsWith("webdav.")) return false
+    // Adult-folder records and tombstones travel only in the portable progress section, where folder-level merges apply.
+    if (prefName == "library" && (key == "adultHistoryFolders" || key.startsWith("adultHistory.") || key.startsWith("adultHistoryMeta."))) return false
     // 设备 ID、引导页、更新检查、缓存等只属于本机，不导出也不导入
     if (SyncPrefKeys.isDeviceLocal(prefName, key)) return false
     // Legado sources are exported separately in `legadoSourcesBase64` to avoid duplicating multi-MB blobs.

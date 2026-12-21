@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.components.*
+import app.iduanju.ui.home.clearVisibleHomeHistory
+import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.profile.SubPage
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -68,6 +70,7 @@ fun LibraryListScreen(
     val favItems by remember {
         derivedStateOf { lib.favorites.entries.sortedByDescending { it.value.third }.map { Triple(it.key, it.value.first, it.value.second) } }
     }
+    val historyItems by remember { derivedStateOf { lib.visibleHomeHistory() } }
     LaunchedEffect(favItems.size) {
         if (favItems.isEmpty() && editing) {
             editing = false
@@ -82,7 +85,7 @@ fun LibraryListScreen(
         onDismissRequest = { confirmClear = false },
         title = if (fav) "清空全部收藏？" else "清空全部观看记录？",
         message = if (fav) "将移出全部 ${lib.favorites.size} 部已收藏作品，观看历史不受影响。" else "只删除本机的观看进度，收藏不受影响。",
-        confirmText = if (fav) "清空 ${lib.favorites.size} 部收藏" else "清空 ${lib.history.size} 条记录",
+        confirmText = if (fav) "清空 ${lib.favorites.size} 部收藏" else "清空 ${historyItems.size} 条记录",
         destructive = true,
         onConfirm = {
             if (fav) {
@@ -91,7 +94,7 @@ fun LibraryListScreen(
                 selected.clear()
                 GlassToast.show("已清空我的收藏")
             } else {
-                lib.clearHistory()
+                lib.clearVisibleHomeHistory()
             }
             confirmClear = false
         },
@@ -107,7 +110,7 @@ fun LibraryListScreen(
                     editing = !editing
                     if (!editing) selected.clear()
                 }
-            } else if (!fav && lib.history.isNotEmpty()) {
+            } else if (!fav && historyItems.isNotEmpty()) {
                 GlassTextButton("清空") { confirmClear = true }
             }
         },
@@ -200,8 +203,7 @@ fun LibraryListScreen(
                 }
             }
         } else {
-            val items by remember { derivedStateOf { lib.continueWatching } }
-            if (items.isEmpty()) EmptyState("还没有观看记录", Modifier.padding(top = top + 80.dp), icon = Icons.Outlined.Schedule)
+            if (historyItems.isEmpty()) EmptyState("还没有观看记录", Modifier.padding(top = top + 80.dp), icon = Icons.Outlined.Schedule)
             else LazyVerticalGrid(
                 GridCells.Fixed(LocalLayoutMetrics.current.listCols),
                 Modifier.fillMaxSize(),
@@ -210,11 +212,11 @@ fun LibraryListScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(items, key = { it.seriesId }, contentType = { "history" }) { p ->
+                items(historyItems, key = { "${it.homeGroupId}:${it.seriesId}" }, contentType = { "history" }) { p ->
                     HistoryRow(
                         p,
                         onOpenDetail,
-                        { lib.removeProgress(it) },
+                        { lib.removeProgress(p) },
                         Modifier.animateItem(
                             fadeInSpec = tween(if (reduceMotion) Motion.REDUCED_FADE else Motion.MEDIUM, easing = Motion.ContinuityEase),
                             fadeOutSpec = tween(if (reduceMotion) Motion.REDUCED_FADE else Motion.SHORT, easing = Motion.ContinuityEase),
@@ -294,7 +296,7 @@ internal fun FavoriteManageCell(
 }
 
 @Composable
-private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (String) -> Unit, modifier: Modifier) {
+private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (WatchProgress) -> Unit, modifier: Modifier) {
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -312,10 +314,10 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (St
                 Text("${p.resumeLabel} · ${s / 60}:${"%02d".format(s % 60)}", color = c.secondary, fontSize = 12.sp)
                 GlassProgressBar({ p.fraction }, height = 4.dp)
             }
-            PlainIconButton(Icons.Rounded.Close, "删除观看记录", tint = c.secondary, iconSize = 18.dp) { onRemove(p.seriesId) }
+            PlainIconButton(Icons.Rounded.Close, "删除观看记录", tint = c.secondary, iconSize = 18.dp) { onRemove(p) }
         }
         GlassMenu(menu, { menu = false }) {
-            GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true, staggerIndex = 0) { menu = false; onRemove(p.seriesId) }
+            GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true, staggerIndex = 0) { menu = false; onRemove(p) }
         }
     }
 }

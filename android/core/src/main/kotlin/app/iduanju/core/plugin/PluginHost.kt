@@ -571,13 +571,19 @@ class PluginHost(
                     log("✕ 跳转被拦截 ${url.host} → ${next.host} · ${e.message}")
                     throw e
                 }
-                if (!sameOrigin(url, checkedNext)) {
+                val crossOrigin = !sameOrigin(url, checkedNext)
+                val dropsBody = status == 303 || ((status == 301 || status == 302) && m == "POST")
+                val requestHasBody = bd != null || m == "POST" || m == "PUT" || m == "PATCH"
+                if (crossOrigin && requestHasBody && !dropsBody) {
+                    throw PluginException("E_NETWORK", "跨源重定向不重放请求体")
+                }
+                if (crossOrigin) {
                     stripRedirectCredentialHeaders(headers)
                     pendingExtraCookies.remove()
                 }
                 url = checkedNext
                 hops++
-                if (status == 303 || ((status == 301 || status == 302) && m == "POST")) { m = "GET"; bd = null }
+                if (dropsBody) { m = "GET"; bd = null }
                 continue
             }
             val text = if (respType != "base64") decodeText(data, hdrs["content-type"]) else null

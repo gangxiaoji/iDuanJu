@@ -39,6 +39,8 @@ import app.iduanju.ui.tv.focus.TvPage
 import app.iduanju.ui.tv.focus.TvPageShell
 import app.iduanju.ui.tv.formatSeconds
 import app.iduanju.ui.tv.theme.TvDimens
+import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.visibleHistoryForHome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -171,11 +173,13 @@ private fun stamp(timestamp: Long): String {
 @Composable
 private fun PulledSection(pulled: List<app.iduanju.data.WatchProgress>) {
     val navigate = LocalTvNavigate.current
-    if (pulled.isEmpty()) return
+    val adultUnlocked = HomeAdultAccess.state.unlocked
+    val visiblePulled = remember(pulled, adultUnlocked) { visibleHistoryForHome(pulled, adultUnlocked) }
+    if (visiblePulled.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(TvDimens.spaceSm)) {
         Text("最近一次从云端合并", color = IdjThemeColors.secondary, fontSize = TvDimens.textMeta, fontWeight = FontWeight.SemiBold)
         TvListGroup {
-            pulled.take(PULLED_LIMIT).forEach { p ->
+            visiblePulled.take(PULLED_LIMIT).forEach { p ->
                 TvListRow(key = "sync:pulled:${p.seriesId}", title = "《${p.title}》", subtitle = "看到第 ${p.episodeNumber} 集 · ${formatSeconds(p.seconds)}", icon = TvIcon.CloudDownload,
                     onClick = { navigate(app.iduanju.ui.Routes.resume(p)) }, trailing = { Text("接着看", color = IdjThemeColors.accent, fontSize = TvDimens.textMeta, modifier = Modifier.padding(end = TvDimens.spaceXs)); TvIconView(TvIcon.Play, tint = IdjThemeColors.accent) })
             }

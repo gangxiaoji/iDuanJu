@@ -36,8 +36,10 @@ internal sealed interface HomeTopEntry {
 
 internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableHomePages()): List<HomeTopEntry> {
     val settings = IdjApp.instance.settings
+    val adultUnlocked = HomeAdultAccess.state.unlocked
     val byKey = allManageable.associateBy { it.key }
     val claimed = HashSet<String>()
+    val lockedAdultKeys = settings.homeFolders.asSequence().filter { it.adult && !adultUnlocked }.flatMap { it.sourceKeys.asSequence() }.toSet()
     val validFolders = LinkedHashMap<String, Pair<app.iduanju.data.HomeFolder, List<HomePageRef>>>()
 
     for (f in settings.homeFolders) {
@@ -45,6 +47,7 @@ internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableH
             val p = byKey[k]
             if (p != null && claimed.add(k)) p else null
         }
+        if (f.adult && !adultUnlocked) continue
         if (members.isNotEmpty()) {
             validFolders[f.id] = f to members
         }
@@ -74,8 +77,10 @@ internal fun homeTopBarEntries(allManageable: List<HomePageRef> = allManageableH
             byKey[tok]?.let { out += HomeTopEntry.Source(it) }
         }
     }
-    if (out.isEmpty() && allManageable.isNotEmpty()) {
-        out += HomeTopEntry.Source(allManageable.first())
+    if (out.isEmpty()) {
+        val safe = allManageable.firstOrNull { it.key !in lockedAdultKeys && !settings.isHiddenOnHome(it.key) }
+            ?: HomePageRef(LOCKED_ADULT_HOME_PAGE_KEY, "内容已隐藏", "empty-plugins", HomePageKind.FEATURE)
+        out += HomeTopEntry.Source(safe)
     }
     return out
 }
@@ -119,7 +124,11 @@ internal fun homePages(): List<HomePageRef> {
             }
         }
     }
-    return flat.ifEmpty { all.take(1) }
+    if (flat.isNotEmpty()) return flat
+    val lockedAdultKeys = settings.homeFolders.asSequence().filter { it.adult && !HomeAdultAccess.state.unlocked }
+        .flatMap { it.sourceKeys.asSequence() }.toSet()
+    return listOf(all.firstOrNull { it.key !in lockedAdultKeys && !settings.isHiddenOnHome(it.key) }
+        ?: HomePageRef(LOCKED_ADULT_HOME_PAGE_KEY, "内容已隐藏", "empty-plugins", HomePageKind.FEATURE))
 }
 
 internal sealed interface PluginSubTab {

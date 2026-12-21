@@ -129,7 +129,7 @@ import kotlinx.coroutines.withContext
 
 
 @Composable
-internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit) {
+internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val subs = remember(source) { source.subs() }
     if (subs.isEmpty()) { EmptyState("「${source.label}」Android 版尚未移植", Modifier.padding(top = 80.dp)); return }
     val tab = subs.getOrNull(HomeSubSel.map[source.label] ?: 0) ?: subs.first()
@@ -148,7 +148,14 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit) {
     }
     val metrics = LocalLayoutMetrics.current
     val library = IdjApp.instance.library
-    val watching by remember { derivedStateOf { library.continueWatching.take(10) } }
+    val adultUnlocked = HomeAdultAccess.state.unlocked
+    val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
+    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
+        derivedStateOf {
+            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked).take(10)
+            else library.visibleHistory(adultIds, adultUnlocked).take(10)
+        }
+    }
     val scope = rememberCoroutineScope()
     var refreshing by remember(tab) { mutableStateOf(false) }
     GlassPullToRefresh(refreshing, {
@@ -170,7 +177,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit) {
 
 /** Native editorial home layout for plugins: SegmentedTabs + PosterHero + ContinueRow + BoardShelf + optional 剧星榜. */
 @Composable
-internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, onOpen: (String) -> Unit) {
+internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val feed: HomeFeedState = viewModel()
     val cats = PluginEditorialCache.categories[p.id]
     var bootstrapped by remember(p.id) { mutableStateOf(cats != null) }
@@ -207,7 +214,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         return
     }
     if (tabs.isEmpty()) {
-        PluginFeedPage(p, onOpen, isPrimary = isPrimary)
+        PluginFeedPage(p, onOpen, isPrimary = isPrimary, homeFolder = homeFolder)
         return
     }
 
@@ -241,7 +248,14 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     LaunchedEffect(p.id, active.id, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
     val metrics = LocalLayoutMetrics.current
     val library = IdjApp.instance.library
-    val watching by remember { derivedStateOf { library.continueWatching.take(10) } }
+    val adultUnlocked = HomeAdultAccess.state.unlocked
+    val adultIds = adultHomeFolderIds(IdjApp.instance.settings.homeFolders)
+    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds) {
+        derivedStateOf {
+            if (homeFolder != null) library.historyForFolder(homeFolder.id, homeFolder.adult, adultUnlocked).take(10)
+            else library.visibleHistory(adultIds, adultUnlocked).take(10)
+        }
+    }
     var refreshing by remember(p.id, active.id) { mutableStateOf(false) }
 
     GlassPullToRefresh(refreshing, {
@@ -696,7 +710,7 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 Box(Modifier.fillMaxHeight().fillMaxWidth(p.fraction.coerceIn(0.04f, 1f)).background(c.accent))
             }
             GlassMenu(menu, { menu = false }) {
-                GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true) { menu = false; IdjApp.instance.library.removeProgress(p.seriesId) }
+                GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true) { menu = false; IdjApp.instance.library.removeProgress(p) }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -729,7 +743,7 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             }
         }
         GlassMenu(menu, { menu = false }) {
-            GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true) { menu = false; IdjApp.instance.library.removeProgress(p.seriesId) }
+            GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true) { menu = false; IdjApp.instance.library.removeProgress(p) }
         }
     }
 }

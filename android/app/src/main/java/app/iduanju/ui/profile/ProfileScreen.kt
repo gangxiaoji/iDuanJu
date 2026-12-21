@@ -34,6 +34,7 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.rootBottomInset
+import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.theme.IdjDarkColors
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -120,7 +121,8 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         }
     }
 
-    val watching by remember { derivedStateOf { lib.continueWatching.take(10) } }
+    val historyItems by remember { derivedStateOf { lib.visibleHomeHistory() } }
+    val watching by remember { derivedStateOf { historyItems.take(10) } }
     val favorites by remember {
         derivedStateOf { lib.favorites.entries.sortedByDescending { it.value.third }.take(6).map { FavoriteItem(it.key, it.value.first, it.value.second) } }
     }
@@ -168,7 +170,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
 
     val libraryGroupBlock: @Composable () -> Unit = {
         GroupItem {
-            LinkRow("观看历史", ProfileIcons.history, trailing = lib.history.size.takeIf { it > 0 }?.toString()) { go("library/history") }
+            LinkRow("观看历史", ProfileIcons.history, trailing = historyItems.size.takeIf { it > 0 }?.toString()) { go("library/history") }
             RowDivider()
             LinkRow("剧星榜", ProfileIcons.star) { go("actorRank") }
             RowDivider()

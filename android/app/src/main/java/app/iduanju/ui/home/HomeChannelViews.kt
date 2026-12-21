@@ -1251,6 +1251,7 @@ internal fun HomeFolderEditorDialog(
     var name by remember { mutableStateOf(initialFolder?.name ?: "") }
     var icon by remember { mutableStateOf(initialFolder?.icon ?: "folder") }
     var locked by remember { mutableStateOf(initialFolder?.locked ?: false) }
+    var adult by remember { mutableStateOf(initialFolder?.adult ?: false) }
     val selectedKeys = remember {
         mutableStateListOf<String>().apply {
             if (initialFolder != null) addAll(initialFolder.sourceKeys)
@@ -1288,6 +1289,19 @@ internal fun HomeFolderEditorDialog(
                 Text(if (locked) "隐私锁: 开" else "隐私锁: 关", color = if (locked) c.accent else c.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (adult) c.accentSoft else c.card)
+                .clickable { adult = !adult }.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (adult) "☑" else "□", color = if (adult) c.accent else c.tertiary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Column {
+                Text("18+ 内容文件夹", color = if (adult) c.accent else c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("仅勾选后才启用首页五连击门禁", color = c.secondary, fontSize = 11.sp)
+            }
+        }
         if (candidates.size > 6) {
             Spacer(Modifier.height(8.dp))
             GlassTextField(filterQ, { filterQ = it }, placeholder = "搜索片源…")
@@ -1323,6 +1337,7 @@ internal fun HomeFolderEditorDialog(
                         sourceKeys = selectedKeys.toList(),
                         lastActiveKey = initialFolder?.lastActiveKey ?: selectedKeys.firstOrNull(),
                         locked = locked,
+                        adult = adult,
                     )
                 )
             }
@@ -1444,4 +1459,3 @@ private fun ChannelTab(
         }
     }
 }
-
