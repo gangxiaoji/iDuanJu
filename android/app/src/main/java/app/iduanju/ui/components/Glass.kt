@@ -27,6 +27,9 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -307,9 +310,10 @@ fun GlassTabBar(
     // The morphed dock never grabs focus / pops the keyboard by itself; tapping its capsule enters typing mode.
     LaunchedEffect(searchSelected) { if (!searchSelected) focusManager.clearFocus() }
 
+    val dense = items.size >= 6
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(
-            Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = if (dense) 10.dp else 16.dp),
         ) {
             val gap = 10.dp
             val circleSize = 58.dp
@@ -335,12 +339,12 @@ fun GlassTabBar(
                                 Modifier.clickable {
                                     focusManager.clearFocus()
                                     onCloseSearch()
-                                }
+                                }.semantics { contentDescription = "关闭搜索" }
                             } else {
                                 Modifier
                             },
                         )
-                        .padding(if (t < 0.5f) 5.dp else 0.dp),
+                        .padding(if (t < 0.5f) (if (dense) 4.dp else 5.dp) else 0.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (t < 0.5f) {
@@ -364,7 +368,8 @@ fun GlassTabBar(
                                                 else -> Modifier.clip(PillShape)
                                             },
                                         )
-                                        .clickable { onSelect(i) },
+                                        .clickable { onSelect(i) }
+                                        .semantics { contentDescription = label; this.selected = on },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -373,9 +378,10 @@ fun GlassTabBar(
                                         Text(
                                             label,
                                             color = if (on) c.text else c.secondary,
-                                            fontSize = 11.sp,
+                                            fontSize = if (dense) 10.sp else 11.sp,
                                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -402,7 +408,7 @@ fun GlassTabBar(
                             .glassSurface(shape = PillShape, backdrop = backdrop, shadowRadius = 18.dp, activeOverlay = if (searchSelected) c.accent.copy(alpha = if (c.dark) 0.06f else 0.04f) else Color.Transparent)
                             .clickable {
                                 if (!searchSelected) onSearch?.invoke() else searchDockState?.isTyping = true
-                            },
+                            }.semantics { contentDescription = "搜索" },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (t < 0.38f && !searchSelected) {
@@ -512,7 +518,8 @@ fun GlassNavigationRail(
                         .fillMaxWidth()
                         .height(54.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onSelect(i) },
+                        .clickable { onSelect(i) }
+                        .semantics { contentDescription = label; this.selected = on },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -533,6 +540,8 @@ fun GlassNavigationRail(
                         fontSize = 10.sp,
                         lineHeight = 12.sp,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
                     )
                 }
