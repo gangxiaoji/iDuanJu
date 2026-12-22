@@ -14,11 +14,11 @@ data class HomeFolder(
     val locked: Boolean = false,
     /** Set only by an explicit checkbox in the folder editor; absent legacy fields default to false. */
     val adult: Boolean = false,
-    /** Only keys explicitly selected in the current source picker may classify unassigned history. */
+    /** Keys explicitly selected or safely migrated from uniquely-owned adult-folder membership. */
     val confirmedSourceKeys: List<String> = emptyList(),
 )
 
-/** Upgrade adult folders created before source confirmation was persisted, without guessing shared ownership. */
+/** Treat uniquely-owned sources in an adult folder as legacy-history scope; leave shared ownership ambiguous. */
 internal fun confirmUniqueAdultFolderSourceKeys(
     folders: List<HomeFolder>,
     onlyFolderIds: Set<String>? = null,
@@ -453,7 +453,7 @@ class SettingsStore(ctx: Context) {
                 )
             }
         }
-        val savedFolders = if (!currentFolder.adult && updated.adult) {
+        val savedFolders = if (updated.adult) {
             confirmUniqueAdultFolderSourceKeys(next, setOf(updated.id))
         } else next
         homeFolders = savedFolders
@@ -474,9 +474,11 @@ class SettingsStore(ctx: Context) {
                 lastActiveKey = f.lastActiveKey?.let(::normalizeHomeKey)?.takeIf { it in keys } ?: keys.first(),
             )
         }
+        // Old sync snapshots may carry an explicit empty confirmation array; migrate only unique adult-folder sources.
+        val migrated = confirmUniqueAdultFolderSourceKeys(normalized)
         // 空列表也照写：同步结果里没有文件夹即表示全部删除
-        homeFolders = normalized
-        writeFolders(normalized)
+        homeFolders = migrated
+        writeFolders(migrated)
     }
 
     @Synchronized
@@ -602,12 +604,13 @@ class SettingsStore(ctx: Context) {
 
     private fun readFolders(): List<HomeFolder> = runCatching {
         val raw = org.json.JSONArray(sp.getString(KEY_HOME_FOLDERS, "[]") ?: "[]")
-        val parsed = parseHomeFolders(raw)
+        val parsed = parseHomeFoldersWithoutMigration(raw)
+        val migrated = confirmUniqueAdultFolderSourceKeys(parsed)
         val hasLegacyAdultFolder = (0 until raw.length()).any { index ->
             raw.optJSONObject(index)?.let { it.optBoolean("adult", false) && !it.has("confirmedSourceKeys") } == true
         }
-        if (hasLegacyAdultFolder) writeFolders(parsed)
-        parsed
+        if (hasLegacyAdultFolder || migrated != parsed) writeFolders(migrated)
+        migrated
     }.getOrDefault(emptyList())
 
     private fun writeFolders(list: List<HomeFolder>) {
@@ -673,38 +676,34 @@ class SettingsStore(ctx: Context) {
             return "plugin:$t"
         }
 
-        internal fun parseHomeFolders(arr: org.json.JSONArray): List<HomeFolder> {
-            val legacyAdultFolderIds = mutableSetOf<String>()
-            val parsed = buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").trim()
-                    val name = o.optString("name").trim()
-                    if (id.isEmpty() || name.isEmpty()) continue
-                    val keys = o.optJSONArray("sourceKeys")?.let { sourceKeys ->
-                        (0 until sourceKeys.length()).mapNotNull { sourceKeys.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }.distinct()
-                    }.orEmpty()
-                    if (keys.isEmpty()) continue
-                    val last = o.optString("lastActiveKey").takeIf(String::isNotBlank)?.let(::normalizeHomeKey)
-                    val adult = o.optBoolean("adult", false)
-                    if (adult && !o.has("confirmedSourceKeys")) legacyAdultFolderIds += id
-                    add(HomeFolder(
-                        id = id,
-                        name = name,
-                        icon = o.optString("icon", "folder").ifBlank { "folder" },
-                        sourceKeys = keys,
-                        lastActiveKey = last ?: keys.first(),
-                        locked = o.optBoolean("locked", false),
-                        adult = adult,
-                        confirmedSourceKeys = o.optJSONArray("confirmedSourceKeys")?.let { confirmed ->
-                            (0 until confirmed.length()).mapNotNull { confirmed.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }
-                                .filter { it in keys }.distinct()
-                        }.orEmpty(),
-                    ))
-                }
+        internal fun parseHomeFolders(arr: org.json.JSONArray): List<HomeFolder> =
+            confirmUniqueAdultFolderSourceKeys(parseHomeFoldersWithoutMigration(arr))
+
+        internal fun parseHomeFoldersWithoutMigration(arr: org.json.JSONArray): List<HomeFolder> = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                val name = o.optString("name").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val keys = o.optJSONArray("sourceKeys")?.let { sourceKeys ->
+                    (0 until sourceKeys.length()).mapNotNull { sourceKeys.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }.distinct()
+                }.orEmpty()
+                if (keys.isEmpty()) continue
+                val last = o.optString("lastActiveKey").takeIf(String::isNotBlank)?.let(::normalizeHomeKey)
+                add(HomeFolder(
+                    id = id,
+                    name = name,
+                    icon = o.optString("icon", "folder").ifBlank { "folder" },
+                    sourceKeys = keys,
+                    lastActiveKey = last ?: keys.first(),
+                    locked = o.optBoolean("locked", false),
+                    adult = o.optBoolean("adult", false),
+                    confirmedSourceKeys = o.optJSONArray("confirmedSourceKeys")?.let { confirmed ->
+                        (0 until confirmed.length()).mapNotNull { confirmed.optString(it).takeIf(String::isNotBlank)?.let(::normalizeHomeKey) }
+                            .filter { it in keys }.distinct()
+                    }.orEmpty(),
+                ))
             }
-            return if (legacyAdultFolderIds.isEmpty()) parsed
-            else confirmUniqueAdultFolderSourceKeys(parsed, legacyAdultFolderIds)
         }
 
         internal fun homeFoldersToJson(folders: List<HomeFolder>): org.json.JSONArray = org.json.JSONArray().apply {

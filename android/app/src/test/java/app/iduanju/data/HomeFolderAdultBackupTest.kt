@@ -53,19 +53,21 @@ class HomeFolderAdultBackupTest {
     }
 
     @Test
-    fun onlyLegacyAdultFoldersMissingConfirmationFieldAreMigrated() {
+    fun adultFolderWithMissingEmptyOrPartialConfirmationMigratesOnlyUniqueSources() {
         val folders = SettingsStore.parseHomeFolders(
             JSONArray(
                 """[
                     {"id":"legacy-adult","name":"旧18+","sourceKeys":["plugin:unique","plugin:shared"],"adult":true},
                     {"id":"ordinary","name":"普通","sourceKeys":["plugin:shared"]},
-                    {"id":"explicit-empty","name":"未确认18+","sourceKeys":["plugin:explicit-empty"],"adult":true,"confirmedSourceKeys":[]}
+                    {"id":"explicit-empty","name":"未确认18+","sourceKeys":["plugin:explicit-empty"],"adult":true,"confirmedSourceKeys":[]},
+                    {"id":"partial","name":"部分确认18+","sourceKeys":["plugin:confirmed","plugin:legacy"],"adult":true,"confirmedSourceKeys":["plugin:confirmed"]}
                 ]""",
             ),
         )
 
         assertEquals(listOf("plugin:unique"), folders.single { it.id == "legacy-adult" }.confirmedSourceKeys)
-        assertTrue(folders.single { it.id == "explicit-empty" }.confirmedSourceKeys.isEmpty())
+        assertEquals(listOf("plugin:explicit-empty"), folders.single { it.id == "explicit-empty" }.confirmedSourceKeys)
+        assertEquals(listOf("plugin:confirmed", "plugin:legacy"), folders.single { it.id == "partial" }.confirmedSourceKeys)
         assertTrue(folders.single { it.id == "ordinary" }.confirmedSourceKeys.isEmpty())
     }
 

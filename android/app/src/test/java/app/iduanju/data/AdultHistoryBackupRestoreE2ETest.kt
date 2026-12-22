@@ -306,6 +306,47 @@ class AdultHistoryBackupRestoreE2ETest {
     }
 
     @Test
+    fun persistedAdultFolderWithExplicitEmptyConfirmationHidesLegacyPluginHistory() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val pluginIds = listOf(
+            "com.idj.bundled.51duanju",
+            "com.idj.ext.chengguo",
+            "com.idj.ext.dsd",
+        )
+        val folderId = "legacy-plugin-adult-${System.nanoTime()}"
+        val sourceKeys = pluginIds.map { "plugin:$it" }
+        val folder = HomeFolder(
+            id = folderId,
+            name = "旧 key 迁移回归",
+            sourceKeys = sourceKeys,
+            adult = true,
+            confirmedSourceKeys = emptyList(),
+        )
+        val rows = pluginIds.mapIndexed { index, pluginId ->
+            progress(PluginVideo.sid(pluginId, "legacy-series-$index"), "", updatedAt = 920L + index)
+                .copy(homeGroupAdult = false)
+        }
+        rows.forEach(app.library::record)
+
+        // This matches an older build that persisted the new field as [] before migration ran.
+        val savedFolders = SettingsStore.homeFoldersToJson(app.settings.homeFolders + folder)
+        app.getSharedPreferences("idj", Context.MODE_PRIVATE).edit()
+            .putString(SettingsStore.KEY_HOME_FOLDERS, savedFolders.toString())
+            .commit()
+        app.settings.reloadFromPrefs()
+
+        val migrated = app.settings.homeFolders.single { it.id == folderId }
+        assertEquals(sourceKeys, migrated.confirmedSourceKeys)
+        val adultIds = adultHomeFolderIds(app.settings.homeFolders)
+        val adultSources = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        val visible = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSources)
+        rows.forEach { row ->
+            assertNull("legacy history should be hidden for ${row.seriesId}", visible.firstOrNull { it.seriesId == row.seriesId })
+            assertNotNull("filtering must preserve stored history", app.library.history.firstOrNull { it.seriesId == row.seriesId })
+        }
+    }
+
+    @Test
     fun markingAnExistingFolderAdultConfirmsItsUniqueSourcesImmediately() {
         val app = RuntimeEnvironment.getApplication() as IdjApp
         val siteKey = "legacy-adult-toggle-${System.nanoTime()}"
