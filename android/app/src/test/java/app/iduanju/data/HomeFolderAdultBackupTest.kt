@@ -37,6 +37,54 @@ class HomeFolderAdultBackupTest {
     }
 
     @Test
+    fun legacyAdultFolderConfirmsOnlySourcesWithOneCurrentOwner() {
+        val unique = "cms:unique-source"
+        val shared = "plugin:shared-source"
+        val folders = listOf(
+            HomeFolder(id = "adult", name = "18+", sourceKeys = listOf(unique, shared), adult = true),
+            HomeFolder(id = "ordinary", name = "普通", sourceKeys = listOf(shared, "plugin:ordinary-source")),
+        )
+
+        val migrated = confirmUniqueAdultFolderSourceKeys(folders)
+
+        assertEquals(listOf(unique), migrated.first().confirmedSourceKeys)
+        assertTrue(migrated.last().confirmedSourceKeys.isEmpty())
+        assertFalse(migrated.last().adult)
+    }
+
+    @Test
+    fun onlyLegacyAdultFoldersMissingConfirmationFieldAreMigrated() {
+        val folders = SettingsStore.parseHomeFolders(
+            JSONArray(
+                """[
+                    {"id":"legacy-adult","name":"旧18+","sourceKeys":["plugin:unique","plugin:shared"],"adult":true},
+                    {"id":"ordinary","name":"普通","sourceKeys":["plugin:shared"]},
+                    {"id":"explicit-empty","name":"未确认18+","sourceKeys":["plugin:explicit-empty"],"adult":true,"confirmedSourceKeys":[]}
+                ]""",
+            ),
+        )
+
+        assertEquals(listOf("plugin:unique"), folders.single { it.id == "legacy-adult" }.confirmedSourceKeys)
+        assertTrue(folders.single { it.id == "explicit-empty" }.confirmedSourceKeys.isEmpty())
+        assertTrue(folders.single { it.id == "ordinary" }.confirmedSourceKeys.isEmpty())
+    }
+
+    @Test
+    fun markingOneFolderAdultDoesNotConfirmOtherAdultFolders() {
+        val unique = "plugin:unique"
+        val alreadyAdult = HomeFolder(id = "already-adult", name = "旧18+", sourceKeys = listOf(unique), adult = true)
+        val newlyAdult = HomeFolder(id = "new-adult", name = "新18+", sourceKeys = listOf("plugin:new"), adult = true)
+
+        val confirmed = confirmUniqueAdultFolderSourceKeys(
+            listOf(alreadyAdult, newlyAdult),
+            onlyFolderIds = setOf("new-adult"),
+        )
+
+        assertTrue(confirmed.first().confirmedSourceKeys.isEmpty())
+        assertEquals(listOf("plugin:new"), confirmed.last().confirmedSourceKeys)
+    }
+
+    @Test
     fun explicitAdultFolderMarkerSurvivesPortableBackupRoundTrip() {
         val folders = listOf(
             HomeFolder(

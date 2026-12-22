@@ -268,6 +268,67 @@ class AdultHistoryBackupRestoreE2ETest {
     }
 
     @Test
+    fun persistedLegacyAdultFolderMigratesAndHidesBlankIdContinueWatchingHistory() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val siteKey = "legacy-adult-migration-${System.nanoTime()}"
+        val sourceKey = "cms:$siteKey"
+        val folder = app.settings.createFolder(
+            name = "旧成人文件夹迁移回归",
+            sourceKeys = listOf(sourceKey),
+            adult = true,
+            confirmedSourceKeys = emptyList(),
+        )
+        val legacyRow = progress(MacCMS.sid(siteKey, "legacy-series"), "", updatedAt = 900L)
+            .copy(homeGroupAdult = false)
+        app.library.record(legacyRow)
+
+        // Simulate the persisted legacy shape: adult=true, with no confirmedSourceKeys field.
+        val savedFolders = SettingsStore.homeFoldersToJson(app.settings.homeFolders)
+        for (i in 0 until savedFolders.length()) {
+            val saved = savedFolders.getJSONObject(i)
+            if (saved.optString("id") == folder.id) saved.remove("confirmedSourceKeys")
+        }
+        app.getSharedPreferences("idj", Context.MODE_PRIVATE).edit()
+            .putString(SettingsStore.KEY_HOME_FOLDERS, savedFolders.toString())
+            .commit()
+        app.settings.reloadFromPrefs()
+
+        val migrated = app.settings.homeFolders.single { it.id == folder.id }
+        assertEquals(listOf(sourceKey), migrated.confirmedSourceKeys)
+        val adultIds = adultHomeFolderIds(app.settings.homeFolders)
+        val adultSourceKeys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        val lockedHistory = app.library.visibleHistory(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+        val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
+
+        assertNull(lockedHistory.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertNull(lockedContinue.firstOrNull { it.seriesId == legacyRow.seriesId })
+        assertNotNull("filtering must not delete the stored history", app.library.history.firstOrNull { it.seriesId == legacyRow.seriesId })
+    }
+
+    @Test
+    fun markingAnExistingFolderAdultConfirmsItsUniqueSourcesImmediately() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val siteKey = "legacy-adult-toggle-${System.nanoTime()}"
+        val sourceKey = "cms:$siteKey"
+        val folder = app.settings.createFolder(
+            name = "普通文件夹改 18+ 回归",
+            sourceKeys = listOf(sourceKey),
+            adult = false,
+        )
+        val legacyRow = progress(MacCMS.sid(siteKey, "legacy-series"), "", updatedAt = 910L)
+            .copy(homeGroupAdult = false)
+        app.library.record(legacyRow)
+
+        assertTrue(app.settings.updateFolder(folder.copy(adult = true)))
+
+        val migrated = app.settings.homeFolders.single { it.id == folder.id }
+        assertEquals(listOf(sourceKey), migrated.confirmedSourceKeys)
+        val keys = adultHomeFolderSourceKeys(app.settings.homeFolders)
+        assertNull(app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false, adultFolderSourceKeys = keys)
+            .firstOrNull { it.seriesId == legacyRow.seriesId })
+    }
+
+    @Test
     fun oldBlankFolderHistoryUsesOnlyExactCurrentAdultSourceKeyAndSurvivesLockedClear() {
         val app = RuntimeEnvironment.getApplication() as IdjApp
         val siteKey = "legacy-source-${System.nanoTime()}"

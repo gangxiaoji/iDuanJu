@@ -32,7 +32,7 @@ data class AppRelease(
     companion object {
         const val REPO = "gangxiaoji/iDuanJu"
         const val APPLICATION_ID = "app.iduanju.legadoport"
-        const val SIGNER_SHA256 = "d20b0e34942ff354a4484ef73226ea7eb88c2402150e057b87dac31d600735cb"
+        const val SIGNER_SHA256 = "9c4d103455ec3f5f1c0aa43aaf02f80e4aae873f6d13a3fc8403a4d4fa334e12"
         const val API = "https://api.github.com/repos/$REPO/releases?per_page=30"
         private val ANDROID_TAG = Regex("""^v(\d+(?:\.\d+)*)-android$""")
         val MIRROR_PRESETS = listOf("https://gh-proxy.com/", "https://ghfast.top/")
