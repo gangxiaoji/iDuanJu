@@ -26,11 +26,13 @@ import app.iduanju.core.hongguo.HGPlayLine
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.tvbox.Programme
+import app.iduanju.data.HomeFolder
 import app.iduanju.data.LibraryStore
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.withHomeFolderOrigin
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.misattributedOrdinaryHistoryFolderIds
 import app.iduanju.ui.home.playbackOriginForHistoryWrite
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.UiEvidence
@@ -53,6 +55,7 @@ internal fun persistPlaybackProgress(
     progress: WatchProgress,
     origin: HomeFolderPlaybackOrigin?,
     adultUnlocked: Boolean,
+    folders: List<HomeFolder>? = null,
 ): Boolean {
     if (origin?.adult == true && !adultUnlocked) return false
     var resolved = progress.withHomeFolderOrigin(origin)
@@ -82,6 +85,18 @@ internal fun persistPlaybackProgress(
     }
     if (resolved.homeGroupAdult && resolved.homeGroupId.isNotBlank() && !adultUnlocked) return false
     library.record(resolved)
+    if (resolved.homeGroupAdult && resolved.homeGroupId.isNotBlank() && folders != null) {
+        // Clear any ordinary-history duplicate of this sid that an earlier
+        // misattributed rewrite attributed to a folder not owning this source;
+        // it would otherwise survive the adult gate locking and stay visible.
+        // Rows attributed to folders that do own the source are legitimate
+        // parallel watches and stay untouched.
+        val misattributed = misattributedOrdinaryHistoryFolderIds(folders, resolved.seriesId) -
+            resolved.homeGroupId
+        if (misattributed.isNotEmpty()) {
+            library.removeOrdinaryHistoryRowsForFolders(resolved.seriesId, misattributed)
+        }
+    }
     return true
 }
 
@@ -1336,8 +1351,9 @@ class PlayerSession internal constructor(
         // No-origin entries (search/category/library/profile) resolve the folder that
         // exclusively owns this sid's confirmed source. A resolved adult origin still
         // drops the write while the gate is locked.
+        val folders = IdjApp.instance.settings.homeFolders
         val origin = playbackOriginForHistoryWrite(
-            IdjApp.instance.settings.homeFolders, seriesId, homeFolderOrigin,
+            folders, seriesId, homeFolderOrigin,
         )
         if (origin?.adult == true && !HomeAdultAccess.state.unlocked) return
         if (d.isLive) {
@@ -1346,6 +1362,7 @@ class PlayerSession internal constructor(
                 WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty()),
                 origin,
                 HomeAdultAccess.state.unlocked,
+                folders = folders,
             )
             return
         }
@@ -1357,6 +1374,7 @@ class PlayerSession internal constructor(
             WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now),
             origin,
             HomeAdultAccess.state.unlocked,
+            folders = folders,
         )
         val pluginEp = if (localOnly) null else app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
         if (pluginEp != null && pos > 0L) {

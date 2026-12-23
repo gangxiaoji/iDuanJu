@@ -113,6 +113,25 @@ internal fun playbackOriginForHistoryWrite(
     return homeFolderOriginForSeriesId(folders, sid)
 }
 
+/**
+ * Folders that do not own this sid's source key. An ordinary-history row attributed to
+ * one of these folders cannot be a legitimate watch from that folder's own page; it is
+ * the misattributed duplicate a page-folder rewrite used to leave behind.
+ */
+internal fun misattributedOrdinaryHistoryFolderIds(
+    folders: List<HomeFolder>,
+    sid: String,
+): Set<String> {
+    val normalizedSid = LibraryStore.normalizePortableSid(sid)
+    val wanted = SettingsStore.normalizeHomeKey(
+        confirmedHomeSourceKeyForHistorySid(normalizedSid) ?: sourceKeyOfSid(normalizedSid),
+    )
+    return folders.asSequence()
+        .filter { folder -> folder.sourceKeys.none { SettingsStore.normalizeHomeKey(it) == wanted } }
+        .map { it.id }
+        .toSet()
+}
+
 /** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */
 internal fun visibleHistoryForHome(
     history: List<WatchProgress>,

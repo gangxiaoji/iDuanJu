@@ -686,10 +686,6 @@ class LibraryStore(ctx: Context) {
             addAdultFolderIndex(effective.homeGroupId)
             writeAdultFolderHistory(effective.homeGroupId, folderItems)
             writeAdultHistoryMeta(effective.homeGroupId, meta.copy(deleted = meta.deleted - sid))
-            // An ordinary-history duplicate of the same sid (written by an earlier
-            // misattributed rewrite) would survive the adult gate locking; the
-            // adult partition row is the only real owner, so drop the duplicate.
-            if (history.removeAll { normalizePortableSid(it.seriesId) == sid }) save()
             updatePeek(normalizedAdult.seriesId, normalizedAdult.title, normalizedAdult.cover)
             return
         }
@@ -702,6 +698,22 @@ class LibraryStore(ctx: Context) {
         while (history.size > 200) history.removeAt(history.size - 1)
         updatePeek(normalized.seriesId, normalized.title, normalized.cover)
         save()
+    }
+
+    /**
+     * Drop ordinary-history rows for [sid] attributed to one of [folderIds]. Used by the
+     * playback writer to clear an earlier misattributed duplicate (written under a page
+     * folder that does not own this sid's source) once the real owner row is saved, so the
+     * duplicate cannot resurface when its real (adult) folder locks again. Ordinary rows
+     * attributed to other folders stay untouched: partitions remain isolated.
+     */
+    fun removeOrdinaryHistoryRowsForFolders(sid: String, folderIds: Set<String>) {
+        if (folderIds.isEmpty()) return
+        val normalizedSid = normalizePortableSid(sid)
+        if (history.removeAll {
+                normalizePortableSid(it.seriesId) == normalizedSid && it.homeGroupId in folderIds
+            }
+        ) save()
     }
 
     fun clearHistory(

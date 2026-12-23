@@ -1432,7 +1432,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), firstOrigin)
         val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
-        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true))
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true, folders = app.settings.homeFolders))
         assertTrue(app.library.history.none { it.seriesId == sid })
         assertEquals(
             adultFolder.id,
@@ -1453,7 +1453,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), rewatchOrigin)
         val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 25.0)
-        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true))
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true, folders = app.settings.homeFolders))
 
         // No ordinary duplicate; the adult partition row keeps its attribution.
         assertTrue(app.library.history.none { it.seriesId == sid })
@@ -1507,7 +1507,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), firstOrigin)
         val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
-        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true))
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true, folders = app.settings.homeFolders))
         assertTrue(app.library.history.none { it.seriesId == sid })
 
         // Simulate the misattributed ordinary duplicate an older build could write.
@@ -1524,7 +1524,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertNull(rewatchOrigin)
         val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 30.0)
-        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true))
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true, folders = app.settings.homeFolders))
 
         assertTrue(app.library.history.none { it.seriesId == sid })
         val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
@@ -1568,7 +1568,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertEquals(HomeFolderPlaybackOrigin(ownerFolder.id, adult = false), firstOrigin)
         val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
-        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = false))
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = false, folders = app.settings.homeFolders))
         assertEquals(ownerFolder.id, app.library.history.first { it.seriesId == sid }.homeGroupId)
 
         // Rewatch via a Continue Watching card on another page: the page folder
@@ -1578,7 +1578,7 @@ class AdultHistoryBackupRestoreE2ETest {
         )
         assertEquals(HomeFolderPlaybackOrigin(ownerFolder.id, adult = false), rewatchOrigin)
         val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 25.0)
-        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = false))
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = false, folders = app.settings.homeFolders))
 
         val stored = app.library.history.first { it.seriesId == sid }
         assertEquals(ownerFolder.id, stored.homeGroupId)
