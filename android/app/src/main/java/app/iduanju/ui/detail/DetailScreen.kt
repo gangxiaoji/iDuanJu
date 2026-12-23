@@ -266,6 +266,12 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         lineIndex = i
         d?.lines?.getOrNull(i)?.let { lib.setPreferredLine(activeSid, it.id) }
     }
+    // 播放会话自动切源（或内嵌全屏里手动切线）后把当前线同步回来：高亮、选集与回传
+    // lineId 立刻跟到真正在播的源，不再停在已失败的旧源。只改本地选中态，
+    // preferredLine 由会话在切线成功时统一记住，这里不重复写。
+    val onSessionLineChanged: (Int) -> Unit = { idx ->
+        if (idx != lineIndex && d?.lines?.getOrNull(idx)?.episodes?.isNotEmpty() == true) lineIndex = idx
+    }
     LaunchedEffect(eps, resume?.episodeNumber, activeSid) {
         if (eps.isEmpty() || !activeSid.all { it.isDigit() } || !IdjApp.instance.settings.prefetchEnabled) return@LaunchedEffect
         kotlinx.coroutines.delay(1_200)
@@ -416,6 +422,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     onSwitchSource = { switchSourceOpen = true },
                                     onSwitchSeries = switchSeason,
                                     onPlay = play,
+                                    onLineIndexChanged = onSessionLineChanged,
                                     showActions = true,
                                     topInset = false,
                                     horizontalPadding = 0.dp,
@@ -481,6 +488,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             onSwitchSource = { switchSourceOpen = true },
                             onSwitchSeries = switchSeason,
                             onPlay = play,
+                            onLineIndexChanged = onSessionLineChanged,
                             showActions = true,
                             topInset = false,
                             horizontalPadding = 24.dp,
@@ -560,6 +568,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             onSwitchSource = { switchSourceOpen = true },
                             onSwitchSeries = switchSeason,
                             onPlay = play,
+                            onLineIndexChanged = onSessionLineChanged,
                             showActions = false,
                             topInset = true,
                             horizontalPadding = 20.dp,
@@ -669,7 +678,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         ) {
             Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (dd.lines.size > 1) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val drawerLineState = rememberLazyListState()
+                    LaunchedEffect(lineIndex) { drawerLineState.animateScrollToItem(lineIndex.coerceIn(0, dd.lines.lastIndex)) }
+                    LazyRow(state = drawerLineState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         itemsIndexed(dd.lines, key = { i, l -> "$i:${l.id}" }) { i, l ->
                             ToneChip(l.name.ifBlank { "线路 ${i + 1}" }, i == lineIndex, count = l.episodes.size, enabled = l.episodes.isNotEmpty()) { selectLine(i) }
                         }
@@ -795,6 +806,7 @@ private fun DetailInlineHero(
     onSwitchSource: () -> Unit,
     onSwitchSeries: (String) -> Unit,
     onPlay: (String, Int) -> Unit,
+    onLineIndexChanged: (Int) -> Unit = {},
     showActions: Boolean,
     topInset: Boolean,
     horizontalPadding: Dp,
@@ -813,6 +825,7 @@ private fun DetailInlineHero(
                     lineId = lineId,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
                     onSwitchSeries = onSwitchSeries,
+                    onLineIndexChanged = onLineIndexChanged,
                     homeFolderOrigin = homeFolderOrigin,
                 )
             } else {
@@ -1720,7 +1733,9 @@ private fun EpisodeSection(
     if (d.isLive) { ChannelSection(eps, sid, resume, picker, onPlay, inset, epCols); return }
     if (d.lines.size > 1) {
         SectionHeader2("线路", "共 ${d.lines.size} 条", inset = inset, modifier = Modifier.padding(top = 20.dp))
-        LazyRow(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val lineListState = rememberLazyListState()
+        LaunchedEffect(lineIndex) { lineListState.animateScrollToItem(lineIndex.coerceIn(0, d.lines.lastIndex)) }
+        LazyRow(state = lineListState, modifier = Modifier.padding(top = 10.dp), contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(d.lines, key = { i, l -> "$i:${l.id}" }) { i, l ->
                 ToneChip(l.name.ifBlank { "线路 ${i + 1}" }, i == lineIndex, count = l.episodes.size, enabled = l.episodes.isNotEmpty()) { onLine(i) }
             }

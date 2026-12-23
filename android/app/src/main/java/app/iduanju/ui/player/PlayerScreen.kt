@@ -70,10 +70,11 @@ fun InlinePlayer(
     lineId: String? = null,
     modifier: Modifier = Modifier,
     onSwitchSeries: (String) -> Unit = {},
+    onLineIndexChanged: ((Int) -> Unit)? = null,
     homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null,
 ) {
     IdjTheme(dark = true) {
-        PlayerContent(seriesId, startEp, onBack = {}, queue = null, onSwitchSeries = onSwitchSeries, inline = true, lineId = lineId, homeFolderOrigin = homeFolderOrigin, modifier = modifier)
+        PlayerContent(seriesId, startEp, onBack = {}, queue = null, onSwitchSeries = onSwitchSeries, inline = true, lineId = lineId, onLineIndexChanged = onLineIndexChanged, homeFolderOrigin = homeFolderOrigin, modifier = modifier)
     }
 }
 
@@ -86,6 +87,7 @@ private fun PlayerContent(
     onSwitchSeries: (String) -> Unit,
     inline: Boolean,
     lineId: String? = null,
+    onLineIndexChanged: ((Int) -> Unit)? = null,
     homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -186,6 +188,13 @@ private fun PlayerContent(
         if (requestedLine >= 0 && requestedLine != session.currentLineIndex) session.selectLine(requestedLine)
         val requestedEpisode = session.episodes.indexOfFirst { it.ep == startEp }
         if (requestedEpisode >= 0 && requestedEpisode != session.epIndex) session.select(requestedEpisode)
+    }
+
+    // 会话里的当前线是权威：自动切线、或内嵌全屏里的手动切线后，立刻推回详情页同步它的
+    // lineIndex（高亮/选集/回传 lineId 随之跟到新源）。回传后上面的 effect 按新 lineId 核对，
+    // 请求线与当前线一致就不再触发切线，不会打回去；详情页手点源仍走上面的 effect 正常切。
+    LaunchedEffect(session.currentLineIndex, session.detail) {
+        onLineIndexChanged?.invoke(session.currentLineIndex)
     }
 
     // First-frame handoff never outlives two seconds.

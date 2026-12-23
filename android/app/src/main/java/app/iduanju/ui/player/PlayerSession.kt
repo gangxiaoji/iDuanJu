@@ -113,6 +113,38 @@ internal object AutoplayIntent {
         intent && mediaReady && inForeground
 }
 
+/**
+ * 纯自动切换计划：当前流失败后先试同线未试过且能播的流，再试下一条未试过且有本集的线，
+ * 都没有（或本集自动切换次数已用完）就停（None = 走失败态）。
+ * PlayerSession.failover 只按这个结果落状态：切流同步选中态并记住画质，切线同步当前线并记住线路。
+ */
+internal object FailoverPlanner {
+    sealed interface Next {
+        data class Stream(val index: Int) : Next
+        data class Line(val index: Int) : Next
+        object None : Next
+    }
+
+    fun next(
+        autoSwitches: Int,
+        maxAutoSwitches: Int,
+        streamKeys: List<String>,
+        triedStreamKeys: Set<String>,
+        canPlay: List<Boolean>,
+        currentLine: Int,
+        triedLines: Set<Int>,
+        lineHasEpisode: List<Boolean>,
+    ): Next {
+        if (autoSwitches >= maxAutoSwitches) return Next.None
+        val untried = streamKeys.indices.filter { streamKeys[it] !in triedStreamKeys }
+        val stream = untried.firstOrNull { canPlay.getOrElse(it) { false } } ?: untried.firstOrNull()
+        if (stream != null) return Next.Stream(stream)
+        val allTriedLines = triedLines + currentLine
+        val line = lineHasEpisode.indices.firstOrNull { it !in allTriedLines && lineHasEpisode[it] }
+        return if (line != null) Next.Line(line) else Next.None
+    }
+}
+
 /** A resolved video queue whose owner manages chapter loading and the player lifetime. */
 class VideoQueueSession(val player: ExoPlayer, val detail: HGSeriesDetail, val index: Int,
     val loading: Boolean, val failure: String?, val select: (Int) -> Unit)
@@ -976,22 +1008,42 @@ class PlayerSession internal constructor(
         if (queued || fixture || autoSwitches >= MAX_AUTO_SWITCHES) return false
         val at = resumeAnchor()
         stream?.let { triedStreams.add(streamKey(it)) }
-        val untried = streams.filter { streamKey(it) !in triedStreams }
-        val candidate = untried.firstOrNull { DecoderCaps.canPlay(it) } ?: untried.firstOrNull()
-        if (candidate != null) {
-            autoSwitches++
-            hint = "$reason，已切换到「${if (channelList) liveLineName(candidate) else candidate.quality?.ifBlank { null } ?: "其他画质"}」"
-            load(at, forced = candidate)
-            return true
+        return when (val next = FailoverPlanner.next(
+            autoSwitches = autoSwitches,
+            maxAutoSwitches = MAX_AUTO_SWITCHES,
+            streamKeys = streams.map { streamKey(it) },
+            triedStreamKeys = triedStreams,
+            canPlay = streams.map { DecoderCaps.canPlay(it) },
+            currentLine = lineIndex,
+            triedLines = triedLines,
+            lineHasEpisode = lines.indices.map { episodeIndexOnLine(it, episode?.ep) >= 0 },
+        )) {
+            is FailoverPlanner.Next.Stream -> {
+                val candidate = streams[next.index]
+                autoSwitches++
+                // 选中态同步到自动切到的流（画质面板立刻跟随），并记住这个画质；
+                // 随后 load 仍按 streamId 与新取到的流核对，核对不上以新流为准。
+                stream = candidate
+                if (!channelList) lib.setPreferredQuality(seriesId, candidate.quality)
+                hint = "$reason，已切换到「${if (channelList) liveLineName(candidate) else candidate.quality?.ifBlank { null } ?: "其他画质"}」"
+                load(at, forced = candidate)
+                true
+            }
+            is FailoverPlanner.Next.Line -> {
+                triedLines.add(lineIndex)
+                autoSwitches++
+                val failed = line?.name.orEmpty()
+                val target = lines[next.index]
+                switchLine(next.index)
+                // 记住真正播上的线：重新打开播放页/详情页默认就选它，不再选回已失败的旧线；
+                // 老板之后手动点旧线仍照常切换重试。
+                lib.setPreferredLine(seriesId, target.id)
+                hint = "「$failed」不可用，已切换到「${target.name}」"
+                load(at)
+                true
+            }
+            FailoverPlanner.Next.None -> false
         }
-        triedLines.add(lineIndex)
-        val other = lines.indices.firstOrNull { it !in triedLines && episodeIndexOnLine(it, episode?.ep) >= 0 } ?: return false
-        autoSwitches++
-        val failed = line?.name.orEmpty()
-        switchLine(other)
-        hint = "「$failed」不可用，已切换到「${lines[other].name}」"
-        load(at)
-        return true
     }
 
     /**

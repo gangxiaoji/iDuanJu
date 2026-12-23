@@ -16,6 +16,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -210,8 +213,17 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
     if (seasons.size > 1) ChipScroller(Modifier.padding(top = 12.dp)) {
         seasons.forEach { (s, n) -> OptionChip("第 $n 季", s.seriesId == d.seriesId, onMedia = true) { if (s.seriesId != d.seriesId) onSeason(s.seriesId) } }
     }
-    if (session.multiLine) ChipScroller(Modifier.padding(top = 12.dp)) {
-        session.lines.forEachIndexed { i, l -> if (l.episodes.isNotEmpty()) OptionChip(l.name.ifBlank { "线路 ${i + 1}" }, i == session.currentLineIndex, onMedia = true, minHeight = 30.dp) { session.selectLine(i) } }
+    // 线路行跟随当前线滚动：自动切线或手动切线后选中项立刻露出，不停留在已失败的旧线处。
+    // itemsIndexed 按完整线路表建项（空线占位零宽），下标即线路下标，滚动目标与 currentLineIndex 对齐。
+    val lineListState = rememberLazyListState()
+    LaunchedEffect(session.currentLineIndex, session.lines.size) {
+        val target = session.currentLineIndex
+        if (target in session.lines.indices) lineListState.animateScrollToItem(target)
+    }
+    if (session.multiLine) LazyRow(state = lineListState, modifier = Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        itemsIndexed(session.lines, key = { i, l -> "$i:${l.id}" }) { i, l ->
+            if (l.episodes.isNotEmpty()) OptionChip(l.name.ifBlank { "线路 ${i + 1}" }, i == session.currentLineIndex, onMedia = true, minHeight = 30.dp) { session.selectLine(i) }
+        }
     }
     val ranges = remember(total) { EpisodeGroups.ranges(total) }
     var group by remember(eps) { mutableIntStateOf(ranges.indexOfFirst { current in it }.coerceAtLeast(0)) }
