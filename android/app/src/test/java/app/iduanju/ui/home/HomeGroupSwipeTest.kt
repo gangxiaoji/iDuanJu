@@ -28,11 +28,11 @@ class HomeGroupSwipeTest {
         )
     }
 
-    private fun fixture(aLast: String? = "a2", bLast: String? = "b2"): Pair<List<HomePageRef>, List<HomeTopEntry>> {
-        val a = folderEntry("folder-a", aLast, "a1", "a2", "a3")
-        val b = folderEntry("folder-b", bLast, "b1", "b2")
-        val entries = listOf<HomeTopEntry>(a, b, HomeTopEntry.Source(page("s1")))
-        val pages = listOf(a.members[0], a.members[1], a.members[2], b.members[0], b.members[1], page("s1"))
+    private fun fixture(aLast: String? = "plugin:a2", bLast: String? = "plugin:b2"): Pair<List<HomePageRef>, List<HomeTopEntry>> {
+        val a = folderEntry("folder-a", aLast, "plugin:a1", "plugin:a2", "plugin:a3")
+        val b = folderEntry("folder-b", bLast, "plugin:b1", "plugin:b2")
+        val entries = listOf<HomeTopEntry>(a, b, HomeTopEntry.Source(page("plugin:s1")))
+        val pages = listOf(a.members[0], a.members[1], a.members[2], b.members[0], b.members[1], page("plugin:s1"))
         return pages to entries
     }
 
@@ -81,7 +81,7 @@ class HomeGroupSwipeTest {
 
     @Test
     fun deletedOrNeverVisitedRememberedSourceFallsBackToFirstMember() {
-        val deleted = fixture(bLast = "b-gone")
+        val deleted = fixture(bLast = "plugin:b-gone")
         assertEquals(3, homeGroupEntryRedirectIndex(deleted.first, deleted.second, fromIndex = 1, toIndex = 4))
 
         val never = fixture(bLast = null)
@@ -91,8 +91,8 @@ class HomeGroupSwipeTest {
     @Test
     fun hiddenRememberedSourceFallsBackToFirstAvailableMember() {
         // b2 was remembered but is no longer among the group's available members (hidden).
-        val b = folderEntry("folder-b", "b2", "b1", "b3")
-        val a = folderEntry("folder-a", "a2", "a1", "a2", "a3")
+        val b = folderEntry("folder-b", "plugin:b2", "plugin:b1", "plugin:b3")
+        val a = folderEntry("folder-a", "plugin:a2", "plugin:a1", "plugin:a2", "plugin:a3")
         val entries = listOf<HomeTopEntry>(a, b)
         val pages = listOf(a.members[0], a.members[1], a.members[2], b.members[0], b.members[1])
         assertEquals(3, homeGroupEntryRedirectIndex(pages, entries, fromIndex = 1, toIndex = 4))
