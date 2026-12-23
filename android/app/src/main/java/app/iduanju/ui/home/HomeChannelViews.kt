@@ -1283,11 +1283,13 @@ internal fun HomeFolderEditorDialog(
     var filterQ by remember { mutableStateOf("") }
     val candidateKeys = remember(candidates) { candidates.map { it.key }.toSet() }
     val unlistedKeys = selectedKeys.filter { it !in candidateKeys }
-    val filtered = remember(candidates, filterQ) {
+    val filtered = remember(candidates, filterQ, selectedKeys) {
         val q = filterQ.trim()
-        if (q.isEmpty()) candidates else candidates.filter {
+        val matched = if (q.isEmpty()) candidates else candidates.filter {
             it.label.contains(q, true) || it.rawLabel.contains(q, true) || it.kind.label.contains(q, true) || it.key.contains(q, true)
         }
+        // 已选元素置顶（按文件夹内顺序），未选保持原序；搜索时同样对匹配结果适用。
+        homeFolderCandidatesInDisplayOrder(matched, selectedKeys)
     }
 
     fun editedFolder() = app.iduanju.data.HomeFolder(
@@ -1372,6 +1374,10 @@ internal fun HomeFolderEditorDialog(
             GlassTextField(filterQ, { filterQ = it }, placeholder = "搜索片源…")
         }
         Spacer(Modifier.height(8.dp))
+        if (selectedKeys.isNotEmpty()) {
+            Text("已选在最上面，可点 ↑↓ 调整它们在文件夹中的顺序", color = c.secondary, fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+        }
         LazyColumn(Modifier.heightIn(max = 220.dp).fillMaxWidth()) {
             items(unlistedKeys, key = { "unlisted:$it" }) { key ->
                 val previouslyConfirmed = key in confirmedKeys
@@ -1380,6 +1386,15 @@ internal fun HomeFolderEditorDialog(
                         Text(if (previouslyConfirmed) "未匹配候选 · 已确认 key" else "未知旧 key · 默认保留", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Text(key, color = c.secondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
+                    val unlistedIndex = selectedKeys.indexOf(key)
+                    Text("↑", Modifier.clickable(enabled = pendingMovePlan == null && unlistedIndex > 0) {
+                        sourceSelection = moveHomeFolderSourceSelection(sourceSelection, key, -1)
+                        moveSaveMessage = null
+                    }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (unlistedIndex > 0) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("↓", Modifier.clickable(enabled = pendingMovePlan == null && unlistedIndex in 0 until selectedKeys.lastIndex) {
+                        sourceSelection = moveHomeFolderSourceSelection(sourceSelection, key, 1)
+                        moveSaveMessage = null
+                    }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (unlistedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text("移除", Modifier.clickable(enabled = pendingMovePlan == null) {
                         sourceSelection = removeUnmatchedHomeFolderSource(sourceSelection, key)
                         moveSaveMessage = null
@@ -1400,6 +1415,17 @@ internal fun HomeFolderEditorDialog(
                         Text(item.label, color = c.text, fontSize = 14.5.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
                         Text("${item.kind.label} · ${item.key}${if (checked && item.key !in confirmedKeys) " · 旧 key 未确认" else ""}",
                             color = c.secondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    if (checked) {
+                        val selectedIndex = selectedKeys.indexOf(item.key)
+                        Text("↑", Modifier.clickable(enabled = pendingMovePlan == null && selectedIndex > 0) {
+                            sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, -1)
+                            moveSaveMessage = null
+                        }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex > 0) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("↓", Modifier.clickable(enabled = pendingMovePlan == null && selectedIndex in 0 until selectedKeys.lastIndex) {
+                            sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, 1)
+                            moveSaveMessage = null
+                        }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

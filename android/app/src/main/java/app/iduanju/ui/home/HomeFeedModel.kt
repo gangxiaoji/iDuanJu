@@ -137,6 +137,31 @@ internal fun toggleHomeFolderSourceSelection(state: HomeFolderSourceSelection, k
 internal fun removeUnmatchedHomeFolderSource(state: HomeFolderSourceSelection, key: String): HomeFolderSourceSelection =
     HomeFolderSourceSelection(state.selectedKeys - key, state.confirmedKeys - key, state.newlySelectedKeys - key)
 
+/** 编辑文件夹的候选列表顺序：已选元素按文件夹内既有顺序排在最上面，未选元素保持片源原有顺序。 */
+internal fun homeFolderCandidatesInDisplayOrder(
+    candidates: List<HomePageRef>,
+    selectedKeys: List<String>,
+): List<HomePageRef> {
+    val byKey = candidates.associateBy { it.key }
+    val selected = selectedKeys.distinct().mapNotNull { byKey[it] }
+    val selectedSet = selected.map { it.key }.toSet()
+    return selected + candidates.filter { it.key !in selectedSet }
+}
+
+/** 在已选元素内部调序（offset=-1 上移 / +1 下移）；越界或未知 key 不变，不影响确认/新选标记。 */
+internal fun moveHomeFolderSourceSelection(
+    state: HomeFolderSourceSelection,
+    key: String,
+    offset: Int,
+): HomeFolderSourceSelection {
+    val index = state.selectedKeys.indexOf(key)
+    if (index < 0 || state.selectedKeys.size < 2) return state
+    val target = (index + offset).coerceIn(0, state.selectedKeys.lastIndex)
+    if (target == index) return state
+    val reordered = state.selectedKeys.toMutableList().apply { add(target, removeAt(index)) }
+    return state.copy(selectedKeys = reordered)
+}
+
 /** Folder picker includes the built-in source independently of any same-named plugin. */
 internal fun homeFolderSourceCandidates(allManageable: List<HomePageRef> = allManageableHomePages()): List<HomePageRef> =
     if (allManageable.any { it.key == "huangguo" }) allManageable else allManageable +
