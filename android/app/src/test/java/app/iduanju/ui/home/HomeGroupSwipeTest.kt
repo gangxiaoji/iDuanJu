@@ -1,0 +1,177 @@
+package app.iduanju.ui.home
+
+import app.iduanju.core.cms.MacCMS
+import app.iduanju.core.plugin.PluginVideo
+import app.iduanju.data.HomeFolder
+import app.iduanju.data.HomeFolderPlaybackOrigin
+import app.iduanju.data.WatchProgress
+import app.iduanju.data.withHomeFolderOrigin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HomeGroupSwipeTest {
+    private fun page(key: String) = HomePageRef(key, key, Any(), HomePageKind.PLUGIN)
+
+    private fun folderEntry(id: String, lastActiveKey: String?, vararg keys: String): HomeTopEntry.Folder {
+        val members = keys.map(::page)
+        return HomeTopEntry.Folder(
+            HomeFolder(
+                id = id,
+                name = id,
+                sourceKeys = keys.toList(),
+                lastActiveKey = lastActiveKey,
+                confirmedSourceKeys = keys.toList(),
+            ),
+            members,
+        )
+    }
+
+    private fun fixture(aLast: String? = "a2", bLast: String? = "b2"): Pair<List<HomePageRef>, List<HomeTopEntry>> {
+        val a = folderEntry("folder-a", aLast, "a1", "a2", "a3")
+        val b = folderEntry("folder-b", bLast, "b1", "b2")
+        val entries = listOf<HomeTopEntry>(a, b, HomeTopEntry.Source(page("s1")))
+        val pages = listOf(a.members[0], a.members[1], a.members[2], b.members[0], b.members[1], page("s1"))
+        return pages to entries
+    }
+
+    @Test
+    fun leftSwipeIntoPreviousGroupLandsOnRememberedSourceNotRightmost() {
+        val (pages, entries) = fixture()
+        // From B's remembered b2 (index 4) swiping left settles on A's rightmost a3 (index 2);
+        // the redirect must go to A's remembered a2 (index 1), never clamping to the edge.
+        assertEquals(1, homeGroupEntryRedirectIndex(pages, entries, fromIndex = 4, toIndex = 2))
+    }
+
+    @Test
+    fun rightSwipeIntoNextGroupLandsOnRememberedSourceNotLeftmost() {
+        val (pages, entries) = fixture()
+        assertEquals(4, homeGroupEntryRedirectIndex(pages, entries, fromIndex = 1, toIndex = 3))
+    }
+
+    @Test
+    fun landingExactlyOnRememberedSourceNeedsNoRedirect() {
+        val (pages, entries) = fixture()
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 1, toIndex = 4))
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 4, toIndex = 1))
+    }
+
+    @Test
+    fun insideGroupSwipeStaysPut() {
+        val (pages, entries) = fixture()
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 0, toIndex = 2))
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 3, toIndex = 4))
+    }
+
+    @Test
+    fun standaloneTargetAndInvalidIndicesNeedNoRedirect() {
+        val (pages, entries) = fixture()
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 4, toIndex = 5))
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = -1, toIndex = 3))
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 1, toIndex = 99))
+        assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 2, toIndex = 2))
+    }
+
+    @Test
+    fun fromStandaloneIntoFolderRedirectsToRememberedSource() {
+        val (pages, entries) = fixture()
+        assertEquals(4, homeGroupEntryRedirectIndex(pages, entries, fromIndex = 5, toIndex = 3))
+    }
+
+    @Test
+    fun deletedOrNeverVisitedRememberedSourceFallsBackToFirstMember() {
+        val deleted = fixture(bLast = "b-gone")
+        assertEquals(3, homeGroupEntryRedirectIndex(deleted.first, deleted.second, fromIndex = 1, toIndex = 4))
+
+        val never = fixture(bLast = null)
+        assertEquals(3, homeGroupEntryRedirectIndex(never.first, never.second, fromIndex = 1, toIndex = 4))
+    }
+
+    @Test
+    fun hiddenRememberedSourceFallsBackToFirstAvailableMember() {
+        // b2 was remembered but is no longer among the group's available members (hidden).
+        val b = folderEntry("folder-b", "b2", "b1", "b3")
+        val a = folderEntry("folder-a", "a2", "a1", "a2", "a3")
+        val entries = listOf<HomeTopEntry>(a, b)
+        val pages = listOf(a.members[0], a.members[1], a.members[2], b.members[0], b.members[1])
+        assertEquals(3, homeGroupEntryRedirectIndex(pages, entries, fromIndex = 1, toIndex = 4))
+    }
+
+    private fun originFolders() = listOf(
+        HomeFolder(
+            id = "ordinary",
+            name = "普通组",
+            sourceKeys = listOf("plugin:ord-plugin", "cms:ord-site"),
+            confirmedSourceKeys = listOf("plugin:ord-plugin", "cms:ord-site"),
+        ),
+        HomeFolder(
+            id = "adult",
+            name = "成人组",
+            sourceKeys = listOf("plugin:adult-plugin"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:adult-plugin"),
+        ),
+        HomeFolder(
+            id = "dup-a",
+            name = "重复归属 A",
+            sourceKeys = listOf("plugin:dup-plugin"),
+            confirmedSourceKeys = listOf("plugin:dup-plugin"),
+        ),
+        HomeFolder(
+            id = "dup-b",
+            name = "重复归属 B",
+            sourceKeys = listOf("plugin:dup-plugin"),
+            confirmedSourceKeys = listOf("plugin:dup-plugin"),
+        ),
+        HomeFolder(
+            id = "unconfirmed",
+            name = "未确认组",
+            sourceKeys = listOf("plugin:unconf-plugin"),
+            confirmedSourceKeys = emptyList(),
+        ),
+    )
+
+    @Test
+    fun noOriginResolverUsesExclusiveConfirmedOwnerOnly() {
+        val folders = originFolders()
+        assertEquals(
+            HomeFolderPlaybackOrigin("ordinary", false),
+            homeFolderOriginForSeriesId(folders, PluginVideo.sid("ord-plugin", "series-1")),
+        )
+        assertEquals(
+            HomeFolderPlaybackOrigin("ordinary", false),
+            homeFolderOriginForSeriesId(folders, MacCMS.sid("ord-site", "series-2")),
+        )
+        assertEquals(
+            HomeFolderPlaybackOrigin("adult", true),
+            homeFolderOriginForSeriesId(folders, PluginVideo.sid("adult-plugin", "series-3")),
+        )
+        // Shared ownership is ambiguous and unconfirmed membership proves nothing.
+        assertNull(homeFolderOriginForSeriesId(folders, PluginVideo.sid("dup-plugin", "series-4")))
+        assertNull(homeFolderOriginForSeriesId(folders, PluginVideo.sid("unconf-plugin", "series-5")))
+        assertNull(homeFolderOriginForSeriesId(folders, "12345"))
+        assertNull(homeFolderOriginForSeriesId(folders, "not-a-real-sid"))
+    }
+
+    @Test
+    fun resolvedOriginAttributesFreshPlaybackRows() {
+        val folders = originFolders()
+        val ordinarySid = PluginVideo.sid("ord-plugin", "series-watched")
+        val adultSid = PluginVideo.sid("adult-plugin", "series-watched")
+
+        val ordinaryRow = WatchProgress(
+            seriesId = ordinarySid, title = "剧", cover = "", episodeIndex = 0,
+            episodeNumber = 1, seconds = 3.0, duration = 60.0, updatedAt = 10L,
+        ).withHomeFolderOrigin(homeFolderOriginForSeriesId(folders, ordinarySid))
+        assertEquals("ordinary", ordinaryRow.homeGroupId)
+        assertEquals(false, ordinaryRow.homeGroupAdult)
+
+        val adultRow = WatchProgress(
+            seriesId = adultSid, title = "剧", cover = "", episodeIndex = 0,
+            episodeNumber = 1, seconds = 3.0, duration = 60.0, updatedAt = 10L,
+        ).withHomeFolderOrigin(homeFolderOriginForSeriesId(folders, adultSid))
+        assertEquals("adult", adultRow.homeGroupId)
+        assertTrue(adultRow.homeGroupAdult)
+    }
+}

@@ -63,6 +63,24 @@ internal fun homeFolderSourceKeysForId(folders: List<HomeFolder>, folderId: Stri
         }.toSet()
     }.orEmpty()
 
+/**
+ * Resolve the playback origin for writes that arrive without an explicit home origin
+ * (search, category, library and profile entries). Only the folder that exclusively owns
+ * the sid's confirmed source key qualifies; ambiguous or unconfirmed ownership stays
+ * unassigned. Downstream persistence still drops adult origins while the gate is locked.
+ */
+internal fun homeFolderOriginForSeriesId(
+    folders: List<HomeFolder>,
+    sid: String,
+): HomeFolderPlaybackOrigin? {
+    val sourceKey = app.iduanju.data.confirmedHomeSourceKeyForHistorySid(
+        LibraryStore.normalizePortableSid(sid),
+    ) ?: return null
+    val owners = folders.filter { folder -> sourceKey in homeFolderSourceKeysForId(folders, folder.id) }
+    val owner = owners.singleOrNull() ?: return null
+    return HomeFolderPlaybackOrigin(owner.id, owner.adult)
+}
+
 /** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */
 internal fun visibleHistoryForHome(
     history: List<WatchProgress>,

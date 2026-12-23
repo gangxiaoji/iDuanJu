@@ -214,6 +214,40 @@ internal fun homePages(): List<HomePageRef> {
         ?: HomePageRef(LOCKED_ADULT_HOME_PAGE_KEY, "内容已隐藏", "empty-plugins", HomePageKind.FEATURE))
 }
 
+internal fun homeFolderEntryForPageKey(
+    entries: List<HomeTopEntry>,
+    pageKey: String,
+): HomeTopEntry.Folder? = entries.filterIsInstance<HomeTopEntry.Folder>()
+    .firstOrNull { entry -> entry.members.any { it.key == pageKey } }
+
+/**
+ * When a pager settle crosses into a different folder than the last settled page, the edge
+ * page the swipe lands on is only a transit stop: redirect to that folder's remembered
+ * source instead. Same-folder settles, standalone targets, equal/invalid indices and
+ * explicit choices that already target the remembered source return null (no redirect).
+ * A never-visited folder, or one whose remembered source is gone/hidden, falls back to
+ * its first available member.
+ */
+internal fun homeGroupEntryRedirectIndex(
+    pages: List<HomePageRef>,
+    entries: List<HomeTopEntry>,
+    fromIndex: Int,
+    toIndex: Int,
+): Int? {
+    if (fromIndex !in pages.indices || toIndex !in pages.indices || fromIndex == toIndex) return null
+    val fromFolder = homeFolderEntryForPageKey(entries, pages[fromIndex].key)
+    val toFolder = homeFolderEntryForPageKey(entries, pages[toIndex].key) ?: return null
+    if (fromFolder?.folder?.id == toFolder.folder.id) return null
+    val memberKeys = toFolder.members.map { it.key }
+    val rememberedKey = toFolder.folder.lastActiveKey
+        ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+        ?.takeIf { it in memberKeys }
+        ?: memberKeys.firstOrNull()
+        ?: return null
+    val targetIndex = pages.indexOfFirst { it.key == rememberedKey }
+    return targetIndex.takeIf { it >= 0 && it != toIndex }
+}
+
 internal sealed interface PluginSubTab {
     val id: String
     val label: String

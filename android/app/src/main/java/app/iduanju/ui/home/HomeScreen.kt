@@ -324,7 +324,13 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     LaunchedEffect(HomeJump.label, pages.size) {
         val label = HomeJump.label ?: return@LaunchedEffect
         val i = pages.indexOfFirst { it.label == label }
-        if (i >= 0) { pager.scrollToPage(i); HomeJump.label = null }
+        if (i >= 0) {
+            val picked = pages[i]
+            val owner = homeFolderEntryForPageKey(topEntries, picked.key)?.folder
+                ?: settings.homeFolders.firstOrNull { picked.key in it.sourceKeys }
+            if (owner != null) settings.setFolderLastActive(owner.id, picked.key)
+            pager.scrollToPage(i); HomeJump.label = null
+        }
     }
     val scope = rememberCoroutineScope()
     var tabScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -342,9 +348,30 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     }
     val scrolled = remember { mutableStateMapOf<String, Boolean>() }
     val current by remember { derivedStateOf { pages[pager.currentPage.coerceIn(0, pages.size - 1)] } }
-    LaunchedEffect(current.key) {
-        val f = settings.homeFolders.firstOrNull { current.key in it.sourceKeys }
-        if (f != null) settings.setFolderLastActive(f.id, current.key)
+    // Folder memory (lastActiveKey) updates only when the pager settles, never on the
+    // transient page a cross-group swipe lands on: crossing into another folder redirects
+    // to that folder's remembered source, and the transient landing must not overwrite it.
+    // Explicit jumps pre-set the picked source before jumping, so they never redirect.
+    val latestPages by rememberUpdatedState(pages)
+    val latestTopEntries by rememberUpdatedState(topEntries)
+    var lastSettledPageIndex by remember { mutableIntStateOf(pager.currentPage) }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.currentPage to pager.isScrollInProgress }.collect { (pageIndex, scrolling) ->
+            if (scrolling || pageIndex == lastSettledPageIndex) return@collect
+            val fromIndex = lastSettledPageIndex
+            val pagesNow = latestPages
+            val redirect = homeGroupEntryRedirectIndex(pagesNow, latestTopEntries, fromIndex, pageIndex)
+            if (redirect != null) {
+                lastSettledPageIndex = redirect
+                pager.scrollToPage(redirect)
+                return@collect
+            }
+            lastSettledPageIndex = pageIndex
+            val settledPage = pagesNow.getOrNull(pageIndex) ?: return@collect
+            val owner = homeFolderEntryForPageKey(latestTopEntries, settledPage.key)?.folder
+                ?: settings.homeFolders.firstOrNull { settledPage.key in it.sourceKeys }
+            if (owner != null) settings.setFolderLastActive(owner.id, settledPage.key)
+        }
     }
     val activeFolderEntry by remember {
         derivedStateOf {
@@ -513,6 +540,9 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 entries = topEntries,
                                 activeKey = current.key,
                                 onSelectSource = { p ->
+                                    val owner = homeFolderEntryForPageKey(topEntries, p.key)?.folder
+                                        ?: settings.homeFolders.firstOrNull { p.key in it.sourceKeys }
+                                    if (owner != null) settings.setFolderLastActive(owner.id, p.key)
                                     val idx = pages.indexOfFirst { it.key == p.key }
                                     if (idx >= 0) jumpToPage(idx)
                                 },
@@ -614,6 +644,9 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         entries = topEntries,
                         activeKey = current.key,
                         onSelectSource = { p ->
+                            val owner = homeFolderEntryForPageKey(topEntries, p.key)?.folder
+                                ?: settings.homeFolders.firstOrNull { p.key in it.sourceKeys }
+                            if (owner != null) settings.setFolderLastActive(owner.id, p.key)
                             val idx = pages.indexOfFirst { it.key == p.key }
                             if (idx >= 0) jumpToPage(idx)
                         },
@@ -740,6 +773,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         val updated = homePages()
                         val idx = updated.indexOfFirst { it.key == key }
                         if (idx >= 0) {
+                            val owner = settings.homeFolders.firstOrNull { key in it.sourceKeys }
+                            if (owner != null) settings.setFolderLastActive(owner.id, key)
                             if (sub != null) HomeSubSel.map[updated[idx].label] = sub
                             jumpToPage(idx)
                         }

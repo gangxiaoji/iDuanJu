@@ -31,6 +31,7 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.withHomeFolderOrigin
 import app.iduanju.ui.home.HomeAdultAccess
+import app.iduanju.ui.home.homeFolderOriginForSeriesId
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
@@ -1303,11 +1304,15 @@ class PlayerSession internal constructor(
 
     private fun recordProgress(force: Boolean, localOnly: Boolean = false) {
         if (queued || seriesId == PlayerFixture.COLOR_BARS) return
-        if (homeFolderOrigin?.adult == true && !HomeAdultAccess.state.unlocked) return
         val d = detail ?: return
         val ep = episode ?: return
         val now = System.currentTimeMillis()
+        // No-origin entries (search/category/library/profile) resolve the folder that
+        // exclusively owns this sid's confirmed source. A resolved adult origin still
+        // drops the write while the gate is locked.
         val origin = homeFolderOrigin
+            ?: homeFolderOriginForSeriesId(IdjApp.instance.settings.homeFolders, seriesId)
+        if (origin?.adult == true && !HomeAdultAccess.state.unlocked) return
         if (d.isLive) {
             persistPlaybackProgress(
                 lib,

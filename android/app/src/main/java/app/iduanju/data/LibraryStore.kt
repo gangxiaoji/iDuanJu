@@ -616,7 +616,9 @@ class LibraryStore(ctx: Context) {
                 .distinctBy { it.seriesId }
         } else {
             val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked, adultFolderSourceKeys)
-            val adult = if (adultUnlocked) readAdultFolderHistory(folderId) else emptyList()
+            // Gate explicitly open: every adult partition joins ordinary shelves, exactly as
+            // global history does. Gate locked: no adult rows at all.
+            val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
             (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
         }
     }

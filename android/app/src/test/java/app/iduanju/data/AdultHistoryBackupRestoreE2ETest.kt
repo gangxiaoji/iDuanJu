@@ -11,6 +11,7 @@ import app.iduanju.ui.home.HomeAdultAccess
 import app.iduanju.ui.home.adultHomeFolderIds
 import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.home.clearVisibleHomeHistory
+import app.iduanju.ui.home.homeFolderOriginForSeriesId
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.home.visibleHomeProgressForSource
@@ -1208,6 +1209,84 @@ class AdultHistoryBackupRestoreE2ETest {
         assertEquals(current, app.settings.homeFolders.single { it.id == folder.id })
         assertEquals(persisted, prefs.getString(SettingsStore.KEY_HOME_FOLDERS, null))
         assertEquals(current, SettingsStore(app).homeFolders.single { it.id == folder.id })
+    }
+
+    @Test
+    fun noOriginPlaybackWriteResolvesOrdinaryFolderAndShowsOnOrdinaryShelf() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "no-origin-ordinary-$suffix"
+        val folder = app.settings.createFolder(
+            name = "无来源普通组 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = false,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        val sid = PluginVideo.sid(pluginId, "series-no-origin")
+        val resolved = homeFolderOriginForSeriesId(app.settings.homeFolders, sid)
+        assertEquals(HomeFolderPlaybackOrigin(folder.id, adult = false), resolved)
+
+        val row = progress(sid, "", updatedAt = 9100L).copy(homeGroupAdult = false, seconds = 33.0)
+        assertTrue(persistPlaybackProgress(app.library, row, resolved, adultUnlocked = false))
+
+        val stored = app.library.history.first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertFalse(stored.homeGroupAdult)
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false, folderId = folder.id, folderAdult = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun resolvedAdultOriginDropsWhileLockedAndJoinsOrdinaryShelfOnlyWhenUnlocked() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "no-origin-adult-$suffix"
+        val folder = app.settings.createFolder(
+            name = "无来源成人组 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        val sid = PluginVideo.sid(pluginId, "series-no-origin-adult")
+        val resolved = homeFolderOriginForSeriesId(app.settings.homeFolders, sid)
+        assertEquals(HomeFolderPlaybackOrigin(folder.id, adult = true), resolved)
+
+        val row = progress(sid, "", updatedAt = 9200L).copy(homeGroupAdult = false, seconds = 44.0)
+        // Locked gate: hard drop, nothing stored anywhere.
+        assertFalse(persistPlaybackProgress(app.library, row, resolved, adultUnlocked = false))
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        assertTrue(app.library.exportHistoryWithAdults().none { it.seriesId == sid })
+
+        // Explicitly unlocked: written to the adult partition.
+        assertTrue(persistPlaybackProgress(app.library, row, resolved, adultUnlocked = true))
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+
+        // Locked again: ordinary shelves and global continue-watching hide it.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false, folderId = "ordinary-shelf", folderAdult = false)
+                .none { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        // Unlocked: ordinary shelf shows it exactly like global history; adult shelf too.
+        assertNotNull(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = true, folderId = "ordinary-shelf", folderAdult = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = true, folderId = folder.id, folderAdult = true)
+                .firstOrNull { it.seriesId == sid },
+        )
     }
 
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(
