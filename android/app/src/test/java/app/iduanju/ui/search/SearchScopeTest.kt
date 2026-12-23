@@ -92,4 +92,39 @@ class SearchScopeTest {
         )
         assertEquals("", defaultSearchScopeToken(null, null, emptySet(), emptySet()))
     }
+
+    @Test
+    fun placeholderSingleSourceShowsSourceNameWithoutCount() {
+        assertEquals("搜索 wabi红果", searchPlaceholderText("plugin:a", "wabi红果"))
+        assertEquals("搜索 多多红果", searchPlaceholderText("cms:c", "多多红果"))
+    }
+
+    @Test
+    fun placeholderFolderShowsFolderLabelWithoutCount() {
+        assertEquals("搜索 「短剧」组内", searchPlaceholderText("folder:folder-1", "「短剧」组内"))
+    }
+
+    @Test
+    fun placeholderAllShowsAllWithoutCount() {
+        assertEquals("搜索全站并发", searchPlaceholderText("__all__", "全站并发"))
+        assertEquals("搜索全站并发", searchPlaceholderText("__all__", null))
+    }
+
+    @Test
+    fun placeholderNoScopeFallsBackToGenericWithoutCount() {
+        assertEquals("搜索", searchPlaceholderText("", null))
+        assertEquals("搜索", searchPlaceholderText("", "片源"))
+        assertEquals("搜索", searchPlaceholderText("plugin:gone", "片源"))
+        assertEquals("搜索", searchPlaceholderText("folder:gone", null))
+    }
+
+    @Test
+    fun placeholderForDefaultCurrentSourceShowsSourceNameNotFolderCount() {
+        // 1.0.48 entry default: current source wins over its folder.
+        val token = defaultSearchScopeToken(
+            "folder-1", "plugin:a", sources, folders.map { it.first }.toSet(),
+        )
+        assertEquals("plugin:a", token)
+        assertEquals("搜索 A源", searchPlaceholderText(token, "A源"))
+    }
 }

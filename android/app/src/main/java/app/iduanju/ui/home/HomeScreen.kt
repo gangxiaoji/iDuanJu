@@ -252,6 +252,28 @@ object SearchFolderJump {
     var sourceKey: String? = null
 }
 
+/**
+ * 首页搜索入口的默认提示：只显示点开后将默认搜索的范围名，不带组内片源数量。
+ * 与首页点击搜索时写入 [SearchFolderJump] 的口径一致：当前页是插件/采集站单源时优先显示该源名，
+ * 其次才回落到当前页所属文件夹名；都没有则用通用 [fallback]。
+ */
+internal fun homeSearchEntryPlaceholder(
+    currentSourceKey: String?,
+    currentSourceLabel: String?,
+    folderName: String?,
+    fallback: String = "搜索你想看的作品",
+): String {
+    val label = currentSourceLabel?.trim()?.takeIf { it.isNotEmpty() }
+    val folder = folderName?.trim()?.takeIf { it.isNotEmpty() }
+    val isSearchableSource = !currentSourceKey.isNullOrEmpty() &&
+        (currentSourceKey.startsWith("plugin:") || currentSourceKey.startsWith("cms:"))
+    return when {
+        isSearchableSource && label != null -> "在「$label」中搜索"
+        folder != null -> "在「$folder」中搜索"
+        else -> fallback
+    }
+}
+
 internal fun folderIconVector(icon: String, locked: Boolean): ImageVector = when {
     locked -> Icons.Outlined.Lock
     icon == "bolt" -> Icons.Outlined.Bolt
@@ -403,7 +425,6 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             if (!immersive) Column(Modifier.dsPinned(pinned, haze).padding(top = 6.dp)) {
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
-                val channelBtnLabel = if (hasCustomChannels) "频道 · ${allManageable.size}" else "频道"
                 var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
                 val credentialLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult(),
@@ -510,16 +531,19 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         Spacer(Modifier.width(10.dp))
                         HomeUpdateHubButton(updateHub, onUpdateHubClick)
                         Spacer(Modifier.width(10.dp))
-                        Row(
-                            Modifier.height(38.dp)
-                                .ymControlSurface(CircleShape, floating = true)
-                                .testTag("home.filter").pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true }
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .testTag("home.filter")
+                                .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(channelBtnLabel, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Box(
+                                Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                     activeFolderEntry?.let { fe ->
@@ -565,7 +589,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                activeFolderEntry?.let { "在「${it.folder.name}」${it.members.size} 个片源中搜索" } ?: "搜索你想看的作品",
+                                homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
                                 color = c.secondary,
                                 fontSize = 14.5.sp,
                                 maxLines = 1,
@@ -573,18 +597,19 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             )
                         }
                         HomeUpdateHubButton(updateHub, onUpdateHubClick)
-                        Row(
+                        Box(
                             Modifier
-                                .height(42.dp)
-                                .ymControlSurface(CircleShape, floating = true)
+                                .size(42.dp)
                                 .testTag("home.filter")
-                                .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true }
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(channelBtnLabel, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Box(
+                                Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                     Spacer(Modifier.height(10.dp))

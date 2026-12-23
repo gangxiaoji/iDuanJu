@@ -148,6 +148,26 @@ internal fun defaultSearchScopeToken(
     else -> firstSourceId.orEmpty()
 }
 
+/**
+ * Search-box placeholder for the selected scope, without any source count.
+ * [resolvedLabel] is the already-resolved display label for the scope: a single
+ * source name, a folder label such as 「短剧」组内, or 全站并发 for "__all__".
+ * Blank/unknown scope falls back to a generic [fallback].
+ */
+internal fun searchPlaceholderText(
+    scopeToken: String,
+    resolvedLabel: String?,
+    fallback: String = "搜索",
+): String {
+    val label = resolvedLabel?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        scopeToken == "__all__" -> "搜索全站并发"
+        scopeToken.startsWith("folder:") -> if (label != null) "搜索 $label" else fallback
+        scopeToken.isNotEmpty() -> if (label != null && label != "片源") "搜索 $label" else fallback
+        else -> fallback
+    }
+}
+
 /** Kept with the page: opening a drama and coming back shows the same query, source, results and scroll position. */
 class SearchState : ViewModel() {
     val query = mutableStateOf("")
@@ -744,7 +764,7 @@ fun SearchScreen(
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                if (sources.size > 1) "搜索 $currentSourceLabel（共 ${sources.size} 个片源）" else "搜索短剧 / 演员",
+                                searchPlaceholderText(source, currentSourceLabel),
                                 color = c.secondary,
                                 fontSize = 15.sp,
                                 maxLines = 1,
