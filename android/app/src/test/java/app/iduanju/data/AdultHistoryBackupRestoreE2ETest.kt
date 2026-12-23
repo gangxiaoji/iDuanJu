@@ -1685,13 +1685,17 @@ class AdultHistoryBackupRestoreE2ETest {
         val app = RuntimeEnvironment.getApplication() as IdjApp
         val suffix = System.nanoTime().toString()
         val sharedPluginId = "stock-repair-shared-$suffix"
-        app.settings.createFolder(
+        // createFolder now forbids one sourceKey in two folders, so build the
+        // legacy shared-ownership shape directly; repair must leave it alone.
+        val sharedA = HomeFolder(
+            id = "f_stockshareda$suffix",
             name = "存量修复共享组A $suffix",
             sourceKeys = listOf("plugin:$sharedPluginId"),
             adult = false,
             confirmedSourceKeys = listOf("plugin:$sharedPluginId"),
         )
-        app.settings.createFolder(
+        val sharedB = HomeFolder(
+            id = "f_stocksharedb$suffix",
             name = "存量修复共享组B $suffix",
             sourceKeys = listOf("plugin:$sharedPluginId"),
             adult = false,
@@ -1717,7 +1721,7 @@ class AdultHistoryBackupRestoreE2ETest {
         app.library.record(progress(unconfirmedSid, pageFolder.id, updatedAt = 1600L).copy(homeGroupAdult = false))
         app.library.record(progress(missingSid, pageFolder.id, updatedAt = 1700L).copy(homeGroupAdult = false))
 
-        assertEquals(0, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = false))
+        assertEquals(0, app.library.repairMisattributedHistoryRows(app.settings.homeFolders + listOf(sharedA, sharedB), adultUnlocked = false))
 
         // Untouched byte-for-byte in attribution and timestamp: no guessing.
         for ((sid, at) in listOf(sharedSid to 1500L, unconfirmedSid to 1600L, missingSid to 1700L)) {
