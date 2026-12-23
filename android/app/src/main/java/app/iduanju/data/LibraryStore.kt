@@ -686,6 +686,10 @@ class LibraryStore(ctx: Context) {
             addAdultFolderIndex(effective.homeGroupId)
             writeAdultFolderHistory(effective.homeGroupId, folderItems)
             writeAdultHistoryMeta(effective.homeGroupId, meta.copy(deleted = meta.deleted - sid))
+            // An ordinary-history duplicate of the same sid (written by an earlier
+            // misattributed rewrite) would survive the adult gate locking; the
+            // adult partition row is the only real owner, so drop the duplicate.
+            if (history.removeAll { normalizePortableSid(it.seriesId) == sid }) save()
             updatePeek(normalizedAdult.seriesId, normalizedAdult.title, normalizedAdult.cover)
             return
         }

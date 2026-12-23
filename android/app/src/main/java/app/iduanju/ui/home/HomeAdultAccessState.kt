@@ -3,6 +3,9 @@ package app.iduanju.ui.home
 import app.iduanju.data.HomeFolder
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.LibraryStore
+import app.iduanju.data.SettingsStore
+import app.iduanju.data.confirmedHomeSourceKeyForHistorySid
+import app.iduanju.data.sourceKeyOfSid
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.visibleHistoryForAdultFolderIds
 import app.iduanju.data.mergedSeasonHistory
@@ -79,6 +82,35 @@ internal fun homeFolderOriginForSeriesId(
     val owners = folders.filter { folder -> sourceKey in homeFolderSourceKeysForId(folders, folder.id) }
     val owner = owners.singleOrNull() ?: return null
     return HomeFolderPlaybackOrigin(owner.id, owner.adult)
+}
+
+/**
+ * Resolve the origin a playback-progress write may use. A route/page origin only
+ * counts when its folder actually owns this sid's source key: a Continue Watching
+ * card tapped on the primary (e.g. hongguo) page carries that page's folder, which
+ * does not own a cross-folder record's source, and letting it win rewrites an
+ * adult-folder record into an ordinary-folder one that no longer hides when the
+ * adult folder locks again. Invalid route origins fall back to the unique
+ * confirmed owner (same rule as [homeFolderOriginForSeriesId]), else null so the
+ * writer can inherit the stored row's attribution.
+ */
+internal fun playbackOriginForHistoryWrite(
+    folders: List<HomeFolder>,
+    sid: String,
+    routeOrigin: HomeFolderPlaybackOrigin?,
+): HomeFolderPlaybackOrigin? {
+    val normalizedSid = LibraryStore.normalizePortableSid(sid)
+    val wanted = SettingsStore.normalizeHomeKey(
+        confirmedHomeSourceKeyForHistorySid(normalizedSid) ?: sourceKeyOfSid(normalizedSid),
+    )
+    val routeFolder = routeOrigin?.folderId?.takeIf { it.isNotBlank() }
+        ?.let { id -> folders.firstOrNull { it.id == id } }
+    if (routeFolder != null &&
+        routeFolder.sourceKeys.any { SettingsStore.normalizeHomeKey(it) == wanted }
+    ) {
+        return HomeFolderPlaybackOrigin(routeFolder.id, routeFolder.adult)
+    }
+    return homeFolderOriginForSeriesId(folders, sid)
 }
 
 /** Exact folder IDs take precedence; blank-ID legacy rows use only a confirmed SID/source-key match. */

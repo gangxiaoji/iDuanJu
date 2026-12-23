@@ -80,6 +80,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgressForSource
+import app.iduanju.ui.home.playbackOriginForHistoryWrite
 import app.iduanju.ui.player.InlinePlayer
 import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
@@ -722,7 +723,10 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                     targetTitle = cand.series.title,
                     targetCover = cand.series.cover,
                     updatedAt = System.currentTimeMillis(),
-                    origin = target?.origin ?: activeHomeFolderOrigin,
+                    origin = playbackOriginForHistoryWrite(
+                        ia.settings.homeFolders, cand.series.seriesId,
+                        target?.origin ?: activeHomeFolderOrigin,
+                    ),
                 )?.let(lib::record)
                 app.iduanju.data.Catalog.rememberPreview(cand.series.seriesId, cand.series.title, cand.series.cover)
                 switchSourceOpen = false

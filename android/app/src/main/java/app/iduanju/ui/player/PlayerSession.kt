@@ -31,7 +31,7 @@ import app.iduanju.data.WatchProgress
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.withHomeFolderOrigin
 import app.iduanju.ui.home.HomeAdultAccess
-import app.iduanju.ui.home.homeFolderOriginForSeriesId
+import app.iduanju.ui.home.playbackOriginForHistoryWrite
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.UiEvidence
 import kotlinx.coroutines.CancellationException
@@ -65,8 +65,12 @@ internal fun persistPlaybackProgress(
         // a stored adult attribution still drops the write while locked.
         val sid = LibraryStore.normalizePortableSid(resolved.seriesId)
         val existing = if (adultUnlocked) {
-            library.exportHistoryWithAdults()
-                .firstOrNull { LibraryStore.normalizePortableSid(it.seriesId) == sid && it.homeGroupId.isNotBlank() }
+            // Prefer an adult-partition row over an ordinary duplicate of the same
+            // sid: the adult attribution is the record's real owner, and erring
+            // toward it keeps the locked gate hiding the record.
+            val candidates = library.exportHistoryWithAdults()
+                .filter { LibraryStore.normalizePortableSid(it.seriesId) == sid && it.homeGroupId.isNotBlank() }
+            candidates.firstOrNull { it.homeGroupAdult } ?: candidates.firstOrNull()
         } else {
             library.progress(sid)
                 ?: library.history.firstOrNull { LibraryStore.normalizePortableSid(it.seriesId) == sid }
@@ -1332,8 +1336,9 @@ class PlayerSession internal constructor(
         // No-origin entries (search/category/library/profile) resolve the folder that
         // exclusively owns this sid's confirmed source. A resolved adult origin still
         // drops the write while the gate is locked.
-        val origin = homeFolderOrigin
-            ?: homeFolderOriginForSeriesId(IdjApp.instance.settings.homeFolders, seriesId)
+        val origin = playbackOriginForHistoryWrite(
+            IdjApp.instance.settings.homeFolders, seriesId, homeFolderOrigin,
+        )
         if (origin?.adult == true && !HomeAdultAccess.state.unlocked) return
         if (d.isLive) {
             persistPlaybackProgress(

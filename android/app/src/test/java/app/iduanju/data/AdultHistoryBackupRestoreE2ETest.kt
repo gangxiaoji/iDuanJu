@@ -12,6 +12,7 @@ import app.iduanju.ui.home.adultHomeFolderIds
 import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.homeFolderOriginForSeriesId
+import app.iduanju.ui.home.playbackOriginForHistoryWrite
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.home.visibleHomeProgressForSource
@@ -1400,6 +1401,191 @@ class AdultHistoryBackupRestoreE2ETest {
                 setOf(folder.id), adultUnlocked = true,
                 folderId = folder.id, folderAdult = true,
             ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun freshAdultRecordRewatchFromContinueCardKeepsAdultAttributionSoSecondLockHidesAgain() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "continue-card-adult-$suffix"
+        val adultFolder = app.settings.createFolder(
+            name = "继续观看成人复验组 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        // The folder of the primary home page the Continue Watching shelf sits on
+        // (hongguo page): tapping a history card there opens detail with THIS
+        // folder as the route origin, not the record's own folder.
+        val pageFolder = app.settings.createFolder(
+            name = "继续观看页组 $suffix",
+            sourceKeys = listOf("hongguo"),
+            adult = false,
+            confirmedSourceKeys = listOf("hongguo"),
+        )
+        val sid = PluginVideo.sid(pluginId, "fresh-adult-series")
+
+        // First watch of a brand-new series from its own (adult folder) page.
+        val firstOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(adultFolder.id, adult = true),
+        )
+        assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), firstOrigin)
+        val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true))
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        assertEquals(
+            adultFolder.id,
+            app.library.exportHistoryWithAdults().first { it.seriesId == sid }.homeGroupId,
+        )
+        // First lock: hidden everywhere.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+
+        // Rewatch by tapping the Continue Watching card on the hongguo page: the
+        // detail/player route carries the PAGE folder origin. That origin must be
+        // validated out (the page folder does not own this sid's source) and the
+        // unique confirmed adult owner resolved instead.
+        val rewatchOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(pageFolder.id, adult = false),
+        )
+        assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), rewatchOrigin)
+        val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 25.0)
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true))
+
+        // No ordinary duplicate; the adult partition row keeps its attribution.
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(adultFolder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(25.0, stored.seconds, 0.001)
+        // Second lock: hidden on global and ordinary shelves again.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(adultFolder.id), adultUnlocked = false,
+                folderId = "ordinary-shelf", folderAdult = false,
+            ).none { it.seriesId == sid },
+        )
+        // Unlocked adult shelf still shows it.
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(adultFolder.id), adultUnlocked = true,
+                folderId = adultFolder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun freshAdultRecordRewatchWithUnconfirmedOwnerInheritsAdultRowAndPurgesOrdinaryDuplicate() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "continue-card-adult-unconfirmed-$suffix"
+        val adultFolder = app.settings.createFolder(
+            name = "未确认成人复验组 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = emptyList(),
+        )
+        val pageFolder = app.settings.createFolder(
+            name = "未确认页组 $suffix",
+            sourceKeys = listOf("hongguo"),
+            adult = false,
+            confirmedSourceKeys = listOf("hongguo"),
+        )
+        val sid = PluginVideo.sid(pluginId, "fresh-adult-unconfirmed-series")
+
+        // First watch from the adult folder's own page: sourceKeys membership alone
+        // validates the route origin even without confirmation.
+        val firstOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(adultFolder.id, adult = true),
+        )
+        assertEquals(HomeFolderPlaybackOrigin(adultFolder.id, adult = true), firstOrigin)
+        val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = true))
+        assertTrue(app.library.history.none { it.seriesId == sid })
+
+        // Simulate the misattributed ordinary duplicate an older build could write.
+        app.library.record(
+            progress(sid, pageFolder.id, updatedAt = 1500L).copy(homeGroupAdult = false, seconds = 15.0),
+        )
+        assertTrue(app.library.history.any { it.seriesId == sid })
+
+        // Rewatch from the Continue Watching card (page-folder route origin):
+        // validation drops it, unique-confirmed resolution finds nothing, and the
+        // writer must inherit the ADULT row and purge the ordinary duplicate.
+        val rewatchOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(pageFolder.id, adult = false),
+        )
+        assertNull(rewatchOrigin)
+        val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 30.0)
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = true))
+
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(adultFolder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(30.0, stored.seconds, 0.001)
+        // Locked again: hidden everywhere.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(adultFolder.id), adultUnlocked = false,
+                folderId = "ordinary-shelf", folderAdult = false,
+            ).none { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun freshOrdinaryRecordRewatchFromOtherPageKeepsOwningFolderAttribution() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "continue-card-ordinary-$suffix"
+        val ownerFolder = app.settings.createFolder(
+            name = "普通归属复验组 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = false,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        val pageFolder = app.settings.createFolder(
+            name = "普通页组 $suffix",
+            sourceKeys = listOf("hongguo"),
+            adult = false,
+            confirmedSourceKeys = listOf("hongguo"),
+        )
+        val sid = PluginVideo.sid(pluginId, "fresh-ordinary-series")
+
+        val firstOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(ownerFolder.id, adult = false),
+        )
+        assertEquals(HomeFolderPlaybackOrigin(ownerFolder.id, adult = false), firstOrigin)
+        val firstRow = progress(sid, "", updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
+        assertTrue(persistPlaybackProgress(app.library, firstRow, firstOrigin, adultUnlocked = false))
+        assertEquals(ownerFolder.id, app.library.history.first { it.seriesId == sid }.homeGroupId)
+
+        // Rewatch via a Continue Watching card on another page: the page folder
+        // origin is invalid for this sid, the owning folder must be resolved.
+        val rewatchOrigin = playbackOriginForHistoryWrite(
+            app.settings.homeFolders, sid, HomeFolderPlaybackOrigin(pageFolder.id, adult = false),
+        )
+        assertEquals(HomeFolderPlaybackOrigin(ownerFolder.id, adult = false), rewatchOrigin)
+        val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 25.0)
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, rewatchOrigin, adultUnlocked = false))
+
+        val stored = app.library.history.first { it.seriesId == sid }
+        assertEquals(ownerFolder.id, stored.homeGroupId)
+        assertFalse(stored.homeGroupAdult)
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == sid },
         )
     }
 
