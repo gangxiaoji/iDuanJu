@@ -120,6 +120,34 @@ private object AndroidPinyinMatcher {
 private object HotCache { var hot: List<HGSeries> = emptyList() }
 internal fun clearSearchHotCache() { HotCache.hot = emptyList() }
 
+/** First valid single-source token among the entry context candidates (explicit source, then home-page jump, then current selection). */
+internal fun resolveSearchContextSource(candidates: List<String>, validSourceIds: Set<String>): String? =
+    candidates.firstOrNull { it.isNotEmpty() && it in validSourceIds }
+
+/** Folder ids with the context source's folder first (stable otherwise); the strip order is 全站并发 -> 当前源 -> 当前源分组 -> 其他分组. */
+internal fun searchFolderIdsContextFirst(
+    folders: List<Pair<String, Collection<String>>>,
+    contextSourceKey: String?,
+): List<String> {
+    if (contextSourceKey.isNullOrEmpty()) return folders.map { it.first }
+    val own = folders.firstOrNull { contextSourceKey in it.second }?.first ?: return folders.map { it.first }
+    return listOf(own) + folders.map { it.first }.filter { it != own }
+}
+
+/** Entry default: folder context wins, then single-source context, then the existing global default. */
+internal fun defaultSearchScopeToken(
+    contextFolderId: String?,
+    contextSourceKey: String?,
+    validSourceIds: Set<String>,
+    validFolderIds: Set<String>,
+    firstSourceId: String? = null,
+): String = when {
+    !contextFolderId.isNullOrEmpty() && contextFolderId in validFolderIds -> "folder:$contextFolderId"
+    !contextSourceKey.isNullOrEmpty() && contextSourceKey in validSourceIds -> contextSourceKey
+    validSourceIds.size > 1 -> "__all__"
+    else -> firstSourceId.orEmpty()
+}
+
 /** Kept with the page: opening a drama and coming back shows the same query, source, results and scroll position. */
 class SearchState : ViewModel() {
     val query = mutableStateOf("")
@@ -192,15 +220,24 @@ fun SearchScreen(
     var source by vm.source // "__all__" | "folder:<id>" | "plugin:<id>" | "cms:<key>"
     var groupSameTitle by vm.groupSameTitle
     var showSourcePicker by remember { mutableStateOf(false) }
+    var contextSourceKey by remember(initialSource) { mutableStateOf(initialSource) }
     var pickedGroup by remember { mutableStateOf<SearchResultGrouper.Group?>(null) }
     val sourceLabelById = remember(sources) { sources.toMap() }
     LaunchedEffect(Unit) {
         val jumpFid = app.iduanju.ui.home.SearchFolderJump.folderId
+        val jumpSrc = app.iduanju.ui.home.SearchFolderJump.sourceKey
+        app.iduanju.ui.home.SearchFolderJump.folderId = null
+        app.iduanju.ui.home.SearchFolderJump.sourceKey = null
+        if (!jumpSrc.isNullOrEmpty()) contextSourceKey = jumpSrc
+        val srcIds = sources.map { it.first }.toSet()
+        val folderIds = ia.settings.homeFolders.map { it.id }.toSet()
+        val resolved = defaultSearchScopeToken(jumpFid, jumpSrc, srcIds, folderIds, sources.firstOrNull()?.first)
         if (jumpFid != null) {
-            app.iduanju.ui.home.SearchFolderJump.folderId = null
             source = "folder:$jumpFid"
-        } else if (source.isEmpty() && initialSource.isEmpty() && sources.size > 1) {
-            source = "__all__"
+        } else if (!jumpSrc.isNullOrEmpty()) {
+            source = jumpSrc
+        } else if (source.isEmpty() && initialSource.isEmpty()) {
+            if (resolved.isNotEmpty()) source = resolved
         }
     }
     var pageNo by vm.pageNo
@@ -782,6 +819,16 @@ fun SearchScreen(
                     val srcKeys = sources.map { it.first }.toSet()
                     st.homeFolders.filter { (!it.locked || it.id in st.unlockedFolderIds) && it.sourceKeys.any { k -> k in srcKeys } }
                 }
+                val contextSource = resolveSearchContextSource(
+                    listOf(initialSource, contextSourceKey, source),
+                    sources.map { it.first }.toSet(),
+                )
+                val orderedFolders = remember(validFolders, contextSource) {
+                    val byId = validFolders.associateBy { it.id }
+                    searchFolderIdsContextFirst(validFolders.map { it.id to it.sourceKeys }, contextSource)
+                        .mapNotNull { byId[it] }
+                }
+                val contextPair = contextSource?.let { cs -> sources.firstOrNull { it.first == cs } }
 
                 Row(
                     Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
@@ -797,7 +844,19 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        items(validFolders, key = { "folder:${it.id}" }) { f ->
+                        if (contextPair != null) {
+                            item(key = "ctx:${contextPair.first}") {
+                                val (id, name) = contextPair!!
+                                val prefix = if (st.isPinnedSearch(id)) "\u2605 " else ""
+                                OptionChip(prefix + name, id == source, minHeight = 33.dp) {
+                                    if (id != source) {
+                                        source = id; cursor = null; items.clear()
+                                        if (submitted.isNotEmpty()) loadMore(true) else if (query.isNotBlank()) submit(query)
+                                    }
+                                }
+                            }
+                        }
+                        items(orderedFolders, key = { "folder:${it.id}" }) { f ->
                             val tok = "folder:${f.id}"
                             val cnt = sources.count { it.first in f.sourceKeys }
                             OptionChip("${f.name} $cnt", source == tok, minHeight = 33.dp) {
@@ -807,7 +866,7 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        items(quickSources, key = { it.first }) { (id, name) ->
+                        items(quickSources.filter { it.first != contextSource }, key = { it.first }) { (id, name) ->
                             val prefix = if (st.isPinnedSearch(id)) "★ " else ""
                             OptionChip(prefix + name, id == source, minHeight = 33.dp) {
                                 if (id != source) {

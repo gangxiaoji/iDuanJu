@@ -5,6 +5,7 @@ import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.LibraryStore
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.visibleHistoryForAdultFolderIds
+import app.iduanju.data.mergedSeasonHistory
 import app.iduanju.IdjApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +69,7 @@ internal fun visibleHistoryForHome(
     adultUnlocked: Boolean,
     adultFolderIds: Set<String>,
     adultFolderSourceKeys: Set<String> = emptySet(),
-): List<WatchProgress> = visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked, adultFolderSourceKeys)
+): List<WatchProgress> = mergedSeasonHistory(visibleHistoryForAdultFolderIds(history, adultFolderIds, adultUnlocked, adultFolderSourceKeys))
 
 /** A locked adult folder never invokes its history loader. */
 internal fun adultFolderHistory(
@@ -97,6 +98,14 @@ internal fun historyForHomeFolder(
 }
 
 /** Shared history surfaces call this accessor; locked adult partitions are not loaded or observed. */
+/** Exact-sid consumers (source switching) must see every season row, not the merged display list. */
+internal fun LibraryStore.visibleHomeHistoryUnmerged(): List<WatchProgress> =
+    visibleHistoryUnmerged(
+        adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
+        HomeAdultAccess.state.unlocked,
+        adultHomeFolderSourceKeys(IdjApp.instance.settings.homeFolders),
+    )
+
 internal fun LibraryStore.visibleHomeHistory(): List<WatchProgress> =
     visibleHistory(
         adultHomeFolderIds(IdjApp.instance.settings.homeFolders),
@@ -143,7 +152,7 @@ internal fun LibraryStore.visibleHomeProgressForSource(
     val matchingFolders = sourceKey?.let { key ->
         folders.filter { key in homeFolderSourceKeysForId(folders, it.id) }
     }.orEmpty()
-    val rows = visibleHomeHistory().filter { LibraryStore.normalizePortableSid(it.seriesId) == normalizedSid }
+    val rows = visibleHomeHistoryUnmerged().filter { LibraryStore.normalizePortableSid(it.seriesId) == normalizedSid }
 
     val currentFolderRow = currentOrigin?.folderId?.takeIf { it.isNotBlank() }?.let { folderId ->
         rows.firstOrNull { it.homeGroupId == folderId }

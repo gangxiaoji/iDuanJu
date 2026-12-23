@@ -271,6 +271,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         app.iduanju.ui.player.EpisodeCache.warm(ep, lib.preferredQuality(activeSid))
     }
     val scroll = rememberScrollState()
+    LaunchedEffect(activeSid) { scroll.scrollTo(0) }
     LaunchedEffect(d) {
         if (d != null && app.iduanju.BuildConfig.DEBUG && app.iduanju.ui.UiEvidence.scroll) {
             kotlinx.coroutines.delay(1200)
@@ -311,6 +312,17 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         if (s != activeSid) {
             val target = lib.visibleHomeProgressForSource(s, activeHomeFolderOrigin)
             sourceSession = sourceSession.switchTo(s, target?.origin)
+        }
+    }
+    val switchSeason: (String) -> Unit = { targetSid ->
+        if (targetSid != activeSid) {
+            val target = lib.visibleHomeProgressForSource(targetSid, activeHomeFolderOrigin)
+            episodeDrawerOpen = false
+            d = null
+            err = null
+            errorCode = null
+            inlinePlaybackRequest = targetSid to null
+            sourceSession = sourceSession.switchTo(targetSid, target?.origin)
         }
     }
     val inlineStartEp = if (inlinePlaybackRequest.first == activeSid) inlinePlaybackRequest.second ?: startEp else startEp
@@ -400,7 +412,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     resumeFraction = resumeFraction,
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
-                                    onOpenSeries = onOpenSeries,
+                                    onSwitchSeries = switchSeason,
                                     onPlay = play,
                                     showActions = true,
                                     topInset = false,
@@ -424,6 +436,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     picker = picker,
                                     onPlay = play,
                                     onOpenSeries = onOpenSeries,
+                                    onSwitchSeason = switchSeason,
                                     onOpenAllEpisodes = { episodeDrawerOpen = true },
                                     playTitle = playTitle,
                                     resumeFraction = resumeFraction,
@@ -464,12 +477,15 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             eps = eps,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
-                            onOpenSeries = onOpenSeries,
+                            onSwitchSeries = switchSeason,
                             onPlay = play,
                             showActions = true,
                             topInset = false,
                             horizontalPadding = 24.dp,
                         )
+                        if (dd.relatedSeries.size > 1) {
+                            SeasonRow(dd.relatedSeries, activeSid, switchSeason, inset = 24.dp)
+                        }
                         if (dd.nestedItems.isNotEmpty() || dd.nestedHasMore) {
                             RichNestedListSection(
                                 items = dd.nestedItems,
@@ -509,9 +525,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 groupSize = epGroupSize,
                             )
                         }
-                        if (dd.relatedSeries.size > 1) {
-                            RelatedShelf(dd.relatedSeries, dd.seriesId, onOpenSeries, inset = 24.dp, cardWidth = 128.dp)
-                        }
                         if (dd.cast.isNotEmpty()) {
                             CastShelf(dd.cast, seriesId = activeSid, inset = 24.dp)
                         }
@@ -543,7 +556,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             resumeFraction = resumeFraction,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
-                            onOpenSeries = onOpenSeries,
+                            onSwitchSeries = switchSeason,
                             onPlay = play,
                             showActions = false,
                             topInset = true,
@@ -561,6 +574,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 picker = picker,
                                 onPlay = play,
                                 onOpenSeries = onOpenSeries,
+                                onSwitchSeason = switchSeason,
                                 onOpenAllEpisodes = { episodeDrawerOpen = true },
                                 playTitle = playTitle,
                                 resumeFraction = resumeFraction,
@@ -774,7 +788,7 @@ private fun DetailInlineHero(
     resumeFraction: Float,
     canSwitchSource: Boolean,
     onSwitchSource: () -> Unit,
-    onOpenSeries: (String) -> Unit,
+    onSwitchSeries: (String) -> Unit,
     onPlay: (String, Int) -> Unit,
     showActions: Boolean,
     topInset: Boolean,
@@ -793,7 +807,7 @@ private fun DetailInlineHero(
                     startEp = startEp,
                     lineId = lineId,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
-                    onSwitchSeries = onOpenSeries,
+                    onSwitchSeries = onSwitchSeries,
                     homeFolderOrigin = homeFolderOrigin,
                 )
             } else {
@@ -1251,6 +1265,7 @@ private fun DetailBody(
     picker: EpisodePickerState,
     onPlay: (String, Int) -> Unit,
     onOpenSeries: (String) -> Unit,
+    onSwitchSeason: (String) -> Unit,
     onOpenAllEpisodes: () -> Unit,
     playTitle: String,
     resumeFraction: Float,
@@ -1314,6 +1329,9 @@ private fun DetailBody(
             }
         }
     }
+    if (d.relatedSeries.size > 1) {
+        SeasonRow(d.relatedSeries, sid, onSwitchSeason, inset = 20.dp)
+    }
     if (d.nestedItems.isNotEmpty() || d.nestedHasMore) {
         RichNestedListSection(
             items = d.nestedItems,
@@ -1340,7 +1358,6 @@ private fun DetailBody(
         val epCols = when (LocalLayoutMetrics.current.tier) { SizeTier.Compact -> 6; SizeTier.Medium -> 8; SizeTier.Expanded -> 10 }
         EpisodeSection(d, sid, resume, eps, lineIndex, onLine, picker, onPlay, onOpenAllEpisodes, inset = 20.dp, epCols = epCols, groupSize = 30)
     }
-    if (d.relatedSeries.size > 1) RelatedShelf(d.relatedSeries, d.seriesId, onOpenSeries)
     if (d.cast.isNotEmpty()) CastShelf(d.cast, seriesId = sid, inset = 20.dp)
     if (d.recommendations.isNotEmpty()) RecommendationsShelf(d.recommendations, d.seriesId, onOpenSeries)
 }
@@ -1853,7 +1870,7 @@ private fun Intro(
     collapsedLines: Int = 3,
 ) {
     val c = IdjThemeColors
-    var open by remember { mutableStateOf(false) }
+    var open by remember(text) { mutableStateOf(false) }
     var clamped by remember { mutableStateOf(false) }
     Column(
         Modifier.padding(horizontal = horizontalPadding).padding(top = topPadding).fillMaxWidth().animateContentSize(DS.panel())
@@ -1894,37 +1911,26 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
 }
 
 @Composable
-private fun RelatedShelf(
+private fun SeasonRow(
     items: List<HGSeries>,
-    currentId: String,
-    onOpen: (String) -> Unit,
+    currentSid: String,
+    onSwitchSeason: (String) -> Unit,
     inset: Dp = 20.dp,
-    cardWidth: Dp = 104.dp,
 ) {
-    val c = IdjThemeColors
     val go = app.iduanju.ui.LocalNavigate.current
-    val cardHeight = cardWidth * (4f / 3f)
-    SectionHeader2("系列", "共 ${items.size} 季", inset = inset, modifier = Modifier.padding(top = 24.dp)) {
+    val sorted = remember(items) { app.iduanju.core.hongguo.SeasonParser.sorted(items.distinctBy { it.seriesId }) }
+    if (sorted.size <= 1) return
+    SectionHeader2("选季", "共 ${sorted.size} 季", inset = inset, modifier = Modifier.padding(top = 20.dp)) {
         MoreLink("搜全系列", Icons.Filled.Search) {
-            val base = app.iduanju.core.hongguo.SeasonParser.parse(items.firstOrNull { it.seriesId == currentId }?.title ?: "").base
-            if (base.isNotBlank()) go(actorSearchRoute(base, currentId))
+            val current = sorted.firstOrNull { it.seriesId == currentSid } ?: sorted.firstOrNull()
+            val base = app.iduanju.core.hongguo.SeasonParser.parse(current?.title.orEmpty()).base
+            if (base.isNotBlank()) go(actorSearchRoute(base, currentSid))
         }
     }
-    LazyRow(Modifier.padding(top = 12.dp), contentPadding = PaddingValues(start = inset, end = inset, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(items.distinctBy { it.seriesId }, key = { it.seriesId }) { s ->
-            val on = s.seriesId == currentId
-            Column(Modifier.width(cardWidth).pressClick(0.97f, enabled = !on, label = s.title) { onOpen(s.seriesId) }) {
-                Box(Modifier.size(cardWidth, cardHeight).then(if (on) Modifier.border(2.dp, c.accent, RoundedCornerShape(16.dp)).padding(4.dp) else Modifier)) {
-                    PosterArt(s.cover, Modifier.fillMaxSize(), corner = 12.dp)
-                    if (on) Box(Modifier.padding(6.dp).height(18.dp).clip(RoundedCornerShape(5.dp)).background(c.accent).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                        Text("当前", color = c.onAccent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Text(s.title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
-                val seasonLabel = app.iduanju.core.hongguo.SeasonParser.label(s, items)
-                val sub = listOfNotNull(seasonLabel, if (s.episodeCount > 0) "${s.episodeCount} 集" else null).joinToString(" · ")
-                if (sub.isNotEmpty()) Text(sub, color = c.secondary, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
-            }
+    LazyRow(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(sorted, key = { it.seriesId }) { s ->
+            val label = app.iduanju.core.hongguo.SeasonParser.label(s, sorted) ?: s.title
+            ToneChip(label, s.seriesId == currentSid) { onSwitchSeason(s.seriesId) }
         }
     }
 }

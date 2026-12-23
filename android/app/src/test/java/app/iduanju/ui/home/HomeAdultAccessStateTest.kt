@@ -111,7 +111,7 @@ class HomeAdultAccessStateTest {
         val history = listOf(
             progress("", false).copy(seriesId = builtinSid),
             progress("different-folder", false).copy(seriesId = builtinSid),
-            progress("", false).copy(seriesId = "hg:garbage"),
+            progress("", false).copy(seriesId = "hg:garbage", title = "garbage-title"),
         )
         val visible = visibleHistoryForHome(
             history,

@@ -8,6 +8,7 @@ import app.iduanju.core.cms.MacCMS
 import app.iduanju.core.plugin.PluginVideo
 import app.iduanju.core.tg.TGVideo
 import app.iduanju.core.tvbox.TVBoxId
+import app.iduanju.core.hongguo.SeasonParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +44,28 @@ internal fun sourceKeyOfSid(sid: String): String = when {
     sid.startsWith("hg:") || sid.startsWith("huangguo:") -> "huangguo"
     sid.all { it.isDigit() } && sid.isNotEmpty() -> "hongguo"
     else -> sid
+}
+
+/** Display-only projection key: same source + same base title (season suffix removed, bare = season 1) collapses to one visible row. Spinoffs never merge; stored progress stays per-sid. */
+internal fun seasonMergeBaseKey(title: String): String? {
+    if (title.isBlank()) return null
+    if (SeasonParser.spinoffTag(title) != null) return null
+    val base = SeasonParser.parse(title).base.trim().trim('"', '\'', '\u201C', '\u201D', '\u300A', '\u300B').trim()
+    if (base.length < 2) return null
+    return base.replace(Regex("\\s+"), " ").lowercase()
+}
+
+/** Visible history collapses seasons of one series (same source, same base title) to the latest-watched row, sorted newest first. Non-mergeable rows keep their exact-sid identity. */
+internal fun mergedSeasonHistory(rows: List<WatchProgress>): List<WatchProgress> {
+    val best = LinkedHashMap<String, WatchProgress>()
+    for (row in rows) {
+        val base = seasonMergeBaseKey(row.title)
+        val key = if (base == null) "single\u0000" + row.homeGroupId + "\u0000" + row.seriesId
+                  else row.homeGroupId + "\u0000" + sourceKeyOfSid(row.seriesId) + "\u0000" + base
+        val prev = best[key]
+        if (prev == null || row.updatedAt > prev.updatedAt) best[key] = row
+    }
+    return best.values.sortedByDescending { it.updatedAt }
 }
 
 private fun hasConfirmedTelegramHistorySid(sid: String): Boolean {
@@ -518,10 +541,10 @@ class LibraryStore(ctx: Context) {
         adultUnlocked: Boolean,
         sid: String,
         adultFolderSourceKeys: Set<String> = emptySet(),
-    ): WatchProgress? = visibleHistory(adultFolderIds, adultUnlocked, adultFolderSourceKeys).firstOrNull { it.seriesId == sid }
+    ): WatchProgress? = visibleHistoryUnmerged(adultFolderIds, adultUnlocked, adultFolderSourceKeys).firstOrNull { it.seriesId == sid }
 
     /** Ordinary history stays resident; adult partitions are read only after the process gate opens. */
-    fun visibleHistory(
+    fun visibleHistoryUnmerged(
         adultFolderIds: Set<String>,
         adultUnlocked: Boolean,
         adultFolderSourceKeys: Set<String> = emptySet(),
@@ -530,6 +553,13 @@ class LibraryStore(ctx: Context) {
         val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
         return (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
     }
+
+    /** Displayed history: seasons of one series (same source, same base title) show only the latest-watched season. Internal progress stays per-sid. */
+    fun visibleHistory(
+        adultFolderIds: Set<String>,
+        adultUnlocked: Boolean,
+        adultFolderSourceKeys: Set<String> = emptySet(),
+    ): List<WatchProgress> = mergedSeasonHistory(visibleHistoryUnmerged(adultFolderIds, adultUnlocked, adultFolderSourceKeys))
 
     /** Continue-watching rows use the same exact-ID / confirmed-source gate as history. */
     fun visibleContinueWatching(
@@ -561,8 +591,10 @@ class LibraryStore(ctx: Context) {
             )
             else -> visibleHistory(adultFolderIds, adultUnlocked, adultFolderSourceKeys)
         }
-        return visibleHistoryForAdultFolderIds(candidates, adultFolderIds, adultUnlocked, adultFolderSourceKeys)
-            .sortedByDescending { it.updatedAt }
+        return mergedSeasonHistory(
+            visibleHistoryForAdultFolderIds(candidates, adultFolderIds, adultUnlocked, adultFolderSourceKeys)
+                .sortedByDescending { it.updatedAt },
+        )
     }
 
     fun historyForFolder(

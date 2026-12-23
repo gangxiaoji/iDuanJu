@@ -247,6 +247,7 @@ fun formatCount(n: Long) = HomeFmt.count(n)
 /** Cross-screen handoff when user picks "仅搜此文件夹" from a Home folder long-press menu. */
 object SearchFolderJump {
     var folderId: String? = null
+    var sourceKey: String? = null
 }
 
 internal fun folderIconVector(icon: String, locked: Boolean): ImageVector = when {
@@ -472,7 +473,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 onEditFolder = { editingFolder = it },
                                 onNewFolderWithSource = { seedKey -> createFolderSeedKey = seedKey; showCreateFolder = true },
                                 onRenameSource = { renamingPage = it },
-                                onSearchFolder = { fid -> SearchFolderJump.folderId = fid; onSearch() },
+                                onSearchFolder = { fid -> SearchFolderJump.folderId = fid; SearchFolderJump.sourceKey = null; onSearch() },
                                 onToggleFolderLock = toggleFolderLockAction,
                                 onToast = { homeToast = it },
                             )
@@ -523,7 +524,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 .ymControlSurface(CircleShape, floating = true)
                                 .testTag("home.search")
                                 .pressClick(0.98f, label = "搜索") {
-                                    activeFolderEntry?.let { SearchFolderJump.folderId = it.folder.id }
+                                    SearchFolderJump.folderId = activeFolderEntry?.folder?.id
+                                    SearchFolderJump.sourceKey = current.key.takeIf { it.startsWith("plugin:") || it.startsWith("cms:") }
                                     onSearch()
                                 }
                                 .padding(horizontal = 14.dp),
@@ -565,7 +567,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         onEditFolder = { editingFolder = it },
                         onNewFolderWithSource = { seedKey -> createFolderSeedKey = seedKey; showCreateFolder = true },
                         onRenameSource = { renamingPage = it },
-                        onSearchFolder = { fid -> SearchFolderJump.folderId = fid; onSearch() },
+                        onSearchFolder = { fid -> SearchFolderJump.folderId = fid; SearchFolderJump.sourceKey = null; onSearch() },
                         onToggleFolderLock = toggleFolderLockAction,
                         onToast = { homeToast = it },
                     )
