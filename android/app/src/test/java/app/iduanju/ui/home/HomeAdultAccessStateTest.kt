@@ -119,7 +119,9 @@ class HomeAdultAccessStateTest {
             adultFolderIds = adultHomeFolderIds(folders),
             adultFolderSourceKeys = adultHomeFolderSourceKeys(folders),
         )
-        assertEquals(history, visible) // duplicate membership means the blank-ID row stays visible; exact unrelated ID wins.
+        // Duplicate membership means no row is adult-filtered; the two same-series rows then
+        // collapse to one display row across folders (merge key excludes homeGroupId), won by the first on a tie.
+        assertEquals(listOf(history[0], history[2]), visible)
 
         val uniqueFolders = folders.filterNot { it.id == "dup-adult" || it.id == "dup-ordinary" }
         val uniqueVisible = visibleHistoryForHome(
