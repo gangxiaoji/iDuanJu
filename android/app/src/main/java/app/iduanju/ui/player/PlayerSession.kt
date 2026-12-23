@@ -55,7 +55,29 @@ internal fun persistPlaybackProgress(
     adultUnlocked: Boolean,
 ): Boolean {
     if (origin?.adult == true && !adultUnlocked) return false
-    library.record(progress.withHomeFolderOrigin(origin))
+    var resolved = progress.withHomeFolderOrigin(origin)
+    if (resolved.homeGroupId.isBlank()) {
+        // History-entry rewatch reaches the player without an explicit origin, and
+        // sid-based folder resolution can fail for legacy/unconfirmed sources. Fall
+        // back to the stored row's own attribution so the rewrite does not turn a
+        // folder-owned record into an unassigned one (which would survive the folder
+        // being hidden again). Adult partitions are only consulted while unlocked;
+        // a stored adult attribution still drops the write while locked.
+        val sid = LibraryStore.normalizePortableSid(resolved.seriesId)
+        val existing = if (adultUnlocked) {
+            library.exportHistoryWithAdults()
+                .firstOrNull { LibraryStore.normalizePortableSid(it.seriesId) == sid && it.homeGroupId.isNotBlank() }
+        } else {
+            library.progress(sid)
+                ?: library.history.firstOrNull { LibraryStore.normalizePortableSid(it.seriesId) == sid }
+        }
+        if (existing?.homeGroupId?.isNotBlank() == true) {
+            if (existing.homeGroupAdult && !adultUnlocked) return false
+            resolved = resolved.copy(homeGroupId = existing.homeGroupId, homeGroupAdult = existing.homeGroupAdult)
+        }
+    }
+    if (resolved.homeGroupAdult && resolved.homeGroupId.isNotBlank() && !adultUnlocked) return false
+    library.record(resolved)
     return true
 }
 

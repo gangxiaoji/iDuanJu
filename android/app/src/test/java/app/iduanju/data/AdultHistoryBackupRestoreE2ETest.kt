@@ -1289,6 +1289,120 @@ class AdultHistoryBackupRestoreE2ETest {
         )
     }
 
+    @Test
+    fun historyEntryRewatchKeepsFolderAttributionSoSecondHideFiltersAgain() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "history-rewatch-$suffix"
+        val folder = app.settings.createFolder(
+            name = "历史重看保留归属 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = false,
+            confirmedSourceKeys = emptyList(),
+        )
+        val sid = PluginVideo.sid(pluginId, "series-history-rewatch")
+        // First watch from the plugin's own home page carries the folder origin.
+        val firstRow = progress(sid, folder.id, updatedAt = 1000L).copy(homeGroupAdult = false, seconds = 10.0)
+        assertTrue(
+            persistPlaybackProgress(
+                app.library, firstRow,
+                HomeFolderPlaybackOrigin(folder.id, adult = false),
+                adultUnlocked = false,
+            ),
+        )
+        assertEquals(folder.id, app.library.history.first { it.seriesId == sid }.homeGroupId)
+        // Source shown: the record is visible in Continue Watching.
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+
+        // Rewatch by tapping the history row: the detail/player route carries no
+        // origin, and sid-based folder resolution cannot help here (the source key
+        // is unconfirmed), so the player writes a blank-attribution row, origin null.
+        assertNull(homeFolderOriginForSeriesId(app.settings.homeFolders, sid))
+        val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 25.0)
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, null, adultUnlocked = false))
+
+        // The origin-less rewrite must not erase the stored folder attribution.
+        val stored = app.library.history.first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertFalse(stored.homeGroupAdult)
+        assertEquals(25.0, stored.seconds, 0.001)
+        // Source shown again: still visible.
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+        // Source hidden again: the exact folder ID filters the record out again.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun historyEntryRewatchWhileUnlockedKeepsAdultAttributionAndStaysHiddenWhileLocked() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "history-rewatch-adult-$suffix"
+        val folder = app.settings.createFolder(
+            name = "成人历史重看保留归属 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = emptyList(),
+        )
+        val sid = PluginVideo.sid(pluginId, "series-history-rewatch-adult")
+        assertNull(homeFolderOriginForSeriesId(app.settings.homeFolders, sid))
+
+        // First watch from the adult folder's own page, gate unlocked.
+        val firstRow = progress(sid, folder.id, updatedAt = 1000L).copy(homeGroupAdult = true, seconds = 10.0)
+        assertTrue(
+            persistPlaybackProgress(
+                app.library, firstRow,
+                HomeFolderPlaybackOrigin(folder.id, adult = true),
+                adultUnlocked = true,
+            ),
+        )
+        val firstStored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, firstStored.homeGroupId)
+        assertTrue(firstStored.homeGroupAdult)
+        // Locked: hidden everywhere.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+
+        // Rewatch from the history row while unlocked: no origin, blank row.
+        val rewatchRow = progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 30.0)
+        assertTrue(persistPlaybackProgress(app.library, rewatchRow, null, adultUnlocked = true))
+
+        // No unassigned ordinary duplicate; the adult partition row keeps its attribution.
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(30.0, stored.seconds, 0.001)
+
+        // Locked again: hidden on global and ordinary shelves; unlocked: visible on the adult shelf.
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = false,
+                folderId = "ordinary-shelf", folderAdult = false,
+            ).none { it.seriesId == sid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = true,
+                folderId = folder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(
         seriesId = seriesId,
         title = seriesId,

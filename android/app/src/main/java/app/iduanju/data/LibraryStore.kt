@@ -663,26 +663,36 @@ class LibraryStore(ctx: Context) {
 
     fun record(p: WatchProgress) {
         val sid = normalizePortableSid(p.seriesId)
-        if (p.homeGroupAdult && p.homeGroupId.isNotBlank()) {
-            val meta = readAdultHistoryMeta(p.homeGroupId)
+        // A progress rewrite without an origin (e.g. rewatching by tapping a history
+        // row, whose detail/player route carries no home origin, and whose sid cannot
+        // be re-resolved to a folder) must not erase the stored row's folder
+        // attribution. Keep the existing homeGroupId/homeGroupAdult for the same sid,
+        // otherwise the row becomes unassigned and stops being filtered out when its
+        // folder/source is hidden again.
+        val effective = if (p.homeGroupId.isBlank()) {
+            history.firstOrNull { normalizePortableSid(it.seriesId) == sid && it.homeGroupId.isNotBlank() }
+                ?.let { p.copy(homeGroupId = it.homeGroupId, homeGroupAdult = it.homeGroupAdult) } ?: p
+        } else p
+        if (effective.homeGroupAdult && effective.homeGroupId.isNotBlank()) {
+            val meta = readAdultHistoryMeta(effective.homeGroupId)
             val floor = maxOf(meta.deleted[sid] ?: 0L, meta.clearedAt)
-            val timestamp = maxOf(p.updatedAt, floor + 1L)
-            val folderItems = readAdultFolderHistory(p.homeGroupId).toMutableList()
-            val normalizedAdult = p.copy(seriesId = sid, updatedAt = timestamp, homeGroupAdult = true)
+            val timestamp = maxOf(effective.updatedAt, floor + 1L)
+            val folderItems = readAdultFolderHistory(effective.homeGroupId).toMutableList()
+            val normalizedAdult = effective.copy(seriesId = sid, updatedAt = timestamp, homeGroupAdult = true)
             folderItems.removeAll { it.seriesId == sid }
             folderItems.add(0, normalizedAdult)
             while (folderItems.size > 200) folderItems.removeAt(folderItems.lastIndex)
-            adultHistoryCache[p.homeGroupId] = folderItems
-            addAdultFolderIndex(p.homeGroupId)
-            writeAdultFolderHistory(p.homeGroupId, folderItems)
-            writeAdultHistoryMeta(p.homeGroupId, meta.copy(deleted = meta.deleted - sid))
+            adultHistoryCache[effective.homeGroupId] = folderItems
+            addAdultFolderIndex(effective.homeGroupId)
+            writeAdultFolderHistory(effective.homeGroupId, folderItems)
+            writeAdultHistoryMeta(effective.homeGroupId, meta.copy(deleted = meta.deleted - sid))
             updatePeek(normalizedAdult.seriesId, normalizedAdult.title, normalizedAdult.cover)
             return
         }
         val floor = maxOf(historyDeleted[sid] ?: 0L, historyClearedAt)
-        val ts = maxOf(p.updatedAt, floor + 1L)
+        val ts = maxOf(effective.updatedAt, floor + 1L)
         historyDeleted.remove(sid)
-        val normalized = p.copy(seriesId = sid, updatedAt = ts)
+        val normalized = effective.copy(seriesId = sid, updatedAt = ts)
         history.removeAll { it.seriesId == sid }
         history.add(0, normalized)
         while (history.size > 200) history.removeAt(history.size - 1)
