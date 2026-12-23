@@ -382,7 +382,12 @@ class LibraryStore(ctx: Context) {
         }
         fMeta.deleted.forEach { (k, v) -> favDeleted[normalizePortableSid(k)] = v }
         favClearedAt = fMeta.clearedAt
-        runCatching { readMap("lineChoice", lineChoice) }
+        runCatching {
+            readMap("lineChoice", lineChoice)
+            val normalizedLines = LinkedHashMap<String, String>()
+            lineChoice.forEach { (k, v) -> normalizedLines[normalizePortableSid(k)] = v }
+            lineChoice.clear(); lineChoice.putAll(normalizedLines)
+        }
         runCatching { readMap("qualityChoice", qualityChoice) }
         val meta = SearchHistoryMeta.fromJSON(sp.getString("searchMeta", null))
         searchAdded.putAll(meta.added)
@@ -1133,9 +1138,11 @@ class LibraryStore(ctx: Context) {
 
     // ── per-series playback choices ─────────────────────────────────────────────────────────────────────
 
-    /** 线路 chosen by hand for this title (`HGPlayLine.id`). */
-    fun preferredLine(sid: String): String? = lineChoice[sid]
-    fun setPreferredLine(sid: String, lineId: String?) = choose("lineChoice", lineChoice, sid, lineId)
+    /** 线路 chosen by hand for this title (`HGPlayLine.id`). 键统一走 normalizePortableSid：
+     *  历史记录里的 sid 是归一化后的（如 hg:/tg: 老格式转 huangguo:/冒号式），从历史重进时
+     *  用归一化键才能读到当初按原始 sid 记住的线路。 */
+    fun preferredLine(sid: String): String? = lineChoice[normalizePortableSid(sid)]
+    fun setPreferredLine(sid: String, lineId: String?) = choose("lineChoice", lineChoice, normalizePortableSid(sid), lineId)
     /** 画质 label chosen by hand for this title. */
     fun preferredQuality(sid: String): String? = qualityChoice[sid]
     fun setPreferredQuality(sid: String, quality: String?) = choose("qualityChoice", qualityChoice, sid, quality)

@@ -252,9 +252,17 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
 
     val resume = lib.progressForHomeFolder(activeSid, activeHomeFolderOrigin)
     var lineIndex by remember(activeSid) { mutableIntStateOf(0) }
+    // lineReady 前不要把 lineId 传给播放器：详情首帧时 lineIndex 还是初始 0，effect 还没把
+    // preferredLine 恢复进来；若此时让播放器先合成，它会拿 l0 当 startLineId 记住（之后会话
+    // remember 不再更新），重进就被压回第一条线。恢复完成前传 null，会话开播时直接按
+    // preferredLine 选线，与这里恢复的结果一致。
+    var lineReady by remember(activeSid) { mutableStateOf(false) }
     LaunchedEffect(d, activeSid) {
         d?.lines?.let { ls ->
-            lineIndex = lib.preferredLine(activeSid)?.let { id -> ls.indexOfFirst { it.id == id && it.episodes.isNotEmpty() } }?.takeIf { it >= 0 } ?: 0
+            lineIndex = app.iduanju.ui.player.StartLinePlanner.chooseIndex(
+                ls.map { it.id to it.episodes.isNotEmpty() }, null, lib.preferredLine(activeSid), false,
+            )
+            lineReady = true
         }
     }
     val eps = remember(d, lineIndex) { d?.let { dd -> dd.lines.getOrNull(lineIndex)?.episodes?.takeIf { it.isNotEmpty() } ?: dd.episodes }.orEmpty() }
@@ -334,7 +342,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         }
     }
     val inlineStartEp = if (inlinePlaybackRequest.first == activeSid) inlinePlaybackRequest.second ?: startEp else startEp
-    val inlineLineId = d?.lines?.getOrNull(lineIndex)?.id
+    val inlineLineId = if (lineReady) d?.lines?.getOrNull(lineIndex)?.id else null
     val playTitle = when {
         live -> "观看直播"
         resume == null -> "开始播放"

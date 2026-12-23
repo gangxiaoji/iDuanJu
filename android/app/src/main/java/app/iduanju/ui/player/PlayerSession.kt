@@ -114,6 +114,31 @@ internal object AutoplayIntent {
 }
 
 /**
+ * 开播时选哪条线：显式 startLineId（电视端选集器选中的线、详情页已恢复好的请求线）优先，
+ * 其次上次记住的 preferredLine（手动点选或自动切线成功后写入），都没有时第一条；
+ * 电视端两者都对不上则落到第一条有集内容的线，手机端直接第一条。
+ * 纯函数：线 id 列表 + 每条线是否有集 + 两个候选 id → 下标。
+ */
+internal object StartLinePlanner {
+    fun chooseIndex(
+        lines: List<Pair<String, Boolean>>,
+        startLineId: String?,
+        preferredLineId: String?,
+        tvFallback: Boolean,
+    ): Int {
+        val found = sequenceOf(startLineId, preferredLineId).filterNotNull()
+            .map { id -> lines.indexOfFirst { it.first == id && it.second } }
+            .firstOrNull { it >= 0 }
+        if (found != null) return found
+        if (tvFallback) {
+            val first = lines.indexOfFirst { it.second }
+            if (first >= 0) return first
+        }
+        return 0
+    }
+}
+
+/**
  * 纯自动切换计划：当前流失败后先试同线未试过且能播的流，再试下一条未试过且有本集的线，
  * 都没有（或本集自动切换次数已用完）就停（None = 走失败态）。
  * PlayerSession.failover 只按这个结果落状态：切流同步选中态并记住画质，切线同步当前线并记住线路。
@@ -547,11 +572,9 @@ class PlayerSession internal constructor(
     }
 
     private fun chooseStartLine(d: HGSeriesDetail) {
-        lineIndex = sequenceOf(startLineId, lib.preferredLine(seriesId)).filterNotNull()
-            .map { id -> d.lines.indexOfFirst { it.id == id && it.episodes.isNotEmpty() } }
-            .firstOrNull { it >= 0 }
-            ?: (if (tvPlayback) d.lines.indexOfFirst { it.episodes.isNotEmpty() }.takeIf { it >= 0 } else null)
-            ?: 0
+        lineIndex = StartLinePlanner.chooseIndex(
+            d.lines.map { it.id to it.episodes.isNotEmpty() }, startLineId, lib.preferredLine(seriesId), tvPlayback,
+        )
     }
 
     // ── navigation ──────────────────────────────────────────────────────────────────────────────────────

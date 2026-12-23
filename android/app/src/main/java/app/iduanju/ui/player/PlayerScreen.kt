@@ -194,6 +194,9 @@ private fun PlayerContent(
     // lineIndex（高亮/选集/回传 lineId 随之跟到新源）。回传后上面的 effect 按新 lineId 核对，
     // 请求线与当前线一致就不再触发切线，不会打回去；详情页手点源仍走上面的 effect 正常切。
     LaunchedEffect(session.currentLineIndex, session.detail) {
+        // 详情还没加载完时 currentLineIndex 只是初始 0，不是权威当前线：这时回传会把详情页
+        // 已按 preferredLine 恢复好的选中改回第一条（重进压回首源的另一半根源）。
+        if (session.detail == null) return@LaunchedEffect
         onLineIndexChanged?.invoke(session.currentLineIndex)
     }
 
