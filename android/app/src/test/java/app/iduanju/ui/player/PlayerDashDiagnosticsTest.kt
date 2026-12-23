@@ -66,6 +66,13 @@ class PlayerDashDiagnosticsTest {
         assertFalse(log.contains("secret"))
     }
 
+    @Test fun pluginExactDimensionsShowActualWidthTimesHeight() {
+        assertTrue(TechTags.resolutionFor(1920, 800, "1080P", exactDimensions = true) == "1920x800")
+        assertTrue(TechTags.resolutionFor(1920, 1080, "1080P", exactDimensions = true) == "1920x1080")
+        assertTrue(TechTags.resolutionFor(0, 0, "1080P", exactDimensions = true) == "1080P")
+        assertTrue(TechTags.resolutionFor(1920, 800, "1080P") == "1080P")
+    }
+
     @Test fun untrustedActualFormatIdentifiersAndMimeAreNotEchoed() {
         val log = PlayerDashDiagnostics.event(
             event = "track_selection",

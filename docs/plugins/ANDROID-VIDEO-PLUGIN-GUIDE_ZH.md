@@ -127,6 +127,31 @@ DASH URL 与播放器重定向落点不按 hostname/IP 类别、DNS 公网/私�
 
 插件 `host.http` 请求仍执行 `http` / `https`、拒绝非空 username/password 凭据、端口限 `80` / `443` 的校验；Android 当前请求入口不将 `permissions.http` 当作 host/IP 拦截表。`cookieShare` 仍按 §1 显式来源/目标域名和 Cookie 名称规则校验，并且只在宿主 HTTPS 请求中转发；启用 `login` 的插件可用 `host.cookie.get` 读取对该 URL 可见的 Cookie 值。`permissions.media` 是可选 manifest 声明，不能把它误写成当前 DASH validator 的 host/IP 过滤器。
 
+## 2A. 首页看板布局：多榜货架与单榜纵向
+
+编辑式首页的布局由 `home()` 返回的 `categories` 决定，只使用既有字段 `id`、`name`、`isRank`、`group`、`isHome`，没有单独的布局字段：
+
+- **同 `group` 多看板（组内看板数 ≥2）**：该组渲染为首页分区：顶部页签、首个看板前 5 条的大图、每个看板一行货架，货架标题带「查看更多」进入该看板的完整分页列表（纵向网格，滚到近尾自动加载下一页）。手机端货架为横向滚动，完整内容通过「查看更多」查看。
+- **单看板组（组内看板数 =1）**：保留顶部页签与首 5 条大图，下方直接渲染纵向海报网格，滚动接近底部时自动加载下一页；下拉刷新重新加载第 1 页。大图已展示的 5 条不重复出现在网格中；`isRank` 看板在网格中显示序号。
+- **无 `group` 且未触发编辑式看板**（只有推荐与分类、没有点名或排名聚合）：仍走经典式列表：分类 chips、仅首个分类有大图、纵向网格自动分页，行为不变。
+
+配置方式：逻辑上属于同一首页分区的看板设为相同 `group`，每个独立分类用各自唯一的 `group`。例如：
+
+```js
+categories: [
+  { id: "home_hot_movie", name: "热门电影", group: "首页" },
+  { id: "home_hot_tv", name: "热门剧集", group: "首页" },
+  { id: "movie", name: "电影", group: "电影" },
+  { id: "tv", name: "剧集", group: "剧集" },
+]
+```
+
+分页契约不变：分类数据通过既有 `category(id, page)` 取数，宿主按页递增请求并按条目 id（`seriesId`）去重；插件应正确返回 `hasMore`（到尾时为 `false`），返回空的新一页也会停止自动加载。单榜纵向网格与多榜「查看更多」页共用同一契约。
+
+兼容性：此前单看板组在手机端渲染为一行横向货架，完整列表需点进「查看更多」；自本版起改为直接纵向加载（保留大图）。多看板组与经典式插件不变。电视端首页渲染不受本次改动影响（仍为货架加合集页）。
+
+播放清晰度展示：非 DASH 流对象可带 `width`、`height`、`bitrate`、`codec`（或 `codecs`），宿主会保留这些字段。播放器顶部信息行对插件流优先显示实际宽高（实测分辨率优先、声明值兜底），例如显示 `1920x800`；播放切换菜单仍显示插件给出的档位名（如 `1080P`）。结构化双轨 DASH 维持既有短边档位徽标，不受影响。
+
 ## 3. 详情页相关推荐
 
 视频 `detail({ id })` 可在原有详情对象中增加 `recommendations`。它与 `mode: "list"` 的 `items`（二级列表）以及 `relatedSeries`（季/系列关系）是不同字段，不会改变当前详情页类型。
@@ -218,6 +243,7 @@ node --test plugins/bilibili-public-dash/test.cjs
 ## 7. 实现索引
 
 - 插件输出映射、双轨解析、相关推荐及安全诊断：[`PluginVideo.kt`](../../android/core/src/main/kotlin/app/iduanju/core/plugin/PluginVideo.kt)
+- 首页看板布局（多榜货架、单榜纵向分页网格）：[`HomeFeedViews.kt`](../../android/app/src/main/java/app/iduanju/ui/home/HomeFeedViews.kt)（`PluginEditorialPage` / `PluginSingleBoardPage`）
 - DASH 数据结构与限制：[`HGModels.kt`](../../android/core/src/main/kotlin/app/iduanju/core/hongguo/HGModels.kt)
 - MPD 生成与 URL/重定向网络测试：[`DashMpd.kt`](../../android/app/src/main/java/app/iduanju/ui/player/DashMpd.kt)、[`PlayerDashNetworkIntegrationTest.kt`](../../android/app/src/test/java/app/iduanju/ui/player/PlayerDashNetworkIntegrationTest.kt)
 - 进度门槛及上报请求：[`PluginProgressReportPolicy.kt`](../../android/app/src/main/java/app/iduanju/plugin/PluginProgressReportPolicy.kt)、[`PluginAccountManager.kt`](../../android/app/src/main/java/app/iduanju/plugin/PluginAccountManager.kt)、[`PlayerSession.kt`](../../android/app/src/main/java/app/iduanju/ui/player/PlayerSession.kt)

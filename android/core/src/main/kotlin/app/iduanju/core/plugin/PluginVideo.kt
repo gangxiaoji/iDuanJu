@@ -507,7 +507,16 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             }
             val h = PluginOut.headers(st.opt("headers")).toMutableMap()
             if (h.keys.none { it.equals("user-agent", true) }) h["User-Agent"] = inst.host.learnedUA ?: PluginHost.DEFAULT_UA
-            HGStream("p$i", PluginOut.s(st.opt("name"), 40).ifEmpty { host }, u, key = key, kind = kind, headers = h, hlsManifest = inlineManifest)
+            HGStream(
+                streamId = "p$i",
+                quality = PluginOut.s(st.opt("name"), 40).ifEmpty { host },
+                url = u,
+                width = diagnosticPositiveInt(st.opt("width"), HGDashLimits.MAX_DIMENSION) ?: 0,
+                height = diagnosticPositiveInt(st.opt("height"), HGDashLimits.MAX_DIMENSION) ?: 0,
+                codec = PluginOut.s(st.opt("codec") ?: st.opt("codecs"), 100),
+                bitrate = diagnosticPositiveInt(st.opt("bitrate")) ?: diagnosticPositiveInt(st.opt("bandwidth")) ?: 0,
+                key = key, kind = kind, headers = h, hlsManifest = inlineManifest,
+            )
         }
         val first = streams.firstOrNull() ?: throw ProviderException.upstream(
             if (pluginStreamCandidates == 0) "插件 play() 未返回流地址"

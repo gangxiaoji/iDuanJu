@@ -395,7 +395,7 @@ class PlayerSession internal constructor(
         override fun onPlayerError(e: PlaybackException) = onFailed(e)
         override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying; wakePoll() }
         override fun onTracksChanged(tracks: Tracks) {
-            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
+            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash(), exactDimensions = preferExactDimensions(), declaredWidth = stream?.width ?: 0, declaredHeight = stream?.height ?: 0)
             audioTracks = choices(tracks, C.TRACK_TYPE_AUDIO)
             textTracks = choices(tracks, C.TRACK_TYPE_TEXT)
             recordDashDiagnostic("track_selection")
@@ -416,7 +416,7 @@ class PlayerSession internal constructor(
             wakePoll()
         }
         override fun onVideoSizeChanged(size: VideoSize) {
-            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
+            tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash(), exactDimensions = preferExactDimensions(), declaredWidth = stream?.width ?: 0, declaredHeight = stream?.height ?: 0)
             if (size.width > 0 && size.height > 0) {
                 videoAspect = size.width * size.pixelWidthHeightRatio / size.height.toFloat()
             }
@@ -825,8 +825,13 @@ class PlayerSession internal constructor(
         error = null
         watchJob?.cancel()
         liveRetries = 0
-        tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash())
+        tags = TechTags.from(player, quality, preferMeasuredResolution = isBilibiliStructuredDash(), exactDimensions = preferExactDimensions(), declaredWidth = stream?.width ?: 0, declaredHeight = stream?.height ?: 0)
         recordDashDiagnostic("first_frame", origin)
+    }
+
+    private fun preferExactDimensions(): Boolean {
+        val vid = episode?.vid ?: return false
+        return app.iduanju.core.plugin.PluginVideo.isPlugin(vid) && !isBilibiliStructuredDash()
     }
 
     private fun isBilibiliStructuredDash(): Boolean {

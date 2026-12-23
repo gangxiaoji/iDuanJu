@@ -31,6 +31,7 @@
 - **Android 视频插件新能力**（并入对接指南，要点如下，字段与校验以指南为准）
   - **通用双轨 DASH 与回退**：`play()` 返回的 `format: "dash"` 项用 `dash.video` + `dash.audio` 双轨描述（各自的 `url`、`backupUrls`、`mimeType`、`codecs`、`bandwidth`、`initializationRange` / `indexRange`，视频轨另需 `width` / `height` / `frameRate`）；`backupUrls` 最多 20 个候选。结构化 DASH 项可不带顶层 `url`。同一 `play()` 里其余合格的 MP4/HLS 项保留作回退，无效 DASH 不拖垮整组流。轨道地址须为绝对 HTTPS、无 URL 凭据、无 fragment，端口只能省略或为 443。
   - **详情页相关推荐**：视频 `detail()` 可增加 `recommendations`（与二级列表 `mode: "list"`、多季关系 `relatedSeries` 是不同字段）；推荐项可用 `cover`、`author` / `actors`、`remarks`、`tags`、`playCount`、`followCount`、`episodeCount`、`isNew`、`rank` 等字段，宿主最多读取 40 个并去重、去掉当前条目，点击走同一插件的 `detail`。推荐失败不影响主体详情。
+  - **首页看板布局**：`categories` 同一 `group` 的多个看板渲染为首页分区货架并带「查看更多」；只有一个看板的组渲染为大图加纵向网格、滚到近尾自动加载下一页；无 `group` 的经典式插件不受影响。字段与兼容说明见指南第 2A 节。
   - **账号观看进度上报**：可选能力 `accountReportProgress` 只在真实播放累计达标后触发（累计至少 1 秒、按真实播放 tick 记录、非强制上报 30 秒节流，暂停/退出可最终 flush 但不能绕过最低门槛）。当前 Android 路径限定 Bilibili UGC 插件（`permissions.login: true` 且声明该能力），PGC（番剧/影视）不支持；返回 `{ ok: false }` 表示未同步。本地历史与云端上报分开，上报失败不丢本地进度。
   - **错误与日志**：用 `host.error('E_PARSE' | 'E_UNSUPPORTED' | 'E_LOGIN_REQUIRED' | 'E_HTTP' | 'E_NETWORK' | 'E_TIMEOUT' | 'E_RATE_LIMIT', …)` 表达失败，不要吞错返回空列表伪装无内容。`host.log` 不会自动脱敏（截断到 500 字符、每插件保留最近 200 条），签名 URL、query、Cookie、CSRF 等不得写入日志。
   - **测试方法**：本仓库不包含旧版 `harness/idj.mjs` 通用测试 CLI；Android 视频/短剧插件的离线 fixture、Gradle 单测与 synthetic 插件测试见指南第 6 节，不要把 Android 专项测试当作所有插件类型的通用 harness。

@@ -29,6 +29,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -229,6 +235,13 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
 
     val selIdx = (PluginEditorialCache.selectedTab[p.id] ?: 0).coerceIn(0, tabs.lastIndex)
     val active = tabs[selIdx]
+    val singleBoard = (active as? PluginSubTab.Group)?.boards?.singleOrNull()
+    if (singleBoard != null) {
+        PluginSingleBoardPage(singleBoard, tabs, active, isPrimary, onOpen, homeFolder) { tp ->
+            PluginEditorialCache.selectedTab[p.id] = tabs.indexOf(tp).coerceAtLeast(0)
+        }
+        return
+    }
     val list = rememberSaveable("pl:${p.id}:${active.id}", saver = LazyListState.Saver) { LazyListState() }
     ReportScrolled(list)
 
@@ -289,6 +302,171 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
                 Box(Modifier.padding(top = 24.dp)) { ContinueRow(watching, onOpen) }
             }
             itemsIndexed(boards, key = { _, b -> b.id }, contentType = { _, _ -> "shelf" }) { n, b -> BoardShelf(b, n == 0, onOpen) }
+        }
+    }
+}
+
+private object PluginSingleBoardCache {
+    class Bucket(
+        val items: MutableList<HGSeries> = mutableListOf(),
+        var page: Int = 1,
+        var nextOffset: Int = 0,
+        var sessionId: String? = null,
+        var hasMore: Boolean = true,
+        var loaded: Boolean = false,
+        var firstIndex: Int = 0,
+        var firstOffset: Int = 0,
+    )
+    val buckets = java.util.concurrent.ConcurrentHashMap<String, Bucket>()
+    fun bucket(boardId: String): Bucket = buckets.computeIfAbsent(boardId) { Bucket() }
+}
+
+@Composable
+private fun PluginSingleBoardPage(
+    board: BoardSpec,
+    tabs: List<PluginSubTab>,
+    active: PluginSubTab,
+    isPrimary: Boolean,
+    onOpen: (String) -> Unit,
+    homeFolder: app.iduanju.data.HomeFolder?,
+    onSelectTab: (PluginSubTab) -> Unit,
+) {
+    val boardId = board.id
+    val metrics = LocalLayoutMetrics.current
+    val scope = rememberCoroutineScope()
+    val bucket = remember(boardId) { PluginSingleBoardCache.bucket(boardId) }
+    val items = remember(boardId) { mutableStateListOf<HGSeries>().apply { addAll(bucket.items) } }
+    var page by remember(boardId) { mutableIntStateOf(bucket.page) }
+    var hasMore by remember(boardId) { mutableStateOf(bucket.hasMore) }
+    var loading by remember(boardId) { mutableStateOf(false) }
+    var refreshing by remember(boardId) { mutableStateOf(false) }
+    var error by remember(boardId) { mutableStateOf<String?>(null) }
+    val grid = rememberSaveable(boardId, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
+    ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
+    DisposableEffect(boardId, grid) {
+        onDispose {
+            bucket.firstIndex = grid.firstVisibleItemIndex
+            bucket.firstOffset = grid.firstVisibleItemScrollOffset
+        }
+    }
+    val library = IdjApp.instance.library
+    val adultUnlocked = HomeAdultAccess.state.unlocked
+    val homeFolders = IdjApp.instance.settings.homeFolders
+    val adultIds = adultHomeFolderIds(homeFolders)
+    val adultSourceKeys = adultHomeFolderSourceKeys(homeFolders)
+    val folderSourceKeys = homeFolderSourceKeysForId(homeFolders, homeFolder?.id)
+    val watching by remember(homeFolder?.id, homeFolder?.adult, adultUnlocked, adultIds, adultSourceKeys, folderSourceKeys) {
+        derivedStateOf {
+            library.visibleContinueWatching(
+                adultIds, adultUnlocked, homeFolder?.id, homeFolder?.adult == true, adultSourceKeys, folderSourceKeys,
+            ).take(10)
+        }
+    }
+
+    suspend fun load(reset: Boolean = false) {
+        if (loading) return
+        if (!reset && !hasMore) return
+        loading = true
+        if (reset) refreshing = true
+        try {
+            val targetPage = if (reset) 1 else page
+            val offset = if (reset) 0 else bucket.nextOffset
+            val seenIds = if (reset) emptyList() else items.map { it.seriesId }
+            val p = withContext(Dispatchers.IO) {
+                board.fetch(
+                    page = targetPage, offset = offset,
+                    sessionId = if (reset) null else bucket.sessionId, seenIds = seenIds,
+                )
+            }
+            if (reset) {
+                items.clear()
+                bucket.items.clear()
+            }
+            val seen = items.map { it.seriesId }.toHashSet()
+            val fresh = p.items.filter { seen.add(it.seriesId) }
+            items.addAll(fresh)
+            bucket.items.addAll(fresh)
+            bucket.nextOffset = p.nextOffset ?: (offset + fresh.size)
+            bucket.sessionId = if (reset) p.sessionId else (p.sessionId ?: bucket.sessionId)
+            val newHasMore = p.hasMore && fresh.isNotEmpty()
+            hasMore = newHasMore
+            bucket.hasMore = newHasMore
+            page = targetPage + 1
+            bucket.page = page
+            bucket.loaded = true
+            error = null
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = e.message ?: "加载失败" }
+        finally {
+            loading = false
+            refreshing = false
+        }
+    }
+    LaunchedEffect(boardId) { if (!bucket.loaded && items.isEmpty()) load() }
+    val nearEnd by remember(grid) {
+        derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= grid.layoutInfo.totalItemsCount - 6 }
+    }
+    LaunchedEffect(nearEnd, items.size) { if (nearEnd && items.isNotEmpty()) load() }
+
+    val subTabs: @Composable (Modifier) -> Unit = { m ->
+        if (tabs.size > 4) {
+            LazyRow(m.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(tabs, key = { it.id }) { t ->
+                    OptionChip(t.label, t == active, minHeight = 36.dp) { onSelectTab(t) }
+                }
+            }
+        } else {
+            ContinuityCapsuleTabs(tabs, active, { it.label }, onSelectTab, m)
+        }
+    }
+
+    val cols = metrics.posterCols
+    val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+    val c = IdjThemeColors
+    GlassPullToRefresh(refreshing, {
+        if (!refreshing) scope.launch {
+            BoardCache.load(board, force = true)
+            load(reset = true)
+        }
+    }, Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            GridCells.Fixed(cols), state = grid, modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = metrics.pagePadding, end = metrics.pagePadding, bottom = rootBottomInset() + 16.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(bottom = 16.dp)) }
+            val heroVisible = items.size >= HERO_PICKS
+            if (heroVisible) item("hero", full, "hero") {
+                PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp)
+            }
+            if (isPrimary && watching.isNotEmpty()) item("watching", full, "watching") {
+                Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
+            }
+            val dropCount = if (heroVisible) HERO_PICKS else 0
+            val gridItems = if (heroVisible) items.drop(HERO_PICKS) else items
+            gridItemsIndexed(gridItems, key = { _, s -> s.seriesId }, contentType = { _, _ -> "poster" }) { i, s ->
+                val rank = if (board.isRank) i + dropCount + 1 else null
+                app.iduanju.ui.category.PosterCell(s, rank, homeShelfMeta(s), onOpen)
+            }
+            if (items.isEmpty()) {
+                when {
+                    error != null -> item("state", full, "state") {
+                        ErrorState("加载失败", note = error) { scope.launch { load() } }
+                    }
+                    loading || !bucket.loaded -> items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
+                    else -> item("state", full, "state") { EmptyState("该分类暂无内容") }
+                }
+            } else item("footer", full, "footer") {
+                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        loading && !refreshing -> GlassSpinner(size = 24.dp)
+                        error != null -> GlassTextButton(error!! + " · 点击重试", color = c.secondary, fontSize = 13.sp) { scope.launch { load() } }
+                        !hasMore -> Text("没有更多了", color = c.secondary, fontSize = 13.sp)
+                    }
+                }
+            }
         }
     }
 }
