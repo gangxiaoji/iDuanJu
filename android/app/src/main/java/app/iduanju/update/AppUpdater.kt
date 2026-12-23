@@ -106,6 +106,14 @@ class AppUpdater(private val ctx: Context) {
         } finally { checking = false }
     }
 
+    /** Unified-detection check: returns a newer release without presenting the dialog or honoring 忽略此版本. */
+    suspend fun checkNewerRelease(): AppRelease? {
+        if (!isIndependentPackage) return null
+        val r = fetchNewer()
+        sp.edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
+        return r
+    }
+
     fun ignore(r: AppRelease) { sp.edit().putString(KEY_IGNORED, r.tag).apply(); dismiss() }
     fun dismiss() { offer = null; if (phase !is Phase.Downloading) phase = Phase.Idle }
 

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FilterAltOff
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
@@ -76,6 +77,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -351,6 +353,33 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     DisposableEffect(Unit) { onDispose { onImmersiveChanged(false) } }
     val pinned by remember { derivedStateOf { scrolled[current.key] == true } }
     val ctx = LocalContext.current
+    val updateHub = remember {
+        app.iduanju.update.UpdateHubController(
+            IdjApp.instance.plugins,
+            IdjApp.instance.updater,
+            ctx.getSharedPreferences("idj", android.content.Context.MODE_PRIVATE),
+        )
+    }
+    var showUpdateSheet by remember { mutableStateOf(false) }
+    val onUpdateHubClick: () -> Unit = {
+        val snap = updateHub.snapshot
+        val now = System.currentTimeMillis()
+        val expired = snap == null || app.iduanju.update.UpdateHubLogic.isExpired(snap.checkedAtMs, now)
+        when {
+            updateHub.detecting -> {}
+            !expired && snap != null && (snap.hasUpdates || snap.failures.isNotEmpty()) -> showUpdateSheet = true
+            !expired && snap != null -> {
+                homeToast = "App 与插件订阅已是最新 · 上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)}"
+            }
+            else -> updateHub.detectAsync { after ->
+                when {
+                    after == null -> homeToast = "检测更新失败，请检查网络后重试"
+                    after.hasUpdates || after.failures.isNotEmpty() -> showUpdateSheet = true
+                    else -> homeToast = "App 与插件订阅已是最新 · 上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(after.checkedAtMs)}"
+                }
+            }
+        }
+    }
     val navGo = app.iduanju.ui.LocalNavigate.current
     var showOnboarding by remember {
         val sp = ctx.getSharedPreferences("idj", android.content.Context.MODE_PRIVATE)
@@ -479,6 +508,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             )
                         }
                         Spacer(Modifier.width(10.dp))
+                        HomeUpdateHubButton(updateHub, onUpdateHubClick)
+                        Spacer(Modifier.width(10.dp))
                         Row(
                             Modifier.height(38.dp)
                                 .ymControlSurface(CircleShape, floating = true)
@@ -541,6 +572,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        HomeUpdateHubButton(updateHub, onUpdateHubClick)
                         Row(
                             Modifier
                                 .height(42.dp)
@@ -655,6 +687,14 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         }
                     }
                 }
+                if (updateHub.detecting) {
+                    Text(
+                        updateHub.progressText ?: "正在检测更新…",
+                        color = c.secondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = metrics.pagePadding, vertical = 2.dp),
+                    )
+                }
                 if (homeToast != null) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -683,6 +723,13 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         }
                     },
                 )
+                if (showUpdateSheet) {
+                    HomeUpdateSheet(
+                        hub = updateHub,
+                        onDismiss = { showUpdateSheet = false },
+                        onToast = { homeToast = it },
+                    )
+                }
                 if (showOnboarding) MobileOnboardingSheet(
                     onDismiss = { dismissOnboarding() },
                     onGoPlugins = { dismissOnboarding(); navGo("plugins") },
@@ -861,6 +908,194 @@ private fun AiPage(onOpen: (String) -> Unit) {
         ) { activeIdx ->
             if (activeIdx == 1) app.iduanju.huangguo.HuangguoFeedPage(onOpen, aiOnly = true)
             else FeedPage(HomeSource.ai, onOpen)
+        }
+    }
+}
+
+/** 首页右上角统一更新入口：无结果/过期时点按全量检测，有更新时带角标并打开升级清单。 */
+@Composable
+private fun HomeUpdateHubButton(
+    hub: app.iduanju.update.UpdateHubController,
+    onClick: () -> Unit,
+) {
+    val c = IdjThemeColors
+    val snap = hub.snapshot
+    val count = snap?.updateCount ?: 0
+    val detecting = hub.detecting
+    val desc = when {
+        detecting -> "正在检测更新"
+        count > 0 -> "检测更新，有 $count 项可升级"
+        else -> "检测更新"
+    }
+    Box(
+        Modifier
+            .size(42.dp)
+            .testTag("home.update")
+            .pressClick(label = desc, enabled = !detecting) { onClick() },
+    ) {
+        Box(
+            Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (detecting) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+            } else {
+                Icon(
+                    Icons.Outlined.SystemUpdate, null,
+                    tint = if (count > 0) c.accent else c.secondary,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        if (count > 0 && !detecting) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .clip(CircleShape)
+                    .background(c.accent)
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    if (count > 99) "99+" else "$count",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeUpdateRow(
+    title: String,
+    sub: String,
+    checked: Boolean,
+    enabled: Boolean,
+    result: String?,
+    onToggle: (Boolean) -> Unit,
+) {
+    val c = IdjThemeColors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surface.copy(alpha = 0.65f))
+            .border(0.6.dp, c.hairline, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled) { onToggle(!checked) }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        GlassCheckbox(checked, { onToggle(it) }, enabled = enabled)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = c.secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (result != null) {
+                val ok = result.startsWith("已升级") || result.startsWith("App 更新已打开")
+                Text(result, color = if (ok) c.ok else c.accentWarm, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+    }
+}
+
+/** 可选升级清单：默认全选，可逐项取消；升级走现有插件安装与 App 更新流程。 */
+@Composable
+private fun HomeUpdateSheet(
+    hub: app.iduanju.update.UpdateHubController,
+    onDismiss: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    val snap = hub.snapshot
+    var selectedKeys by remember(snap?.checkedAtMs, snap?.pluginUpdates?.size, snap?.appNewVersion) {
+        mutableStateOf(app.iduanju.update.UpdateHubLogic.defaultSelectedKeys(snap))
+    }
+    var upgrading by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val selectedCount = selectedKeys.size
+
+    GlassBottomSheet(onDismiss, title = "检测更新", doneText = "完成", scroll = true) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (hub.detecting) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+                    Text(hub.progressText ?: "正在检测更新…", color = c.secondary, fontSize = 13.sp)
+                }
+            }
+            if (snap == null) {
+                Text("还没有检测结果，点「重新检测」开始。", color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp)
+            } else {
+                Text(
+                    "上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)} · 已检测 ${snap.subscriptionsChecked} 个订阅",
+                    color = c.secondary, fontSize = 12.sp,
+                )
+                if (snap.hasAppUpdate) {
+                    HomeUpdateRow(
+                        title = "App 本身",
+                        sub = "${snap.appCurrentVersion} → ${snap.appNewVersion}",
+                        checked = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys,
+                        enabled = !upgrading,
+                        result = results[app.iduanju.update.UpdateHubLogic.APP_KEY],
+                    ) { on ->
+                        selectedKeys = if (on) selectedKeys + app.iduanju.update.UpdateHubLogic.APP_KEY
+                        else selectedKeys - app.iduanju.update.UpdateHubLogic.APP_KEY
+                    }
+                }
+                snap.pluginUpdates.forEach { item ->
+                    HomeUpdateRow(
+                        title = item.name,
+                        sub = "v${item.currentVersion} → v${item.newVersion} · ${item.subscriptionName}",
+                        checked = item.pluginId in selectedKeys,
+                        enabled = !upgrading,
+                        result = results[item.pluginId],
+                    ) { on ->
+                        selectedKeys = if (on) selectedKeys + item.pluginId else selectedKeys - item.pluginId
+                    }
+                }
+                if (!snap.hasUpdates && snap.failures.isEmpty()) {
+                    Text("App 与插件订阅已是最新。", color = c.ok, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                snap.failures.forEach { f ->
+                    Text("检测失败：${f.label} — ${f.message}", color = c.accentWarm, fontSize = 12.5.sp, lineHeight = 18.sp)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                GlassButton(
+                    "重新检测",
+                    Modifier.weight(1f),
+                    ButtonTone.Glass,
+                    enabled = !hub.detecting && !upgrading,
+                ) {
+                    results = emptyMap()
+                    hub.detectAsync { }
+                }
+                GlassButton(
+                    if (upgrading) "升级中…" else "升级选中项（$selectedCount）",
+                    Modifier.weight(1f),
+                    ButtonTone.Primary,
+                    enabled = !upgrading && !hub.detecting && selectedCount > 0,
+                    loading = upgrading,
+                ) {
+                    val current = hub.snapshot
+                    val items = current?.pluginUpdates.orEmpty().filter { it.pluginId in selectedKeys }
+                    val appSelected = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys && current?.hasAppUpdate == true
+                    upgrading = true
+                    hub.upgradePlugins(
+                        items = items,
+                        openAppAfter = appSelected,
+                        onItem = { key, msg -> results = results + (key to msg) },
+                        onAppOpened = {
+                            onToast("App 更新已打开，请按提示下载安装")
+                            onDismiss()
+                        },
+                        onFinished = { upgrading = false },
+                    )
+                }
+            }
         }
     }
 }

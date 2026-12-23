@@ -1,0 +1,143 @@
+package app.iduanju.update
+
+import app.iduanju.core.plugin.PluginSubscription
+import app.iduanju.plugin.PluginStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UpdateHubLogicTest {
+    private fun installed(id: String, version: String, adult: Boolean = false, name: String = id) =
+        PluginStore.Installed(
+            id = id, name = name, type = "video", adult = adult,
+            version = version, enabled = true, origin = "订阅",
+        )
+
+    private fun sub(url: String, name: String, vararg entries: PluginSubscription.Entry) =
+        PluginSubscription(url = url, name = name, plugins = entries.toList(), fetchedAt = 1L)
+
+    private fun entry(id: String, version: String?, adult: Boolean? = null, manifest: String = "https://example.com/$id.idjplugin") =
+        PluginSubscription.Entry(id = id, name = id, manifest = manifest, type = "video", adult = adult, version = version, description = null)
+
+    private fun snapshot(
+        appNew: String? = null,
+        plugins: List<PluginUpdateItem> = emptyList(),
+        failures: List<UpdateHubFailure> = emptyList(),
+        checkedAt: Long = 1_000_000L,
+    ) = UpdateHubSnapshot(
+        checkedAtMs = checkedAt, appTag = if (appNew != null) "v$appNew-android" else null,
+        appCurrentVersion = "1.0.48", appNewVersion = appNew,
+        pluginUpdates = plugins, failures = failures, subscriptionsChecked = 1,
+    )
+
+    private fun item(id: String) = PluginUpdateItem(
+        pluginId = id, name = id, currentVersion = "1.0.0", newVersion = "1.1.0",
+        subscriptionUrl = "https://example.com/s.json", subscriptionName = "S",
+        manifestUrl = "https://example.com/$id.idjplugin",
+    )
+
+    @Test
+    fun `build picks only strictly newer installed plugins`() {
+        val updates = UpdateHubLogic.buildPluginUpdates(
+            installed = listOf(
+                installed("a", "1.0.0"), installed("b", "2.0.0"), installed("c", "1.0.0"),
+            ),
+            subscriptions = listOf(
+                sub(
+                    "https://example.com/s.json", "S",
+                    entry("a", "1.1.0"), entry("b", "2.0.0"), entry("c", null), entry("x", "9.0.0"),
+                ),
+            ),
+        )
+        assertEquals(listOf("a"), updates.map { it.pluginId })
+        assertEquals("1.1.0", updates.single().newVersion)
+        assertEquals("S", updates.single().subscriptionName)
+    }
+
+    @Test
+    fun `build compares versions numerically and dedupes to highest remote`() {
+        val updates = UpdateHubLogic.buildPluginUpdates(
+            installed = listOf(installed("a", "1.9.0")),
+            subscriptions = listOf(
+                sub("https://example.com/s1.json", "S1", entry("a", "1.10.0")),
+                sub("https://example.com/s2.json", "S2", entry("a", "1.9.5")),
+            ),
+        )
+        assertEquals(1, updates.size)
+        assertEquals("1.10.0", updates.single().newVersion)
+        assertEquals("https://example.com/s1.json", updates.single().subscriptionUrl)
+    }
+
+    @Test
+    fun `build respects adult lock`() {
+        val updates = UpdateHubLogic.buildPluginUpdates(
+            installed = listOf(installed("a", "1.0.0", adult = true), installed("b", "1.0.0")),
+            subscriptions = listOf(sub("https://example.com/s.json", "S", entry("a", "2.0.0"), entry("b", "2.0.0"))),
+            adultUnlocked = false,
+        )
+        assertEquals(listOf("b"), updates.map { it.pluginId })
+    }
+
+    @Test
+    fun `default selection includes app only when present plus all plugins`() {
+        assertEquals(
+            setOf(UpdateHubLogic.APP_KEY, "a", "b"),
+            UpdateHubLogic.defaultSelectedKeys(snapshot(appNew = "1.0.49", plugins = listOf(item("a"), item("b")))),
+        )
+        assertEquals(
+            setOf("a"),
+            UpdateHubLogic.defaultSelectedKeys(snapshot(plugins = listOf(item("a")))),
+        )
+        assertEquals(emptySet<String>(), UpdateHubLogic.defaultSelectedKeys(null))
+        assertEquals(emptySet<String>(), UpdateHubLogic.defaultSelectedKeys(snapshot()))
+    }
+
+    @Test
+    fun `remaining count drops upgraded plugins and counts app until done`() {
+        val s = snapshot(appNew = "1.0.49", plugins = listOf(item("a"), item("b")))
+        assertEquals(3, UpdateHubLogic.remainingCount(s, emptySet(), appDone = false))
+        assertEquals(2, UpdateHubLogic.remainingCount(s, setOf("a"), appDone = false))
+        assertEquals(1, UpdateHubLogic.remainingCount(s, setOf("a"), appDone = true))
+        assertEquals(0, UpdateHubLogic.remainingCount(s, setOf("a", "b"), appDone = true))
+        assertEquals(0, UpdateHubLogic.remainingCount(null, setOf("a"), appDone = true))
+    }
+
+    @Test
+    fun `withoutUpgraded removes only upgraded plugin items`() {
+        val s = snapshot(appNew = "1.0.49", plugins = listOf(item("a"), item("b")))
+        val next = UpdateHubLogic.withoutUpgraded(s, setOf("a"))
+        assertEquals(listOf("b"), next.pluginUpdates.map { it.pluginId })
+        assertEquals("1.0.49", next.appNewVersion)
+        assertEquals(2, next.updateCount)
+    }
+
+    @Test
+    fun `latest requires no updates and no failures`() {
+        assertTrue(snapshot().isFullyLatest)
+        assertFalse(snapshot(appNew = "1.0.49").isFullyLatest)
+        assertFalse(snapshot(plugins = listOf(item("a"))).isFullyLatest)
+        // A failed item must never read as already-latest.
+        assertFalse(snapshot(failures = listOf(UpdateHubFailure("订阅S", "HTTP 403"))).isFullyLatest)
+        assertFalse(snapshot(checkedAt = 0L).isFullyLatest)
+    }
+
+    @Test
+    fun `expiry uses ttl window`() {
+        val t0 = 10_000_000L
+        assertTrue(UpdateHubLogic.isExpired(0L, t0))
+        assertFalse(UpdateHubLogic.isExpired(t0, t0 + 1000L))
+        assertFalse(UpdateHubLogic.isExpired(t0, t0 + UpdateHubLogic.TTL_MS - 1))
+        assertTrue(UpdateHubLogic.isExpired(t0, t0 + UpdateHubLogic.TTL_MS))
+        assertTrue(UpdateHubLogic.isExpired(t0 + 5000L, t0))
+    }
+
+    @Test
+    fun `isNewer handles blanks and numeric segments`() {
+        assertTrue(UpdateHubLogic.isNewer("1.10.0", "1.9.0"))
+        assertFalse(UpdateHubLogic.isNewer("1.9.0", "1.9.0"))
+        assertFalse(UpdateHubLogic.isNewer(null, "1.0.0"))
+        assertFalse(UpdateHubLogic.isNewer("", "1.0.0"))
+        assertFalse(UpdateHubLogic.isNewer("0.9.9", "1.0.0"))
+    }
+}
