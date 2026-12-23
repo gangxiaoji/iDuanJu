@@ -1,7 +1,7 @@
 # i短剧 插件规范 idj1（给写源的人看）
 
 > 版本：idj1 草案 · 2026-11-10（UTC+8）。这是插件接口规范；各平台支持范围会在对应章节标明。
-> 字段的完整类型标注见同目录 `idj-plugin.d.ts`，可运行的示例见 `manga18fx/`，检查和测试工具见 `harness/idj.mjs`。
+> Android 视频/短剧插件的当前字段、双轨 DASH、相关推荐、进度上报和本地测试方法见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md)。
 
 ## 1. 一个插件长什么样
 
@@ -26,12 +26,12 @@ manga18fx/
 | `adult` | ✓ | 必须显式写 `true/false`。`true` 的插件只在「片源管理」打开成人内容并通过 Face ID 后才出现 |
 | `minAppVersion` | ✓ | 低于这个版本的 App 拒绝安装 |
 | `entry` | ✓ | 入口脚本文件名 |
-| `permissions.http` | ✓ | 脚本能请求的域名。只能写 `a.com` 或 `*.a.com`；不能写 `*`、IP、端口 |
-| `permissions.media` | | 播放器/图片加载器能去的域名（CDN 常和网页不同）。不写 = 同 `http` |
+| `permissions.http` | ✓ | 必填 host 声明；各平台的字段解析与请求执行范围不同。Android 当前接受精确 host/IP 或 `*.a.com`；Android `host.http` 不按此列表拦截请求目标，但仍用它校验 `cookieShare`。详见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md) |
+| `permissions.media` | | 可选的媒体 host 声明；不写时 Android manifest 解析沿用 `http`。Android 当前视频播放 URL 不按此字段拦截 host/IP，详见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md) |
 | `permissions.cloudflare` | | `true` = 允许 App 在后台浏览器里替它过 CF 验证（只对 `http` 里的域名） |
 | `permissions.storage` | | `true` = 可用 `host.storage`（每插件 1MB，互相看不到） |
 | `permissions.login` | | `true` = 支持通用账号登录与云同步（独立 Cookie Jar 持久化、可选二维码登录或独立浏览器 `loginUrl` 登录） |
-| `permissions.cookieShare` | | 可选：受控同体系 Cookie 转发 `[{ "from": "a.com", "to": ["api.b.com"], "names": ["sessionid"] }]`；`from`/`to` 必须全在 `permissions.http` 白名单内且须声明 `permissions.login: true`，仅宿主 HTTPS 自动转发，JS 不可读取原始 Cookie |
+| `permissions.cookieShare` | | 可选：受控同体系 Cookie 转发 `[{ "from": "a.com", "to": ["api.b.com"], "names": ["sessionid"] }]`；`from`/`to` 必须全在 `permissions.http` 声明内且须声明 `permissions.login: true`，宿主只在 HTTPS 请求中自动转发。启用 `login` 的脚本可通过 `host.cookie.get(url[, name])` 读取该 URL 可见的 Cookie 值（包括命中共享规则的 Cookie），但不能读取原始 `Cookie` 请求头 |
 | `loginUrl` | | 可选：网页登录入口（必须是 `https://` 且域名在 `permissions.http` 内）；用于无二维码接口时的通用 WebView 登录或作为扫码登录兜底 |
 | `capabilities` | ✓ | 实现了哪些函数。video/shortdrama 至少 `detail`+`play`；comic 至少 `detail`+`pages`；novel 至少 `detail`+`chapters`+`content`（见 §6.6） |
 | `settings` | | 让用户填的配置项，如镜像地址、API key：`[{ "key": "mirror", "name": "镜像", "type": "text\|select\|secret", "default": "..." }]`。`secret` 类型脚本只拿到句柄，见安全说明 |
@@ -93,7 +93,7 @@ blocks: [
 | `image.url` | 图片 HTTPS 地址；`caption` 可选。`headers` 与 `transform` 沿用封面图片规则（支持 `aes` / `xor` / `stripes`）。 |
 | `video.url` | 视频公网 HTTPS 443 地址；`format` 可为 `hls` 或 `mp4`。可选提供 `poster`、`posterHeaders`、`posterTransform`、`headers`、`caption`。 |
 
-约束：最多读取 80 个块；文本单块最多 12,000 字；图片和视频域名均须在 `permissions.media`（或 `http`）白名单内且受内容过滤与公网 DNS 防 SSRF 校验。单个块无效时 App 跳过该块，其余块正常渲染。
+约束：最多读取 80 个块；文本单块最多 12,000 字；各平台按自身实现校验图片/视频 URL，单个块无效时 App 跳过该块，其余块正常渲染。Android 当前详情块解析不会按 `permissions.media` / `permissions.http` 的 host/IP 列表或 DNS 公/私网结果拦截图片和视频 URL；媒体播放约束见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md) §2。
 
 ### 二级列表详情（可选）
 
@@ -172,7 +172,7 @@ streams: [{
 
 `dash.duration` 与 `minBufferTime` 是秒；两者须至少为 0.001，且分别不超过 24 小时与 120 秒。两轨都必须提供正整数 `id`/`bandwidth`、`mimeType`、`codecs`、`url`、`initializationRange` 与 `indexRange`；视频轨另须提供正整数 `width`、`height`，以及符合帧率格式的 `frameRate` 字符串。目前视频 MIME 为 `video/mp4`（AVC、HEVC、AV1、VP9），音频 MIME 为 `audio/mp4`（AAC、AC-3、E-AC-3、Opus）。范围采用 `起始字节-结束字节` 的闭区间格式。可选 `backupUrls` 最多保留 20 个候选。
 
-轨道地址必须是绝对 HTTPS URL，不能包含任何 URL userinfo（即使用户名和密码为空）或 fragment，端口只能省略或为 443；这些规则同样适用于备用地址和播放器重定向。宿主不按 hostname/IP 地址类别筛选目标。请在插件 manifest 的 `permissions.media`（或 `permissions.http`）声明实际媒体 CDN 域名。缺轨、字段无效或没有合格地址时，宿主丢弃该 DASH 候选；同一次 `play()` 返回的其他 MP4/HLS fallback 仍可正常使用。旧插件只返回 `url`/`format` 的流保持原有行为。
+轨道地址必须是绝对 HTTPS URL，不能包含任何 URL userinfo（即使用户名和密码为空）或 fragment，端口只能省略或为 443；这些规则同样适用于备用地址和播放器重定向。Android 宿主不按 hostname/IP 地址类别或 DNS 公/私网结果筛选目标；当前 Android DASH validator 也不把 `permissions.media` / `permissions.http` 当作播放目标的 host/IP 拦截表。缺轨、字段无效或没有合格地址时，宿主丢弃该 DASH 候选；同一次 `play()` 返回的其他 MP4/HLS fallback 仍可正常使用。旧插件只返回 `url`/`format` 的流保持原有行为，详见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md) §2。
 
 ### 4.1 三方插件弹幕接口（参考红果插件实现）
 
@@ -222,7 +222,7 @@ streams: [{
 
 | 能力 | 说明 |
 |---|---|
-| `host.http.request(o)` | 唯一的联网方式。只能访问 `permissions.http` 里的域名（跳转后的落点也查），禁止本机/内网地址。自动带本插件自己的 cookie（及声明的 `cookieShare` 规则）。支持 `direct: true` 绕过系统代理直连上游。`cloudflare:'auto'` 时遇到 CF 会由 App 在本插件专用的后台浏览器里过验证再重试 |
+| `host.http.request(o)` | 唯一的插件联网 API；各平台宿主网络策略可能不同。Android 当前只接受 `http` / `https`、拒绝非空 URL username/password 凭据、端口限 80 / 443，且不按 `permissions.http` 对请求目标做 host/IP 白名单匹配；`cookieShare` 按显式规则校验，且只在宿主 HTTPS 请求中转发。支持 `direct: true` 绕过系统代理直连上游。`cloudflare:'auto'` 时遇到 CF 会由 App 在本插件专用的后台浏览器里过验证再重试。Android 视频媒体地址规则见 [Android 视频插件对接指南](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md) §2 |
 | `host.html.parse(text)` | 原生 HTML 解析，`select(css)` / `selectFirst(css)` / `text()` / `attr()` / `html()`。比在 JS 里用正则快得多 |
 | `host.crypto.*` | md5 / sha1 / sha256 / hmac / aes(cbc/ecb/ctr/gcm) / rsa 公钥加密与验签 / 随机数 |
 | `host.codec.*` | base64、hex、gunzip、`unpackPacker`（解 `eval(function(p,a,c,k,e,d)…)`，纯字符串替换，不执行） |
@@ -328,9 +328,4 @@ App 只接受本规范（idj1）的插件，不提供 FongMi / 影视TV（CatVod
 
 ## 8. 写完怎么自测
 
-```
-cd harness && npm i && node idj.mjs validate ../你的插件
-node idj.mjs test ../你的插件 搜索词
-```
-
-`validate` 查 manifest 格式、禁用写法（eval / fetch / require / window…）、脚本里写死但没声明的域名。`test` 在和 App 同样的限制下（无 eval、域名白名单、禁内网）实际跑 home → category → search → detail → pages/play，并校验返回结构，最后自检越权访问会被拦。App 里也会有同样的「插件调试」页。
+当前仓库不包含旧版 `harness/idj.mjs`、`idj-plugin.d.ts` 或通用插件动态测试 CLI。Android 视频/短剧插件的 fixture、Gradle 单测和 synthetic 插件测试命令见 [Android 视频插件对接指南 §6](./ANDROID-VIDEO-PLUGIN-GUIDE_ZH.md)。其他插件类型应按对应平台的当前实现和测试编写夹具；不要把 Android 专项测试当作所有插件的通用 harness。
