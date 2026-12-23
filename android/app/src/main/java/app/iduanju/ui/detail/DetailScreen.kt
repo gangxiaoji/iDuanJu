@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1910,6 +1911,13 @@ fun SectionHeader(title: String, modifier: Modifier = Modifier, trailing: (@Comp
     }
 }
 
+/** First visible index for the season row: the current season, or the first item when it is missing/empty. */
+internal fun seasonRowTargetIndex(seasonIds: List<String>, currentSid: String): Int {
+    if (seasonIds.isEmpty()) return 0
+    val index = seasonIds.indexOf(currentSid)
+    return if (index >= 0) index else 0
+}
+
 @Composable
 private fun SeasonRow(
     items: List<HGSeries>,
@@ -1920,6 +1928,13 @@ private fun SeasonRow(
     val go = app.iduanju.ui.LocalNavigate.current
     val sorted = remember(items) { app.iduanju.core.hongguo.SeasonParser.sorted(items.distinctBy { it.seriesId }) }
     if (sorted.size <= 1) return
+    val targetIndex = seasonRowTargetIndex(sorted.map { it.seriesId }, currentSid)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetIndex)
+    LaunchedEffect(targetIndex) {
+        if (listState.firstVisibleItemIndex != targetIndex) {
+            listState.scrollToItem(targetIndex)
+        }
+    }
     SectionHeader2("选季", "共 ${sorted.size} 季", inset = inset, modifier = Modifier.padding(top = 20.dp)) {
         MoreLink("搜全系列", Icons.Filled.Search) {
             val current = sorted.firstOrNull { it.seriesId == currentSid } ?: sorted.firstOrNull()
@@ -1927,7 +1942,12 @@ private fun SeasonRow(
             if (base.isNotBlank()) go(actorSearchRoute(base, currentSid))
         }
     }
-    LazyRow(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(
+        state = listState,
+        modifier = Modifier.padding(top = 10.dp),
+        contentPadding = PaddingValues(horizontal = inset),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         items(sorted, key = { it.seriesId }) { s ->
             val label = app.iduanju.core.hongguo.SeasonParser.label(s, sorted) ?: s.title
             ToneChip(label, s.seriesId == currentSid) { onSwitchSeason(s.seriesId) }
