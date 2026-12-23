@@ -110,6 +110,25 @@ internal fun confirmedHomeSourceKeyForHistorySid(sid: String): String? {
     }
 }
 
+/**
+ * The single folder that both confirmed and exclusively owns this sid's confirmed
+ * source key. Shared, unconfirmed or missing ownership stays unresolved so stock
+ * repair never guesses an owner.
+ */
+internal fun uniqueConfirmedHistoryOwner(
+    folders: List<HomeFolder>,
+    sid: String,
+): HomeFolderPlaybackOrigin? {
+    val key = confirmedHomeSourceKeyForHistorySid(LibraryStore.normalizePortableSid(sid)) ?: return null
+    val owners = folders.filter { folder ->
+        key in folder.confirmedSourceKeys &&
+            key in folder.sourceKeys &&
+            folders.count { key in it.sourceKeys } == 1
+    }
+    val owner = owners.singleOrNull() ?: return null
+    return HomeFolderPlaybackOrigin(owner.id, owner.adult)
+}
+
 /** Build a switched-source row under the active detail origin; stored attribution is only a fallback. */
 internal fun WatchProgress.forSwitchedSource(
     targetSeriesId: String,
@@ -698,6 +717,101 @@ class LibraryStore(ctx: Context) {
         while (history.size > 200) history.removeAt(history.size - 1)
         updatePeek(normalized.seriesId, normalized.title, normalized.cover)
         save()
+    }
+
+    /**
+     * Automatically repair stock history rows whose folder attribution an older build
+     * rewrote (or never wrote) by resolving each sid to its unique confirmed owning
+     * folder. Only uniquely confirmed ownership is touched: shared, unconfirmed and
+     * missing-source rows are left exactly as stored. Ordinary rows owned by an adult
+     * folder are sealed into that adult partition even while locked (internal storage
+     * only; locked shelves still never show it), so they stop leaking into ordinary
+     * Continue Watching. Adult-partition rows are only touched when [adultUnlocked]
+     * is true; while locked they are not loaded at all.
+     *
+     * Returns the number of rows repaired. Progress, timestamps and list order of
+     * in-place repairs are preserved, and the pass is idempotent.
+     */
+    fun repairMisattributedHistoryRows(folders: List<HomeFolder>, adultUnlocked: Boolean): Int {
+        if (folders.isEmpty()) return 0
+        var repaired = 0
+        var ordinaryChanged = false
+
+        for (row in history.toList()) {
+            val owner = uniqueConfirmedHistoryOwner(folders, row.seriesId) ?: continue
+            if (row.homeGroupId == owner.folderId && row.homeGroupAdult == owner.adult) continue
+            val sid = normalizePortableSid(row.seriesId)
+            if (!owner.adult) {
+                val index = history.indexOfFirst {
+                    normalizePortableSid(it.seriesId) == sid && it.homeGroupId == row.homeGroupId && it.updatedAt == row.updatedAt
+                }
+                if (index < 0) continue
+                history[index] = row.copy(homeGroupId = owner.folderId, homeGroupAdult = false)
+                ordinaryChanged = true
+                repaired++
+            } else {
+                val existingAdult = readAdultFolderHistory(owner.folderId)
+                    .firstOrNull { normalizePortableSid(it.seriesId) == sid }
+                val removed = history.removeAll {
+                    normalizePortableSid(it.seriesId) == sid && it.homeGroupId == row.homeGroupId && it.updatedAt == row.updatedAt
+                }
+                if (!removed) continue
+                ordinaryChanged = true
+                repaired++
+                if (existingAdult == null || row.updatedAt > existingAdult.updatedAt) {
+                    record(row.copy(seriesId = sid, homeGroupId = owner.folderId, homeGroupAdult = true))
+                }
+            }
+        }
+
+        if (adultUnlocked) {
+            val adultRows = storedAdultFolderIds().flatMap { folderId ->
+                readAdultFolderHistory(folderId).map { folderId to it }
+            }
+            for ((sourceFolderId, row) in adultRows) {
+                val owner = uniqueConfirmedHistoryOwner(folders, row.seriesId) ?: continue
+                if (owner.adult && owner.folderId == sourceFolderId && row.homeGroupId == owner.folderId) continue
+                val sid = normalizePortableSid(row.seriesId)
+                if (owner.adult && owner.folderId == sourceFolderId) {
+                    val items = readAdultFolderHistory(sourceFolderId).map {
+                        if (normalizePortableSid(it.seriesId) == sid && it.homeGroupId == row.homeGroupId && it.updatedAt == row.updatedAt) {
+                            it.copy(homeGroupId = owner.folderId, homeGroupAdult = true)
+                        } else it
+                    }
+                    adultHistoryCache[sourceFolderId] = items
+                    writeAdultFolderHistory(sourceFolderId, items)
+                    repaired++
+                } else if (owner.adult) {
+                    val existingDest = readAdultFolderHistory(owner.folderId)
+                        .firstOrNull { normalizePortableSid(it.seriesId) == sid }
+                    val sourceItems = readAdultFolderHistory(sourceFolderId).filterNot {
+                        normalizePortableSid(it.seriesId) == sid && it.homeGroupId == row.homeGroupId && it.updatedAt == row.updatedAt
+                    }
+                    adultHistoryCache[sourceFolderId] = sourceItems
+                    writeAdultFolderHistory(sourceFolderId, sourceItems)
+                    repaired++
+                    if (existingDest == null || row.updatedAt > existingDest.updatedAt) {
+                        record(row.copy(seriesId = sid, homeGroupId = owner.folderId, homeGroupAdult = true))
+                    }
+                } else {
+                    val existingOrdinary = history.firstOrNull {
+                        normalizePortableSid(it.seriesId) == sid && it.homeGroupId == owner.folderId
+                    }
+                    val sourceItems = readAdultFolderHistory(sourceFolderId).filterNot {
+                        normalizePortableSid(it.seriesId) == sid && it.homeGroupId == row.homeGroupId && it.updatedAt == row.updatedAt
+                    }
+                    adultHistoryCache[sourceFolderId] = sourceItems
+                    writeAdultFolderHistory(sourceFolderId, sourceItems)
+                    repaired++
+                    if (existingOrdinary == null || row.updatedAt > existingOrdinary.updatedAt) {
+                        record(row.copy(seriesId = sid, homeGroupId = owner.folderId, homeGroupAdult = false))
+                    }
+                }
+            }
+        }
+
+        if (ordinaryChanged) save()
+        return repaired
     }
 
     /**

@@ -1589,6 +1589,199 @@ class AdultHistoryBackupRestoreE2ETest {
         )
     }
 
+    @Test
+    fun stockMisattributedRowsRepairToConfirmedOwnersWithoutRewatch() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val adultPluginId = "stock-repair-adult-$suffix"
+        val adultFolder = app.settings.createFolder(
+            name = "存量修复成人组 $suffix",
+            sourceKeys = listOf("plugin:$adultPluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$adultPluginId"),
+        )
+        val ordinaryPluginId = "stock-repair-ordinary-$suffix"
+        val ordinaryFolder = app.settings.createFolder(
+            name = "存量修复普通组 $suffix",
+            sourceKeys = listOf("plugin:$ordinaryPluginId"),
+            adult = false,
+            confirmedSourceKeys = listOf("plugin:$ordinaryPluginId"),
+        )
+        val pageFolder = app.settings.createFolder(
+            name = "存量修复页组 $suffix",
+            sourceKeys = listOf("hongguo"),
+            adult = false,
+            confirmedSourceKeys = listOf("hongguo"),
+        )
+        val adultSid = PluginVideo.sid(adultPluginId, "stock-adult-series")
+        val ordinarySid = PluginVideo.sid(ordinaryPluginId, "stock-ordinary-series")
+        val blankSid = PluginVideo.sid(ordinaryPluginId, "stock-blank-series")
+
+        // Stock rows as an older build could leave them: the adult-owned record
+        // rewritten onto the page folder, an ordinary record on the wrong ordinary
+        // folder, and an unattributed legacy row. No rewatch from here on.
+        app.library.record(progress(adultSid, pageFolder.id, updatedAt = 1500L).copy(homeGroupAdult = false, seconds = 15.0))
+        app.library.record(progress(ordinarySid, pageFolder.id, updatedAt = 1600L).copy(homeGroupAdult = false, seconds = 16.0))
+        app.library.record(progress(blankSid, "", updatedAt = 1700L).copy(homeGroupAdult = false, seconds = 17.0))
+
+        // Pre-repair leak: the adult-owned row survives the adult gate locking.
+        assertNotNull(
+            app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false)
+                .firstOrNull { it.seriesId == adultSid },
+        )
+
+        assertEquals(3, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = false))
+
+        // Adult-owned stock row sealed into the adult partition, progress preserved.
+        assertTrue(app.library.history.none { it.seriesId == adultSid })
+        val adultStored = app.library.exportHistoryWithAdults().first { it.seriesId == adultSid }
+        assertEquals(adultFolder.id, adultStored.homeGroupId)
+        assertTrue(adultStored.homeGroupAdult)
+        assertEquals(1500L, adultStored.updatedAt)
+        assertEquals(15.0, adultStored.seconds, 0.001)
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(adultFolder.id), adultUnlocked = false)
+                .none { it.seriesId == adultSid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(adultFolder.id), adultUnlocked = false,
+                folderId = "ordinary-shelf", folderAdult = false,
+            ).none { it.seriesId == adultSid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(adultFolder.id), adultUnlocked = true,
+                folderId = adultFolder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == adultSid },
+        )
+
+        // Ordinary stock rows re-attributed in place to the confirmed ordinary owner.
+        for (sid in listOf(ordinarySid, blankSid)) {
+            val stored = app.library.history.first { it.seriesId == sid }
+            assertEquals(ordinaryFolder.id, stored.homeGroupId)
+            assertFalse(stored.homeGroupAdult)
+        }
+        assertEquals(1600L, app.library.history.first { it.seriesId == ordinarySid }.updatedAt)
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == ordinarySid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == blankSid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(ordinaryFolder.id), adultUnlocked = false)
+                .none { it.seriesId == ordinarySid || it.seriesId == blankSid },
+        )
+
+        // Idempotent: a second pass repairs nothing.
+        assertEquals(0, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = false))
+    }
+
+    @Test
+    fun stockRepairLeavesSharedUnconfirmedAndMissingSourceRowsUntouched() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val sharedPluginId = "stock-repair-shared-$suffix"
+        app.settings.createFolder(
+            name = "存量修复共享组A $suffix",
+            sourceKeys = listOf("plugin:$sharedPluginId"),
+            adult = false,
+            confirmedSourceKeys = listOf("plugin:$sharedPluginId"),
+        )
+        app.settings.createFolder(
+            name = "存量修复共享组B $suffix",
+            sourceKeys = listOf("plugin:$sharedPluginId"),
+            adult = false,
+            confirmedSourceKeys = listOf("plugin:$sharedPluginId"),
+        )
+        val unconfirmedPluginId = "stock-repair-unconfirmed-$suffix"
+        app.settings.createFolder(
+            name = "存量修复未确认组 $suffix",
+            sourceKeys = listOf("plugin:$unconfirmedPluginId"),
+            adult = false,
+            confirmedSourceKeys = emptyList(),
+        )
+        val pageFolder = app.settings.createFolder(
+            name = "存量修复未触页组 $suffix",
+            sourceKeys = listOf("hongguo"),
+            adult = false,
+            confirmedSourceKeys = listOf("hongguo"),
+        )
+        val sharedSid = PluginVideo.sid(sharedPluginId, "stock-shared-series")
+        val unconfirmedSid = PluginVideo.sid(unconfirmedPluginId, "stock-unconfirmed-series")
+        val missingSid = PluginVideo.sid("stock-repair-missing-$suffix", "stock-missing-series")
+        app.library.record(progress(sharedSid, pageFolder.id, updatedAt = 1500L).copy(homeGroupAdult = false))
+        app.library.record(progress(unconfirmedSid, pageFolder.id, updatedAt = 1600L).copy(homeGroupAdult = false))
+        app.library.record(progress(missingSid, pageFolder.id, updatedAt = 1700L).copy(homeGroupAdult = false))
+
+        assertEquals(0, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = false))
+
+        // Untouched byte-for-byte in attribution and timestamp: no guessing.
+        for ((sid, at) in listOf(sharedSid to 1500L, unconfirmedSid to 1600L, missingSid to 1700L)) {
+            val stored = app.library.history.first { it.seriesId == sid }
+            assertEquals(pageFolder.id, stored.homeGroupId)
+            assertFalse(stored.homeGroupAdult)
+            assertEquals(at, stored.updatedAt)
+        }
+    }
+
+    @Test
+    fun stockAdultPartitionRowRepairsOnlyWhenUnlocked() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val ownerPluginId = "stock-repair-adult-owner-$suffix"
+        val adultOwner = app.settings.createFolder(
+            name = "存量修复成人归属组 $suffix",
+            sourceKeys = listOf("plugin:$ownerPluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$ownerPluginId"),
+        )
+        val wrongPluginId = "stock-repair-adult-wrong-$suffix"
+        val adultWrong = app.settings.createFolder(
+            name = "存量修复成人错组 $suffix",
+            sourceKeys = listOf("plugin:$wrongPluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$wrongPluginId"),
+        )
+        val sid = PluginVideo.sid(ownerPluginId, "stock-adult-partition-series")
+
+        // Stock row stored in the wrong adult partition.
+        app.library.record(progress(sid, adultWrong.id, updatedAt = 1500L).copy(homeGroupAdult = true, seconds = 15.0))
+        assertEquals(adultWrong.id, app.library.exportHistoryWithAdults().first { it.seriesId == sid }.homeGroupId)
+
+        // Locked repair must not load or move adult partitions.
+        assertEquals(0, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = false))
+        assertEquals(adultWrong.id, app.library.exportHistoryWithAdults().first { it.seriesId == sid }.homeGroupId)
+
+        // Unlocked repair moves it to the confirmed owner partition.
+        assertEquals(1, app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = true))
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(adultOwner.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(1500L, stored.updatedAt)
+
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(adultOwner.id, adultWrong.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(adultOwner.id, adultWrong.id), adultUnlocked = true,
+                folderId = adultOwner.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(adultOwner.id, adultWrong.id), adultUnlocked = true,
+                folderId = adultWrong.id, folderAdult = true,
+            ).none { it.seriesId == sid },
+        )
+    }
+
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(
         seriesId = seriesId,
         title = seriesId,

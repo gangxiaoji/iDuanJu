@@ -28,8 +28,18 @@ internal class HomeAdultAccessState(
         tapTimes.removeAll { nowMillis - it > windowMillis }
         tapTimes += nowMillis
         if (tapTimes.size >= requiredTaps) {
+            val wasUnlocked = unlocked
             unlocked = !unlocked
             tapTimes.clear()
+            if (!wasUnlocked && unlocked) {
+                // Adult partitions become readable only now; repair any stock rows
+                // misattributed between adult partitions (the startup repair runs
+                // locked and deliberately never loads them).
+                runCatching {
+                    val app = IdjApp.instance
+                    app.library.repairMisattributedHistoryRows(app.settings.homeFolders, adultUnlocked = true)
+                }
+            }
         }
     }
 

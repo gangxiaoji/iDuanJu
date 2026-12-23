@@ -76,6 +76,11 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         hgWebAccount = app.iduanju.data.HongguoWebAccount(this)
         app.iduanju.core.hls.HLSAdFilter.enabled = getSharedPreferences("idj", MODE_PRIVATE).getBoolean("stv.hls.adstrip", true)
         library = LibraryStore(this)
+        // Repair stock history rows misattributed by older builds before any playback
+        // write rewrites them: resolve each row to its unique confirmed owning folder.
+        // Locked at startup, so adult partitions stay unloaded here; ordinary rows
+        // owned by an adult folder are sealed into that partition internally.
+        runCatching { library.repairMisattributedHistoryRows(settings.homeFolders, adultUnlocked = false) }
         cms = app.iduanju.data.CMSStore(this)
         tvbox = app.iduanju.tvbox.TVBoxStore(this)
         plugins = app.iduanju.plugin.PluginStore(this)
