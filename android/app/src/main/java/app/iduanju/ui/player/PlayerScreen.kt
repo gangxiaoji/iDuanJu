@@ -163,8 +163,7 @@ private fun PlayerContent(
                     val pipNow = PipHost.isInPip.value || activity.isInPipMode()
                     val pauseNow = if (inline) event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE else event == androidx.lifecycle.Lifecycle.Event.ON_STOP
                     if (pauseNow && !pipNow && !session.queued && !PlayerPrefs.getBackgroundPlay(ctx)) {
-                        session.player.playWhenReady = false
-                        session.player.pause()
+                        session.pauseForBackground()
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> session.syncPlayingState()

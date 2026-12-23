@@ -53,10 +53,14 @@ class SearchScopeTest {
     }
 
     @Test
-    fun defaultTokenFolderContextWinsOverSource() {
+    fun defaultTokenSourceContextWinsOverFolder() {
+        assertEquals(
+            "cms:c",
+            defaultSearchScopeToken("folder-2", "cms:c", sources, folders.map { it.first }.toSet()),
+        )
         assertEquals(
             "folder:folder-2",
-            defaultSearchScopeToken("folder-2", "cms:c", sources, folders.map { it.first }.toSet()),
+            defaultSearchScopeToken("folder-2", null, sources, folders.map { it.first }.toSet()),
         )
     }
 

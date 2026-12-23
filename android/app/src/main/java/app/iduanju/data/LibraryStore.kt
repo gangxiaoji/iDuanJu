@@ -55,13 +55,13 @@ internal fun seasonMergeBaseKey(title: String): String? {
     return base.replace(Regex("\\s+"), " ").lowercase()
 }
 
-/** Visible history collapses seasons of one series (same source, same base title) to the latest-watched row, sorted newest first. Non-mergeable rows keep their exact-sid identity. */
+/** Visible history collapses seasons of one series (same source, same base title) to the latest-watched row, sorted newest first. The mergeable key deliberately excludes homeGroupId (a series reached from a home folder and from search is one series); callers always filter adult folders before merging, so this cannot leak them. Non-mergeable rows keep their exact-sid identity. */
 internal fun mergedSeasonHistory(rows: List<WatchProgress>): List<WatchProgress> {
     val best = LinkedHashMap<String, WatchProgress>()
     for (row in rows) {
         val base = seasonMergeBaseKey(row.title)
         val key = if (base == null) "single\u0000" + row.homeGroupId + "\u0000" + row.seriesId
-                  else row.homeGroupId + "\u0000" + sourceKeyOfSid(row.seriesId) + "\u0000" + base
+                  else sourceKeyOfSid(row.seriesId) + "\u0000" + base
         val prev = best[key]
         if (prev == null || row.updatedAt > prev.updatedAt) best[key] = row
     }

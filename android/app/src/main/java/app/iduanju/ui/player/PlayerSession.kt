@@ -58,6 +58,19 @@ internal fun persistPlaybackProgress(
     return true
 }
 
+/**
+ * Whether playback should (re)start when the screen comes to the foreground.
+ *
+ * A fresh episode load records playback intent even when the stream resolves before the screen is
+ * RESUMED (the cached-episode path), so PlayerSession.syncPlayingState can start it once the
+ * screen is actually in the foreground. A manual pause, a background pause, a music takeover or a
+ * sleep-timer pause clears the intent, so returning to the screen never resurrects a stopped player.
+ */
+internal object AutoplayIntent {
+    fun shouldPlayOnResume(intent: Boolean, mediaReady: Boolean, inForeground: Boolean): Boolean =
+        intent && mediaReady && inForeground
+}
+
 /** A resolved video queue whose owner manages chapter loading and the player lifetime. */
 class VideoQueueSession(val player: ExoPlayer, val detail: HGSeriesDetail, val index: Int,
     val loading: Boolean, val failure: String?, val select: (Int) -> Unit)
@@ -286,6 +299,8 @@ class PlayerSession internal constructor(
     private var pollJob: Job? = null
     private var completedJob: Job? = null
     private var mediaReady = false
+    /** Set by every fresh load; cleared by manual/background/music/sleep pauses. See [AutoplayIntent]. */
+    private var autoplayIntent = true
     private var loadedAt = 0L
     /** When this stream began to be opened: the first-frame limit counts from here. */
     private var openedAt = 0L
@@ -370,6 +385,7 @@ class PlayerSession internal constructor(
         current = this
         app.iduanju.music.AppAudioArbiter.videoHooks = object : app.iduanju.music.AppAudioArbiter.VideoHooks {
             override fun pauseForMusicTakeover() {
+                autoplayIntent = false
                 player.playWhenReady = false
             }
         }
@@ -728,6 +744,9 @@ class PlayerSession internal constructor(
         player.setPlaybackSpeed(if (live) 1f else if (holding || holdLocked) holdSpeed else speed)
         beforePrepare()
         player.prepare()
+        // A cached stream can resolve before the screen is RESUMED; keep the intent so
+        // syncPlayingState can start playback once the screen is in the foreground.
+        autoplayIntent = true
         if (inForeground()) player.play() else player.playWhenReady = false
         watchFirstFrame()
         prefetch(ep)
@@ -746,12 +765,19 @@ class PlayerSession internal constructor(
         mediaReady = true
         beforePrepare()
         status = ""
-        player.prepare(); player.play()
+        player.prepare()
+        autoplayIntent = true
+        player.play()
     }
 
     private fun frameShown(origin: String) {
         handoff = null
+        val becameFirstFrame = !firstFrame
         firstFrame = true
+        // Touch local progress at playback start so even a brief peek makes this the
+        // latest-watched season (the periodic poll would otherwise be the first write, ~5s in).
+        // Local only: no upstream progress report for a just-opened episode.
+        if (becameFirstFrame) recordProgress(force = false, localOnly = true)
         shade = false
         buffering = false
         error = null
@@ -1065,6 +1091,7 @@ class PlayerSession internal constructor(
         if (brokeOff()) return
         if (sleepMode == -1) {
             setSleep(0, quiet = true)
+            autoplayIntent = false
             player.pause()
             hint = "本集已播完，定时暂停"
             return
@@ -1089,8 +1116,11 @@ class PlayerSession internal constructor(
     fun togglePlay() {
         // what the player still holds is the previous episode
         if (!mediaReady) return
-        if (player.isPlaying) player.pause()
-        else {
+        if (player.isPlaying) {
+            autoplayIntent = false
+            player.pause()
+        } else {
+            autoplayIntent = true
             if (live && mediaReady && player.playbackState != Player.STATE_IDLE) player.seekToDefaultPosition()
             if (player.playbackState == Player.STATE_IDLE && mediaReady && error == null) player.prepare()
             player.play()
@@ -1155,8 +1185,25 @@ class PlayerSession internal constructor(
         if (on) startHold(2f) else endHold(force = false)
     }
 
+    /** Background pause (screen covered, not PiP): stops playback and clears the autoplay intent. */
+    internal fun pauseForBackground() {
+        autoplayIntent = false
+        player.playWhenReady = false
+        player.pause()
+    }
+
     /** Re-sync Compose playing state with ExoPlayer after Activity resume / PiP transition. */
     fun syncPlayingState() {
+        // A cached episode can finish resolving before the screen reaches RESUMED and be left
+        // paused by play(); start it now that the screen is in the foreground. Manual, background,
+        // music-takeover and sleep pauses have cleared the intent and stay paused.
+        if (
+            AutoplayIntent.shouldPlayOnResume(autoplayIntent, mediaReady, inForeground()) &&
+            !player.isPlaying && player.playbackState != Player.STATE_ENDED
+        ) {
+            if (player.playbackState == Player.STATE_IDLE && error == null) player.prepare()
+            player.play()
+        }
         playing = player.isPlaying
         wakePoll()
     }
@@ -1236,6 +1283,7 @@ class PlayerSession internal constructor(
             }
             if (isPlaying) { watchedMs[0] += 250L; if (firstFrame) { refill(); watchRendering() } }
             if (sleepMode > 0 && sleepEndMs > 0L && System.currentTimeMillis() >= sleepEndMs) {
+                autoplayIntent = false
                 player.pause()
                 setSleep(0, quiet = true)
                 hint = "定时关闭已暂停"
@@ -1253,7 +1301,7 @@ class PlayerSession internal constructor(
         }
     }
 
-    private fun recordProgress(force: Boolean) {
+    private fun recordProgress(force: Boolean, localOnly: Boolean = false) {
         if (queued || seriesId == PlayerFixture.COLOR_BARS) return
         if (homeFolderOrigin?.adult == true && !HomeAdultAccess.state.unlocked) return
         val d = detail ?: return
@@ -1278,7 +1326,7 @@ class PlayerSession internal constructor(
             origin,
             HomeAdultAccess.state.unlocked,
         )
-        val pluginEp = app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
+        val pluginEp = if (localOnly) null else app.iduanju.core.plugin.PluginVideo.parseEp(ep.vid)
         if (pluginEp != null && pos > 0L) {
             val (pid, rawSid, rawEid) = pluginEp
             val eligible = app.iduanju.plugin.PluginProgressReportPolicy.shouldReportFromPlayer(
@@ -1299,7 +1347,7 @@ class PlayerSession internal constructor(
                     pid, rawSid, rawEid, ep.ep, pos, dur, watchedMs[0], force = force,
                 )
             }
-        } else if (app.iduanju.data.Catalog.isHongguo(seriesId) && pos > 0L) {
+        } else if (!localOnly && app.iduanju.data.Catalog.isHongguo(seriesId) && pos > 0L) {
             if (!force) IdjApp.instance.hgWebAccount.reportProgressAsync(seriesId, ep.vid, ep.ep, pos, watchedMs[0].coerceAtLeast(1500L), force = false)
             else if (watchedMs[0] >= 1000L) IdjApp.instance.hgWebAccount.reportProgressAsync(seriesId, ep.vid, ep.ep, pos, watchedMs[0], force = true)
         }

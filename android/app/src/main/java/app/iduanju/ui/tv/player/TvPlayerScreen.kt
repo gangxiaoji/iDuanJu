@@ -185,7 +185,7 @@ private fun PlayerLifecycle(session: PlayerSession) {
         session.inForeground = { owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> { session.player.playWhenReady = false; session.player.pause() }
+                Lifecycle.Event.ON_STOP -> session.pauseForBackground()
                 Lifecycle.Event.ON_RESUME -> session.syncPlayingState()
                 else -> Unit
             }

@@ -134,7 +134,7 @@ internal fun searchFolderIdsContextFirst(
     return listOf(own) + folders.map { it.first }.filter { it != own }
 }
 
-/** Entry default: folder context wins, then single-source context, then the existing global default. */
+/** Entry default: single-source context wins, then folder context, then the existing global default. */
 internal fun defaultSearchScopeToken(
     contextFolderId: String?,
     contextSourceKey: String?,
@@ -142,8 +142,8 @@ internal fun defaultSearchScopeToken(
     validFolderIds: Set<String>,
     firstSourceId: String? = null,
 ): String = when {
-    !contextFolderId.isNullOrEmpty() && contextFolderId in validFolderIds -> "folder:$contextFolderId"
     !contextSourceKey.isNullOrEmpty() && contextSourceKey in validSourceIds -> contextSourceKey
+    !contextFolderId.isNullOrEmpty() && contextFolderId in validFolderIds -> "folder:$contextFolderId"
     validSourceIds.size > 1 -> "__all__"
     else -> firstSourceId.orEmpty()
 }
@@ -232,10 +232,10 @@ fun SearchScreen(
         val srcIds = sources.map { it.first }.toSet()
         val folderIds = ia.settings.homeFolders.map { it.id }.toSet()
         val resolved = defaultSearchScopeToken(jumpFid, jumpSrc, srcIds, folderIds, sources.firstOrNull()?.first)
-        if (jumpFid != null) {
-            source = "folder:$jumpFid"
-        } else if (!jumpSrc.isNullOrEmpty()) {
+        if (!jumpSrc.isNullOrEmpty() && jumpSrc in srcIds) {
             source = jumpSrc
+        } else if (!jumpFid.isNullOrEmpty() && jumpFid in folderIds) {
+            source = "folder:$jumpFid"
         } else if (source.isEmpty() && initialSource.isEmpty()) {
             if (resolved.isNotEmpty()) source = resolved
         }
