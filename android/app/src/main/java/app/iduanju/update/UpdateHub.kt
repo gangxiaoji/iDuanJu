@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One installed plugin that a subscription offers a newer version for. */
 data class PluginUpdateItem(
@@ -93,6 +94,9 @@ data class UpdateHubSnapshot(
     }
 }
 
+/** What a tap on the home update entry should do. */
+enum class HomeUpdateClickAction { START_DETECTION, NOOP }
+
 /** Pure aggregation rules for the home update hub; unit-tested without Android UI. */
 object UpdateHubLogic {
     /** How long a persisted detection result stays valid on the home entry. */
@@ -101,6 +105,17 @@ object UpdateHubLogic {
 
     fun isExpired(checkedAtMs: Long, nowMs: Long): Boolean =
         checkedAtMs <= 0L || nowMs < checkedAtMs || nowMs - checkedAtMs >= TTL_MS
+
+    /**
+     * Every tap on the home entry forces a fresh detection, even when a cached
+     * snapshot is still inside the TTL and says "already latest" — the plugin
+     * page can have found a newer remote version in the meantime. The cached
+     * snapshot is only for the passive badge/banner, never a tap shortcut.
+     * While a detection is already running, taps are ignored so a second run
+     * never starts.
+     */
+    fun homeClickAction(detecting: Boolean, snapshot: UpdateHubSnapshot?): HomeUpdateClickAction =
+        if (detecting) HomeUpdateClickAction.NOOP else HomeUpdateClickAction.START_DETECTION
 
     fun isNewer(remote: String?, installed: String): Boolean =
         !remote.isNullOrBlank() && PluginManifest.compare(remote, installed) > 0
@@ -180,6 +195,7 @@ class UpdateHubController(
         private set
 
     private var inMemoryAppRelease: AppRelease? = null
+    private val detectGuard = AtomicBoolean(false)
 
     private fun loadPersisted(): UpdateHubSnapshot? = runCatching {
         val raw = sp.getString(KEY_SNAPSHOT, null)?.takeIf { it.isNotBlank() } ?: return null
@@ -197,7 +213,7 @@ class UpdateHubController(
      * A failing item is recorded and never stops the remaining items.
      */
     suspend fun detect() {
-        if (detecting) return
+        if (!detectGuard.compareAndSet(false, true)) return
         detecting = true
         try {
             val failures = mutableListOf<UpdateHubFailure>()
@@ -252,6 +268,7 @@ class UpdateHubController(
             snapshot = result
             persist(result)
         } finally {
+            detectGuard.set(false)
             detecting = false
             progressText = null
         }
@@ -289,12 +306,19 @@ class UpdateHubController(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /** Runs a full detection surviving navigation; reports the fresh snapshot when done. */
-    fun detectAsync(onComplete: (UpdateHubSnapshot?) -> Unit) {
+    /**
+     * Runs a full detection surviving navigation; reports the fresh snapshot when done.
+     * Returns false (and never calls [onComplete] with a stale snapshot) when a
+     * detection is already running, so repeated taps cannot double-run or
+     * double-report.
+     */
+    fun detectAsync(onComplete: (UpdateHubSnapshot?) -> Unit): Boolean {
+        if (detecting || detectGuard.get()) return false
         scope.launch {
             runCatching { detect() }
             onComplete(snapshot)
         }
+        return true
     }
 
     /** Sequentially upgrades [items], then optionally opens the existing App update dialog. */

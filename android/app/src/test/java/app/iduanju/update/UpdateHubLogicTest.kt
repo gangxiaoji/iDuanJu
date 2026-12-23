@@ -140,4 +140,76 @@ class UpdateHubLogicTest {
         assertFalse(UpdateHubLogic.isNewer("", "1.0.0"))
         assertFalse(UpdateHubLogic.isNewer("0.9.9", "1.0.0"))
     }
+
+    @Test
+    fun `home tap re-detects even with unexpired fully-latest cache`() {
+        // Regression: at 14:48 the home entry still reported the 13:09 cached
+        // "already latest" snapshot while the plugin page showed bilibili
+        // 0.1.20 updatable. A tap must never short-circuit on that cache.
+        val cachedLatest = snapshot(checkedAt = 1_000_000L)
+        assertTrue(cachedLatest.isFullyLatest)
+        assertFalse(UpdateHubLogic.isExpired(cachedLatest.checkedAtMs, cachedLatest.checkedAtMs + 1000L))
+        assertEquals(
+            HomeUpdateClickAction.START_DETECTION,
+            UpdateHubLogic.homeClickAction(detecting = false, snapshot = cachedLatest),
+        )
+        // Cached "has updates" also re-detects first, so the sheet shows the
+        // freshly fetched list rather than the persisted one.
+        assertEquals(
+            HomeUpdateClickAction.START_DETECTION,
+            UpdateHubLogic.homeClickAction(
+                detecting = false,
+                snapshot = snapshot(plugins = listOf(item("com.cue.bilibili"))),
+            ),
+        )
+        assertEquals(
+            HomeUpdateClickAction.START_DETECTION,
+            UpdateHubLogic.homeClickAction(detecting = false, snapshot = null),
+        )
+    }
+
+    @Test
+    fun `home tap while detecting does not start a second run`() {
+        assertEquals(
+            HomeUpdateClickAction.NOOP,
+            UpdateHubLogic.homeClickAction(detecting = true, snapshot = null),
+        )
+        assertEquals(
+            HomeUpdateClickAction.NOOP,
+            UpdateHubLogic.homeClickAction(detecting = true, snapshot = snapshot()),
+        )
+    }
+
+    @Test
+    fun `freshly fetched remote newer than installed reports updatable`() {
+        // The bilibili rename case: installed 0.1.19, subscription now at 0.1.20.
+        val updates = UpdateHubLogic.buildPluginUpdates(
+            installed = listOf(installed("com.cue.bilibili", "0.1.19", name = "哔哩哔哩")),
+            subscriptions = listOf(
+                sub(
+                    "https://bilibili-public-idj1.peppered-page.workers.dev/subscription.json",
+                    "Wabi-i短剧订阅源",
+                    entry("com.cue.bilibili", "0.1.20"),
+                ),
+            ),
+        )
+        assertEquals(1, updates.size)
+        assertEquals("com.cue.bilibili", updates.single().pluginId)
+        assertEquals("0.1.19", updates.single().currentVersion)
+        assertEquals("0.1.20", updates.single().newVersion)
+        assertEquals("Wabi-i短剧订阅源", updates.single().subscriptionName)
+        // Same version already installed must stay quiet.
+        assertTrue(
+            UpdateHubLogic.buildPluginUpdates(
+                installed = listOf(installed("com.cue.bilibili", "0.1.20", name = "哔哩哔哩")),
+                subscriptions = listOf(
+                    sub(
+                        "https://bilibili-public-idj1.peppered-page.workers.dev/subscription.json",
+                        "Wabi-i短剧订阅源",
+                        entry("com.cue.bilibili", "0.1.20"),
+                    ),
+                ),
+            ).isEmpty(),
+        )
+    }
 }

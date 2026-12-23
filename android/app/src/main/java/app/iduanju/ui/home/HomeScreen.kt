@@ -384,22 +384,19 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     }
     var showUpdateSheet by remember { mutableStateOf(false) }
     val onUpdateHubClick: () -> Unit = {
-        val snap = updateHub.snapshot
-        val now = System.currentTimeMillis()
-        val expired = snap == null || app.iduanju.update.UpdateHubLogic.isExpired(snap.checkedAtMs, now)
-        when {
-            updateHub.detecting -> {}
-            !expired && snap != null && (snap.hasUpdates || snap.failures.isNotEmpty()) -> showUpdateSheet = true
-            !expired && snap != null -> {
-                homeToast = "App 与插件订阅已是最新 · 上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)}"
-            }
-            else -> updateHub.detectAsync { after ->
+        // Every tap re-detects (App + every subscription re-fetched); a cached
+        // "already latest" inside the TTL must never short-circuit the tap.
+        // Taps while detecting are ignored. The persisted snapshot still
+        // drives the passive badge/banner between taps.
+        when (app.iduanju.update.UpdateHubLogic.homeClickAction(updateHub.detecting, updateHub.snapshot)) {
+            app.iduanju.update.HomeUpdateClickAction.START_DETECTION -> updateHub.detectAsync { after ->
                 when {
                     after == null -> homeToast = "检测更新失败，请检查网络后重试"
                     after.hasUpdates || after.failures.isNotEmpty() -> showUpdateSheet = true
                     else -> homeToast = "App 与插件订阅已是最新 · 上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(after.checkedAtMs)}"
                 }
             }
+            app.iduanju.update.HomeUpdateClickAction.NOOP -> {}
         }
     }
     val navGo = app.iduanju.ui.LocalNavigate.current
