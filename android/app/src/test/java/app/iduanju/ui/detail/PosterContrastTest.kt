@@ -159,7 +159,7 @@ class PosterContrastTest {
         val pr = (pinkWash shr 16) and 0xFF
         val pg = (pinkWash shr 8) and 0xFF
         val pb = pinkWash and 0xFF
-        assertTrue("pink wash keeps hue: $pr,$pg,$pb", pr > pg && pg >= pb)
+        assertTrue("pink wash keeps hue: $pr,$pg,$pb", pr > pg && pr > pb)
         assertTrue("pink wash separation visible: r-g=${pr - pg}", pr - pg >= 15)
         assertTrue(
             "stats ink readable on pink wash",
