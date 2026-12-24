@@ -403,10 +403,15 @@ fun Modifier.ymDockSurface(
     shape: Shape = CircleShape,
     shadowElevation: Dp = 16.dp,
     backdrop: GlassBackdropState? = null,
+    opaque: Boolean = false,
 ): Modifier {
     val c = IdjThemeColors
     val effectiveBackdrop = backdrop ?: LocalGlassBackdrop.current
-    val useLiveGlass = effectiveBackdrop != null &&
+    // Opaque main dock (1.0.94 boss screenshot): live liquid glass let poster
+    // card text ghost through the labels. The main phone dock must be
+    // near-solid so nothing behind it shows through; other glass surfaces
+    // keep the live path.
+    val useLiveGlass = !opaque && effectiveBackdrop != null &&
         shape is androidx.compose.foundation.shape.CornerBasedShape &&
         GlassRenderSafety.canUseBackdropBlur
     if (useLiveGlass && shape is androidx.compose.foundation.shape.CornerBasedShape) {
@@ -420,7 +425,9 @@ fun Modifier.ymDockSurface(
             veil = dockVeilFor(c.dark),
         )
     }
-    val fill = if (c.dark) Color(0xE60E0E12) else Color(0xF2FAF9F6)
+    val fill = if (opaque) {
+        if (c.dark) Color(0xFF121216) else Color(0xFFFAF9F6)
+    } else if (c.dark) Color(0xE60E0E12) else Color(0xF2FAF9F6)
     val rim = if (c.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val shadowCol = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.12f)
     return this
@@ -947,55 +954,46 @@ fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier) {
     Text("$rank", modifier, color = c.rankColor(rank), fontSize = size.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, maxLines = 1)
 }
 
-/** Poster with bottom scrim and optional top-left rank numeral (`.poster`). */
+/** Poster with bottom scrim and optional bottom-left large rank numeral
+ * (design B: the 热播榜 top-3 posters carry a big italic number at the
+ * lower-left over the scrim, gold/silver/bronze for 1/2/3). */
 @Composable
 fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null) {
     val c = IdjThemeColors
-    Box(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
+    BoxWithConstraints(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
         AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.46f to Color.Transparent, 1f to Color.Black.copy(0.62f))))
         if (rank != null) {
             val medal = when (rank) { 1 -> Color(0xFFF2B705); 2 -> Color(0xFFC7D1E6); 3 -> Color(0xFFDB8C52); else -> Color.White }
-            Column(
-                Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = if (rank == 1) 4.dp else 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (rank == 1) {
-                    androidx.compose.foundation.Canvas(Modifier.size(16.dp, 9.dp).graphicsLayer { rotationZ = -8f }) {
-                        val p = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(1f, size.height - 1f)
-                            lineTo(size.width * 0.14f, size.height * 0.25f)
-                            lineTo(size.width * 0.36f, size.height * 0.62f)
-                            lineTo(size.width * 0.5f, 0.5f)
-                            lineTo(size.width * 0.64f, size.height * 0.62f)
-                            lineTo(size.width * 0.86f, size.height * 0.25f)
-                            lineTo(size.width - 1f, size.height - 1f)
-                            close()
-                        }
-                        drawPath(p, color = medal)
-                    }
-                }
-                Box(
-                    Modifier
-                        .size(if (rank <= 3) 27.dp else 23.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = if (rank <= 3) 0.68f else 0.52f))
-                        .drawWithContent {
-                            drawContent()
-                            if (rank <= 3) drawScribbleEllipse(medal, 1.5.dp.toPx(), seed = rank * 29, inset = 1.dp.toPx())
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "$rank",
-                        color = medal,
-                        fontSize = if (rank <= 3) 13.5.sp else 12.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1,
-                    )
-                }
+            val numeralSp = if (rank <= 3) {
+                (maxWidth.value * 0.36f).coerceIn(20f, 64f)
+            } else {
+                (maxWidth.value * 0.22f).coerceIn(14f, 40f)
             }
+            Text(
+                "$rank",
+                Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 2.dp),
+                color = medal,
+                fontSize = numeralSp.sp,
+                lineHeight = numeralSp.sp,
+                fontWeight = FontWeight.Black,
+                fontStyle = FontStyle.Italic,
+                maxLines = 1,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        offset = Offset(0f, 3f),
+                        blurRadius = 6f,
+                    ),
+                ),
+            )
         }
-        if (!badge.isNullOrEmpty()) Text(badge, Modifier.align(Alignment.BottomStart).padding(8.dp), color = Color.White.copy(0.9f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        if (!badge.isNullOrEmpty()) Text(
+            badge,
+            Modifier.align(if (rank != null) Alignment.BottomEnd else Alignment.BottomStart).padding(8.dp),
+            color = Color.White.copy(0.9f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }

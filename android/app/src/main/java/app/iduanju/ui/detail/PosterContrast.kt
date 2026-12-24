@@ -88,12 +88,42 @@ object PosterContrast {
      * white" failure was mixes at 62%/85% over a near-white zone). Fractions
      * are mix strengths toward the ground: 35% at the top, 60% mid-page,
      * 85% near the bottom, exact ground at the end. */
-    fun wholePageWashStops(extensionArgb: Int, pageBgArgb: Int): List<Pair<Float, Int>> = listOf(
-        0f to mix(extensionArgb, pageBgArgb, 0.35f),
-        0.45f to mix(extensionArgb, pageBgArgb, 0.60f),
-        0.80f to mix(extensionArgb, pageBgArgb, 0.85f),
-        1f to pageBgArgb,
+    /** Absolute content length (dp) over which the whole-page wash melts
+     * from poster colour into the page ground. The wash is anchored to the
+     * scrolling content (not the viewport), so the synopsis/buttons/tags/
+     * episode rows keep a continuous, slowly weakening tint with no seam
+     * wherever the scroll position happens to be. */
+    const val WASH_LENGTH_DP: Float = 1800f
+
+    private val WASH_MIXES: List<Pair<Float, Float>> = listOf(
+        0f to 0.25f,
+        0.22f to 0.40f,
+        0.42f to 0.55f,
+        0.62f to 0.68f,
+        0.80f to 0.80f,
+        0.92f to 0.90f,
+        1f to 1f,
     )
+
+    fun wholePageWashStops(extensionArgb: Int, pageBgArgb: Int): List<Pair<Float, Int>> =
+        WASH_MIXES.map { (fraction, mixAmount) -> fraction to mix(extensionArgb, pageBgArgb, mixAmount) }
+
+    /** Exact wash colour at [fraction] of the wash length, interpolated
+     * between stops. The poster-hero melt ends on this colour at the hero
+     * box bottom, so hero and body below share one continuous gradient. */
+    fun washColorAt(extensionArgb: Int, pageBgArgb: Int, fraction: Float): Int {
+        val f = fraction.coerceIn(0f, 1f)
+        val stops = wholePageWashStops(extensionArgb, pageBgArgb)
+        for (i in 0 until stops.lastIndex) {
+            val (f0, c0) = stops[i]
+            val (f1, c1) = stops[i + 1]
+            if (f in f0..f1) {
+                val t = if (f1 > f0) ((f - f0) / (f1 - f0)).coerceIn(0f, 1f) else 0f
+                return mix(c0, c1, t)
+            }
+        }
+        return pageBgArgb
+    }
 
     /** Keep [fg] if it already clears [minRatio] vs [bg]; else blend it toward
      * white (when lighter than bg) or black (darker) in 5% steps until it does. */

@@ -125,7 +125,7 @@ class PosterContrastTest {
             warmArgb = rgb(0xD5, 0x85, 0x14),
         )
         val stops = PosterContrast.wholePageWashStops(pink.extensionArgb, bg)
-        assertEquals(listOf(0f, 0.45f, 0.80f, 1f), stops.map { it.first })
+        assertEquals(listOf(0f, 0.22f, 0.42f, 0.62f, 0.80f, 0.92f, 1f), stops.map { it.first })
         assertEquals(bg, stops.last().second)
         // Smooth melt: luminance strictly approaches the ground, no step edge.
         val lums = stops.map { PosterContrast.luminance(it.second) }
@@ -136,7 +136,11 @@ class PosterContrastTest {
         assertTrue("wash keeps pink hue r>g", channel(top, 16) > channel(top, 8))
         // Bottom-quarter stop still visibly tinted, yet the synopsis ink
         // (light secondary 0x64666E) stays readable on it.
-        val low = stops[2].second
+        val low = stops[4].second
+        // washColorAt interpolates the same stops (hero melt ends on it).
+        assertEquals(stops.first().second, PosterContrast.washColorAt(pink.extensionArgb, bg, 0f))
+        assertEquals(bg, PosterContrast.washColorAt(pink.extensionArgb, bg, 1f))
+        assertEquals(bg, PosterContrast.washColorAt(pink.extensionArgb, bg, 1.4f))
         assertTrue("wash low stop still tinted: diff=${maxDiff(low, bg)}", maxDiff(low, bg) >= 10)
         assertTrue(
             "secondary ink readable on low wash",
