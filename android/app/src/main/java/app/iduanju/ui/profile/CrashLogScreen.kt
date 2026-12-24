@@ -70,6 +70,7 @@ internal fun readCrashLogUiState(
 }
 
 /** Diagnostic-only viewer for files already persisted by StartupCrashLog / GlassRenderSafety. */
+@Suppress("DEPRECATION")
 @Composable
 fun CrashLogScreen(onBack: () -> Unit) {
     val context = LocalContext.current
