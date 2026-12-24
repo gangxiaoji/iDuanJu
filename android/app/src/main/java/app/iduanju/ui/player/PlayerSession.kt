@@ -1307,6 +1307,13 @@ class PlayerSession internal constructor(
         if (on) startHold(2f) else endHold(force = false)
     }
 
+    /**
+     * 回桌面自动画中画的播放意愿：媒体已就绪、自动播意图还在（手动暂停／后台暂停／音乐接管／定时
+     * 关闭都会清掉它）、没有错误也没播完。续播跳转与缓冲时 isPlaying 可能为假，但意愿仍在。
+     */
+    internal val autoPipWanted: Boolean
+        get() = mediaReady && autoplayIntent && error == null && !ended && player.playbackState != Player.STATE_ENDED
+
     /** Background pause (screen covered, not PiP): stops playback and clears the autoplay intent. */
     internal fun pauseForBackground() {
         autoplayIntent = false

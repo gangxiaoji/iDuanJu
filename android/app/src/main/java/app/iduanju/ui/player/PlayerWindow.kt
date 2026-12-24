@@ -21,7 +21,9 @@ import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -263,8 +265,10 @@ private const val ACTION_PIP_PLAY_PAUSE = "app.iduanju.action.PIP_PLAY_PAUSE"
 private const val ACTION_PIP_NEXT = "app.iduanju.action.PIP_NEXT"
 private const val HINT_PIP_UNSUPPORTED = "当前设备不支持画中画"
 
-/** 回桌面自动进画中画只在开关开且正在播放时触发；开关只管自动进，手动点画中画按钮不受影响。 */
-internal fun shouldAutoEnterPip(autoPipEnabled: Boolean, isPlaying: Boolean): Boolean = autoPipEnabled && isPlaying
+/** 回桌面自动进画中画：开关开着，且正在播放、或播放意愿还在（续播跳转／缓冲瞬间 isPlaying 为假）。
+ * 手动暂停清掉意愿后不进；开关只管自动进，手动点画中画按钮不受影响。 */
+internal fun shouldAutoEnterPip(autoPipEnabled: Boolean, isPlaying: Boolean, playbackWanted: Boolean): Boolean =
+    autoPipEnabled && (isPlaying || playbackWanted)
 
 /**
  * 非全屏内嵌进画中画只显示播放器本身：已进画中画且内嵌播放器在场时，详情页收起
@@ -306,7 +310,17 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
 
     @Composable
     fun Effects(inPip: Boolean) {
-        DisposableEffect(session, activity) {
+        // leave 回调固定为同一实例：Activity 的 PipHost 与 onDispose 的 identity 清除都认它。
+        // 每次组合后都重新认领——导航过渡里兄弟播放器先 dispose 时，不会把当前播放器的
+        // 回桌面回调清掉（继续观看入口切换时 PipHost 被清掉就永远没人触发自动画中画）。
+        val leave = remember(session, activity) {
+            val l: () -> Unit = {
+                if (shouldAutoEnterPip(PlayerPrefs.getAutoPip(ctx), session.player.isPlaying, session.autoPipWanted)) enter()
+            }
+            l
+        }
+        SideEffect { PipHost.onUserLeaveHint = leave }
+        DisposableEffect(session, activity, leave) {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     when (intent?.action) {
@@ -318,7 +332,6 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
             val filter = IntentFilter().apply { addAction(ACTION_PIP_PLAY_PAUSE); addAction(ACTION_PIP_NEXT) }
             ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             // 离开到桌面那一刻现读开关：设置里刚关掉立刻生效，不必重进播放页。
-            val leave: () -> Unit = { if (shouldAutoEnterPip(PlayerPrefs.getAutoPip(ctx), session.player.isPlaying)) enter() }
             PipHost.onUserLeaveHint = leave
             onDispose {
                 // the next player may have taken over already
@@ -327,6 +340,7 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
             }
         }
         LaunchedEffect(inPip, session.playing, session.epIndex, session.detail) {
+            PipHost.onUserLeaveHint = leave
             if (inPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) runCatching { activity?.setPictureInPictureParams(params()) }
         }
     }
