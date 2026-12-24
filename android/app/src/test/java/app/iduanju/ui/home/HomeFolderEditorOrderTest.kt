@@ -173,4 +173,58 @@ class HomeFolderEditorOrderTest {
         assertEquals(listOf("a", "b", "c", "d"), state.selectedKeys)
     }
 
+    @Test
+    fun edgeScrollDirectionFollowsFingerViewportZones() {
+        // viewport 600px, edge zone 150px: top zone <150, bottom zone >450
+        assertEquals(0, folderEdgeScrollDirection(300f, 600f, 150f))
+        assertEquals(0, folderEdgeScrollDirection(150f, 600f, 150f))
+        assertEquals(-1, folderEdgeScrollDirection(149f, 600f, 150f))
+        assertEquals(0, folderEdgeScrollDirection(450f, 600f, 150f))
+        assertEquals(1, folderEdgeScrollDirection(451f, 600f, 150f))
+        // finger dragged beyond the viewport (above the window / below the list)
+        // still counts as the corresponding edge zone
+        assertEquals(-1, folderEdgeScrollDirection(-80f, 600f, 150f))
+        assertEquals(1, folderEdgeScrollDirection(900f, 600f, 150f))
+        // degenerate inputs never scroll
+        assertEquals(0, folderEdgeScrollDirection(100f, 0f, 150f))
+        assertEquals(0, folderEdgeScrollDirection(100f, 600f, 0f))
+        assertEquals(0, folderEdgeScrollDirection(Float.NaN, 600f, 150f))
+    }
+
+    @Test
+    fun edgeScrollStepIsZeroInMiddleProportionalInZoneAndBounded() {
+        // row 100px -> max step 38px/frame, min step 35% of that at the zone's inner edge
+        assertEquals(0f, folderEdgeScrollStepPx(300f, 600f, 150f, 100f), 0.001f)
+        assertEquals(0f, folderEdgeScrollStepPx(Float.NaN, 600f, 150f, 100f), 0.001f)
+        assertEquals(0f, folderEdgeScrollStepPx(599f, 600f, 150f, 0f), 0.001f)
+        val shallowDown = folderEdgeScrollStepPx(460f, 600f, 150f, 100f)
+        val deepDown = folderEdgeScrollStepPx(590f, 600f, 150f, 100f)
+        val beyondDown = folderEdgeScrollStepPx(900f, 600f, 150f, 100f)
+        assertEquals(true, shallowDown > 0f)
+        assertEquals(true, deepDown > shallowDown)
+        assertEquals(38f, beyondDown, 0.001f) // capped at 0.38 * row height
+        val shallowUp = folderEdgeScrollStepPx(140f, 600f, 150f, 100f)
+        val beyondUp = folderEdgeScrollStepPx(-80f, 600f, 150f, 100f)
+        assertEquals(true, shallowUp < 0f)
+        assertEquals(true, shallowDown in 0f..38f)
+        assertEquals(-38f, beyondUp, 0.001f)
+        assertEquals(shallowDown, -folderEdgeScrollStepPx(600f - 460f, 600f, 150f, 100f), 0.001f)
+    }
+
+    @Test
+    fun dragDeltaCorrectionCancelsProgrammaticScroll() {
+        // Stationary finger while the edge loop scrolls +100px: the next raw
+        // dragAmount is +100 of pure scroll contamination -> corrected to 0,
+        // so no swap can be triggered by scrolling itself.
+        assertEquals(0f, folderDragCorrectedDelta(100f, 100f), 0.001f)
+        assertEquals(0, folderDragSwapDirection(folderDragCorrectedDelta(100f, 100f), 1, 4, 100f))
+        // Finger really moved +30px while the list scrolled +100px in between:
+        // raw dragAmount +130 corrects back to the finger's true +30px.
+        assertEquals(30f, folderDragCorrectedDelta(130f, 100f), 0.001f)
+        // Upward edge scroll: consumed is negative, correction adds it back.
+        assertEquals(-45f, folderDragCorrectedDelta(-120f, -75f), 0.001f)
+        // No scrolling happened: delta passes through unchanged (1.0.71 behaviour).
+        assertEquals(42f, folderDragCorrectedDelta(42f, 0f), 0.001f)
+    }
+
 }

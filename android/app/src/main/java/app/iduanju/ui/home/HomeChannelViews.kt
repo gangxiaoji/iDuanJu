@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionInWindow
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -125,6 +126,7 @@ import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
@@ -1262,10 +1264,10 @@ internal fun FolderMemberStrip(
  * dragged row's height towards an adjacent selected row. Returns +1 (swap down),
  * -1 (swap up) or 0. At most one step per call, so a single drag event can never run
  * away to the top/bottom; a stationary finger produces no drag events at all, so
- * nothing swaps on its own. There is deliberately no auto-scroll loop here — the
- * channel list has none either, and the 1.0.67–1.0.70 loops that derived finger
- * position from layout slots / accumulated deltas outside the translated layer are
- * what self-drove to the ends on a real phone. */
+ * nothing swaps on its own. Edge auto-scroll (below) only scrolls the list and
+ * never calls this; the 1.0.67–1.0.70 loops self-drove because they derived the
+ * finger position from layout slots / accumulated deltas outside the translated
+ * layer and let the scroll loop itself step swaps. */
 internal fun folderDragSwapDirection(
     dragOffsetY: Float,
     currentIndex: Int,
@@ -1280,6 +1282,58 @@ internal fun folderDragSwapDirection(
         else -> 0
     }
 }
+
+/** Edge auto-scroll direction for the folder drag, from the finger's OWN position
+ * inside the list viewport (window coordinates minus the list's window top —
+ * immune to scroll, slot layout and the dragged row's translation). -1 scrolls
+ * up, +1 scrolls down, 0 does not scroll. A finger held beyond the viewport top
+ * or bottom still counts as its edge zone; a finger still in the middle never
+ * scrolls, and NaN (no drag event seen yet in this drag) never scrolls. */
+internal fun folderEdgeScrollDirection(
+    fingerViewportY: Float,
+    viewportHeightPx: Float,
+    edgeZonePx: Float,
+): Int {
+    if (viewportHeightPx <= 0f || edgeZonePx <= 0f || fingerViewportY.isNaN()) return 0
+    val zone = minOf(edgeZonePx, viewportHeightPx / 2f)
+    return when {
+        fingerViewportY < zone -> -1
+        fingerViewportY > viewportHeightPx - zone -> 1
+        else -> 0
+    }
+}
+
+/** Signed pixels to scroll per frame while the finger holds in an edge zone:
+ * proportional to how deep into the zone the finger is, bounded by a fraction
+ * of the dragged row's height so one frame can never jump far. 0 outside the
+ * edge zones. Scrolling itself never swaps rows — swaps come only from drag
+ * events via [folderDragSwapDirection]. */
+internal fun folderEdgeScrollStepPx(
+    fingerViewportY: Float,
+    viewportHeightPx: Float,
+    edgeZonePx: Float,
+    rowHeightPx: Float,
+): Float {
+    val direction = folderEdgeScrollDirection(fingerViewportY, viewportHeightPx, edgeZonePx)
+    if (direction == 0) return 0f
+    val maxStep = rowHeightPx * 0.38f
+    if (maxStep <= 0f) return 0f
+    val zone = minOf(edgeZonePx, viewportHeightPx / 2f)
+    val penetration = if (direction > 0) {
+        ((fingerViewportY - (viewportHeightPx - zone)) / zone).coerceIn(0f, 1f)
+    } else {
+        ((zone - fingerViewportY) / zone).coerceIn(0f, 1f)
+    }
+    val minStep = maxStep * 0.35f
+    return direction * (minStep + (maxStep - minStep) * penetration)
+}
+
+/** Removes programmatically scrolled pixels from a drag delta. Scrolling the
+ * list under a finger shifts the dragged row's local coordinates, so the next
+ * dragAmount would otherwise include the scroll distance as if the finger had
+ * moved — that feedback loop is what self-drove 1.0.67–1.0.70 to the ends. */
+internal fun folderDragCorrectedDelta(dragAmountY: Float, pendingScrollPx: Float): Float =
+    dragAmountY - pendingScrollPx
 
 @Composable
 internal fun HomeFolderEditorDialog(
@@ -1326,6 +1380,21 @@ internal fun HomeFolderEditorDialog(
     val latestFiltered by rememberUpdatedState(filtered)
     val latestSourceSelection by rememberUpdatedState(sourceSelection)
     val latestPendingMovePlan by rememberUpdatedState(pendingMovePlan)
+    // Edge auto-scroll state (1.0.72, on top of the proven 1.0.71 channel logic):
+    // the list's window top / viewport height, the finger's own viewport Y from
+    // positionInWindow, and the pixels this drag has programmatically scrolled
+    // since the last drag event (subtracted from the next dragAmount, see
+    // folderDragCorrectedDelta). NaN finger Y = no drag event yet this drag.
+    val folderListScrollState = rememberScrollState()
+    var folderListWindowTopPx by remember { mutableFloatStateOf(0f) }
+    var folderListViewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var folderFingerViewportY by remember { mutableFloatStateOf(Float.NaN) }
+    var folderPendingScrollCompPx by remember { mutableFloatStateOf(0f) }
+    val folderEdgeZonePx = with(LocalDensity.current) { 64.dp.toPx() }
+    val latestFolderListWindowTopPx by rememberUpdatedState(folderListWindowTopPx)
+    val latestFolderListViewportHeightPx by rememberUpdatedState(folderListViewportHeightPx)
+    val latestFolderFingerViewportY by rememberUpdatedState(folderFingerViewportY)
+    val latestFolderDragRowHeightPx by rememberUpdatedState(folderDragRowHeightPx)
 
     // Ported from ChannelOrderBody.onDragDelta (首页顶栏顺序， real-device proven):
     // accumulate the detector's dragAmount.y inside the translated layer, swap with the
@@ -1359,6 +1428,33 @@ internal fun HomeFolderEditorDialog(
         if (draggingFolderKey == key) {
             draggingFolderKey = null
             folderDragOffsetY = 0f
+            folderPendingScrollCompPx = 0f
+            folderFingerViewportY = Float.NaN
+        }
+    }
+
+    // Edge auto-scroll: while a drag is active, scroll ONLY from the finger's own
+    // viewport position. This loop never swaps rows; swaps stay exclusively in
+    // onFolderDragDelta, driven by drag events. Each frame the finger holds in
+    // an edge zone the list scrolls a bounded step; finger back in the middle,
+    // drag ended/cancelled, or the list at its scroll end -> no movement. The
+    // consumed scroll pixels are recorded so the next dragAmount can subtract
+    // them (folderDragCorrectedDelta) instead of counting scroll as finger travel.
+    LaunchedEffect(draggingFolderKey) {
+        if (draggingFolderKey == null) return@LaunchedEffect
+        while (isActive) {
+            withFrameMillis { }
+            val rowHeightPx = latestFolderDragRowHeightPx.value.takeIf { it > 0f } ?: folderDefaultRowHeightPx
+            val step = folderEdgeScrollStepPx(
+                latestFolderFingerViewportY.value,
+                latestFolderListViewportHeightPx.value,
+                folderEdgeZonePx,
+                rowHeightPx,
+            )
+            if (step != 0f) {
+                val consumed = folderListScrollState.scrollBy(step)
+                if (consumed != 0f) folderPendingScrollCompPx += consumed
+            }
         }
     }
 
@@ -1366,6 +1462,8 @@ internal fun HomeFolderEditorDialog(
         onDispose {
             draggingFolderKey = null
             folderDragOffsetY = 0f
+            folderPendingScrollCompPx = 0f
+            folderFingerViewportY = Float.NaN
         }
     }
 
@@ -1455,7 +1553,11 @@ internal fun HomeFolderEditorDialog(
             Text("已选在最上面，可点 ↑↓、点置顶，或长按右侧 ≡ 后拖动调整顺序", color = c.secondary, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
-        Column(Modifier.heightIn(max = 220.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
+        Column(Modifier.heightIn(max = 220.dp).fillMaxWidth().verticalScroll(folderListScrollState)
+            .onGloballyPositioned { coords ->
+                folderListWindowTopPx = coords.positionInWindow().y
+                folderListViewportHeightPx = coords.size.height.toFloat()
+            }) {
             unlistedKeys.forEach { key ->
                 val previouslyConfirmed = key in confirmedKeys
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1509,6 +1611,8 @@ internal fun HomeFolderEditorDialog(
                                     ) {
                                         draggingFolderKey = item.key
                                         folderDragOffsetY = 0f
+                                        folderPendingScrollCompPx = 0f
+                                        folderFingerViewportY = Float.NaN
                                         folderDragRowHeightPx = size.height.toFloat().takeIf { it > 0f }
                                             ?: folderDefaultRowHeightPx
                                         folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1517,7 +1621,12 @@ internal fun HomeFolderEditorDialog(
                                 onDrag = { change, dragAmount ->
                                     if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
                                         change.consume()
-                                        onFolderDragDelta(item.key, dragAmount.y)
+                                        // The finger's own viewport Y, live from window
+                                        // coordinates — scroll/translation cannot drift it.
+                                        folderFingerViewportY = change.positionInWindow().y - latestFolderListWindowTopPx.value
+                                        val correctedDy = folderDragCorrectedDelta(dragAmount.y, folderPendingScrollCompPx)
+                                        folderPendingScrollCompPx = 0f
+                                        onFolderDragDelta(item.key, correctedDy)
                                     }
                                 },
                                 onDragEnd = { endFolderDrag(item.key) },
