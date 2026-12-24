@@ -379,6 +379,21 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val pagePosterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
         PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
     }
+    // One content-anchored wash for the whole detail page: the gradient runs
+    // from the top of the scrolling content over WASH_LENGTH_DP and melts
+    // into c.bg, so synopsis/buttons/tags/episodes share a single continuous
+    // tint with no horizontal seam at any scroll position (1.0.93 failed
+    // because the hero-foot gradient and the viewport wash disagreed).
+    val washDensity = LocalDensity.current
+    val washBrush = remember(pagePosterPalette, c.bg, washDensity) {
+        Brush.verticalGradient(
+            *PosterContrast.wholePageWashStops(pagePosterPalette.extensionArgb, c.bg.toArgb())
+                .map { (fraction, argb) -> fraction to Color(argb) }
+                .toTypedArray(),
+            startY = 0f,
+            endY = with(washDensity) { PosterContrast.WASH_LENGTH_DP.dp.toPx() },
+        )
+    }
     val posterSampleContext = LocalContext.current
     LaunchedEffect(posterCoverUrl) {
         if (posterCoverUrl.isBlank()) return@LaunchedEffect
@@ -437,19 +452,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 .then(if (app.iduanju.ui.components.GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier),
             contentAlignment = Alignment.TopCenter,
         ) {
-            // Whole-page soft wash: the sampled immersive colour continues
-            // very softly behind the entire scrolling page and melts into
-            // c.bg toward the bottom -- no hard edge, no rectangle, and the
-            // background layer occupies no layout height.
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        *PosterContrast.wholePageWashStops(pagePosterPalette.extensionArgb, c.bg.toArgb())
-                            .map { (fraction, argb) -> fraction to Color(argb) }
-                            .toTypedArray(),
-                    ),
-                ),
-            )
+            // (Whole-page wash is now content-anchored on each scrolling
+            // column via washBrush above -- one continuous gradient, no seam.)
             when {
                 useTwoPane -> {
                     val dd = d!!
@@ -508,6 +512,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 Modifier
                                     .weight(0.62f)
                                     .fillMaxHeight()
+                                    .background(washBrush)
                                     .verticalScroll(scroll)
                                     .padding(bottom = 48.dp),
                             ) {
@@ -544,6 +549,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
                         else Modifier
                             .fillMaxSize()
+                            .background(washBrush)
                             .verticalScroll(scroll)
                             .statusBarsPadding()
                             .navigationBarsPadding()
@@ -627,6 +633,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         else Modifier
                             .then(if (metrics.detailMaxWidth != Dp.Unspecified) Modifier.widthIn(max = metrics.detailMaxWidth) else Modifier)
                             .fillMaxSize()
+                            .background(washBrush)
                             .verticalScroll(scroll)
                             .navigationBarsPadding()
                             .padding(bottom = 110.dp),
@@ -1024,9 +1031,9 @@ private fun DetailPosterHero(
                             stops[1] to Color.Transparent,
                             stops[2] to Color.Transparent,
                             stops[3] to posterZone.copy(alpha = 0.55f),
-                            stops[4] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.35f)),
-                            stops[5] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.70f)),
-                            stops[6] to c.bg,
+                            stops[4] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value * 0.45f) / PosterContrast.WASH_LENGTH_DP)),
+                            stops[5] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value * 0.85f) / PosterContrast.WASH_LENGTH_DP)),
+                            stops[6] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value) / PosterContrast.WASH_LENGTH_DP)),
                         ),
                     ),
                 )

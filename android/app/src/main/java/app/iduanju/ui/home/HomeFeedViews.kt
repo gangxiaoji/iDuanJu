@@ -98,6 +98,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -440,7 +441,13 @@ private fun PluginSingleBoardPage(
             if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(bottom = 16.dp)) }
             val heroVisible = items.size >= HERO_PICKS
             if (heroVisible) item("hero", full, "hero") {
-                PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
+                if (metrics.tier == SizeTier.Compact) {
+                    Box(Modifier.fullBleedWidth(metrics.pagePadding)) {
+                        PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = true)
+                    }
+                } else {
+                    PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
+                }
             }
             if (isPrimary && watching.isNotEmpty()) item("watching", full, "watching") {
                 Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
@@ -520,6 +527,19 @@ private class HeroMetrics(val contentWidth: Dp, val cardHeight: Dp, val ctaWidth
  * consume the footer's measurement budget (a constrained Column shrank the CTA).
  * Measure all real pager titles first so every page shares one sufficient height. */
 @Composable
+/** Bleeds a grid child to the full window width: measures it as if the
+ * grid's horizontal content padding did not exist and places it shifted
+ * back by one padding, so the hero fills edge to edge with no white side
+ * bands while the poster cells below keep their grid padding. */
+internal fun Modifier.fullBleedWidth(padding: Dp): Modifier = this.layout { measurable, constraints ->
+    val extraPx = padding.roundToPx() * 2
+    val wide = constraints.copy(minWidth = constraints.maxWidth + extraPx, maxWidth = constraints.maxWidth + extraPx)
+    val placeable = measurable.measure(wide)
+    layout(placeable.width, placeable.height) {
+        placeable.placeRelative(-padding.roundToPx(), 0)
+    }
+}
+
 internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -> Unit, horizontalPadding: Dp = 0.dp, edgeToEdge: Boolean = true) {
     val pager = rememberPagerState { picks.size }
     // Follows settledPage: currentPage flips halfway through the animation, which would restart the wait

@@ -183,7 +183,13 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                 val heroVisible = showHero && safeSel == 0 && items.size >= 5
                 val gridItems = if (heroVisible) items.drop(5) else items
                 if (heroVisible) item("hero", full, "hero") {
-                    PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
+                    if (LocalLayoutMetrics.current.tier == app.iduanju.ui.components.SizeTier.Compact) {
+                        Box(Modifier.fullBleedWidth(16.dp)) {
+                            PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp, edgeToEdge = true)
+                        }
+                    } else {
+                        PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
+                    }
                 }
                 if (isPrimary && safeSel == 0) {
                     val library = IdjApp.instance.library

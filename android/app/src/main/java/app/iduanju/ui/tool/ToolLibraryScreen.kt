@@ -149,7 +149,7 @@ fun ToolLibraryContent(
                     ToneChip("最近", section == "最近", small = true, count = recent.size) { section = "最近" }
                 }
             }
-            error?.let { item("error") { Text(it, color = c.danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().dsCard(14.dp).padding(14.dp)) } }
+            error?.let { item("error") { Text(it, color = c.danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp)) } }
             if (section == "最近") {
                 if (recent.isNotEmpty()) item("clear-recent") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -170,7 +170,7 @@ fun ToolLibraryContent(
                     }
                     items(visibleHistory, key = { "history:${it.key}:${it.createdAtMs}" }) { row ->
                         val entry = entries.firstOrNull { it.key == row.key }
-                        Column(Modifier.fillMaxWidth().dsCard(14.dp).then(if (entry != null) Modifier.pressClick { onOpen(entry) } else Modifier).padding(14.dp)) {
+                        Column(Modifier.fillMaxWidth().dsCard(18.dp).then(if (entry != null) Modifier.pressClick { onOpen(entry) } else Modifier).padding(14.dp)) {
                             Text(row.summary, color = c.text, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             Text(entry?.descriptor?.name ?: row.key.substringBefore(':'), color = c.secondary, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
                         }
@@ -192,7 +192,7 @@ fun ToolLibraryContent(
 @Composable
 private fun ToolOverviewCard(label: String, count: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = IdjThemeColors
-    Column(modifier.dsCard(14.dp).pressClick(onClick = onClick).padding(12.dp)) {
+    Column(modifier.dsCard(18.dp).pressClick(onClick = onClick).padding(12.dp)) {
         Text(label, color = if (selected) c.accent else c.secondary, fontSize = 11.sp)
         Text(count.toString(), color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
     }
