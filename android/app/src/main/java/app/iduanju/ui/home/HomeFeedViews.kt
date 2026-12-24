@@ -526,7 +526,6 @@ private class HeroMetrics(val contentWidth: Dp, val cardHeight: Dp, val ctaWidth
 /** Spec 10/11: intrinsic-height poster/info grid. Android font metrics must never
  * consume the footer's measurement budget (a constrained Column shrank the CTA).
  * Measure all real pager titles first so every page shares one sufficient height. */
-@Composable
 /** Bleeds a grid child to the full window width: measures it as if the
  * grid's horizontal content padding did not exist and places it shifted
  * back by one padding, so the hero fills edge to edge with no white side
@@ -540,6 +539,7 @@ internal fun Modifier.fullBleedWidth(padding: Dp): Modifier = this.layout { meas
     }
 }
 
+@Composable
 internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -> Unit, horizontalPadding: Dp = 0.dp, edgeToEdge: Boolean = true) {
     val pager = rememberPagerState { picks.size }
     // Follows settledPage: currentPage flips halfway through the animation, which would restart the wait
