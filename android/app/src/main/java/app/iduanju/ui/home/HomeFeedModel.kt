@@ -162,6 +162,42 @@ internal fun moveHomeFolderSourceSelection(
     return state.copy(selectedKeys = reordered)
 }
 
+/** 在已选元素内部按目标下标调序；下标钳制在已选范围内，不影响选中集合与确认/新选标记。 */
+internal fun reorderHomeFolderSourceSelection(
+    state: HomeFolderSourceSelection,
+    key: String,
+    targetIndex: Int,
+): HomeFolderSourceSelection {
+    val index = state.selectedKeys.indexOf(key)
+    if (index < 0 || state.selectedKeys.size < 2) return state
+    val target = targetIndex.coerceIn(0, state.selectedKeys.lastIndex)
+    if (target == index) return state
+    val reordered = state.selectedKeys.toMutableList().apply { add(target, removeAt(index)) }
+    return state.copy(selectedKeys = reordered)
+}
+
+/** 把已选元素移到目标已选元素之后/之前（拖动与相邻已选行换位用）；不改变选中集合。 */
+internal fun moveHomeFolderSourceSelectionToTarget(
+    state: HomeFolderSourceSelection,
+    key: String,
+    targetKey: String,
+    afterTarget: Boolean,
+): HomeFolderSourceSelection {
+    val index = state.selectedKeys.indexOf(key)
+    val targetIndex = state.selectedKeys.indexOf(targetKey)
+    if (index < 0 || targetIndex < 0 || index == targetIndex) return state
+    val without = state.selectedKeys.toMutableList().apply { removeAt(index) }
+    val insertAt = (without.indexOf(targetKey) + if (afterTarget) 1 else 0).coerceIn(0, without.size)
+    without.add(insertAt, key)
+    return if (without == state.selectedKeys) state else state.copy(selectedKeys = without)
+}
+
+/** 置顶：把已选元素移到已选顺序第一位；已在第一位或未知 key 不变。 */
+internal fun pinHomeFolderSourceSelectionToTop(
+    state: HomeFolderSourceSelection,
+    key: String,
+): HomeFolderSourceSelection = reorderHomeFolderSourceSelection(state, key, 0)
+
 /** Folder picker includes the built-in source independently of any same-named plugin. */
 internal fun homeFolderSourceCandidates(allManageable: List<HomePageRef> = allManageableHomePages()): List<HomePageRef> =
     if (allManageable.any { it.key == "huangguo" }) allManageable else allManageable +

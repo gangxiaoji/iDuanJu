@@ -65,4 +65,53 @@ class HomeFolderEditorOrderTest {
         assertEquals(listOf("c", "a", "b"), selection.selectedKeys)
         assertEquals(listOf("a"), selection.confirmedKeys)
     }
+
+    @Test
+    fun pinningSelectedMovesToTopOnlyWithinSelectionAndPreservesMarks() {
+        val state = HomeFolderSourceSelection(
+            selectedKeys = listOf("a", "b", "c"),
+            confirmedKeys = listOf("a", "b"),
+            newlySelectedKeys = listOf("c"),
+        )
+        val pinned = pinHomeFolderSourceSelectionToTop(state, "c")
+        assertEquals(listOf("c", "a", "b"), pinned.selectedKeys)
+        assertEquals(state.confirmedKeys, pinned.confirmedKeys)
+        assertEquals(state.newlySelectedKeys, pinned.newlySelectedKeys)
+        assertEquals(state.selectedKeys.toSet(), pinned.selectedKeys.toSet())
+    }
+
+    @Test
+    fun pinningFirstUnknownOrSingleIsNoOp() {
+        val state = HomeFolderSourceSelection(listOf("a", "b"), listOf("a"), emptyList())
+        assertEquals(state, pinHomeFolderSourceSelectionToTop(state, "a"))
+        assertEquals(state, pinHomeFolderSourceSelectionToTop(state, "unknown"))
+        val single = HomeFolderSourceSelection(listOf("a"), listOf("a"), emptyList())
+        assertEquals(single, pinHomeFolderSourceSelectionToTop(single, "a"))
+    }
+
+    @Test
+    fun movingToTargetSelectedKeySwapsWithinSelectionOnly() {
+        val state = HomeFolderSourceSelection(
+            selectedKeys = listOf("a", "b", "c", "d"),
+            confirmedKeys = listOf("a"),
+            newlySelectedKeys = listOf("d"),
+        )
+        assertEquals(
+            listOf("b", "c", "a", "d"),
+            moveHomeFolderSourceSelectionToTarget(state, "a", "c", afterTarget = true).selectedKeys,
+        )
+        assertEquals(
+            listOf("a", "d", "b", "c"),
+            moveHomeFolderSourceSelectionToTarget(state, "d", "b", afterTarget = false).selectedKeys,
+        )
+        assertEquals(state, moveHomeFolderSourceSelectionToTarget(state, "a", "unknown", afterTarget = true))
+        assertEquals(state.selectedKeys.toSet(), moveHomeFolderSourceSelectionToTarget(state, "a", "c", true).selectedKeys.toSet())
+    }
+
+    @Test
+    fun reorderingClampsTargetIntoSelection() {
+        val state = HomeFolderSourceSelection(listOf("a", "b", "c"), listOf("a"), emptyList())
+        assertEquals(listOf("b", "c", "a"), reorderHomeFolderSourceSelection(state, "a", 99).selectedKeys)
+        assertEquals(listOf("c", "a", "b"), reorderHomeFolderSourceSelection(state, "c", -5).selectedKeys)
+    }
 }

@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -1292,6 +1293,48 @@ internal fun HomeFolderEditorDialog(
         homeFolderCandidatesInDisplayOrder(matched, selectedKeys)
     }
 
+    var draggingFolderKey by remember { mutableStateOf<String?>(null) }
+    var folderDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var folderDragRowHeightPx by remember { mutableFloatStateOf(0f) }
+    val fallbackFolderRowPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val folderHaptic = LocalHapticFeedback.current
+    val latestFiltered by rememberUpdatedState(filtered)
+    val latestSourceSelection by rememberUpdatedState(sourceSelection)
+
+    fun onFolderDragDelta(key: String, dy: Float) {
+        if (pendingMovePlan != null || draggingFolderKey != key) return
+        folderDragOffsetY += dy
+        val rowHeightPx = folderDragRowHeightPx.takeIf { it > 0f } ?: fallbackFolderRowPx
+        val threshold = rowHeightPx * 0.52f
+        val display = latestFiltered
+        val displayIndex = display.indexOfFirst { it.key == key }
+        if (displayIndex < 0) return
+        val selectedNow = latestSourceSelection.selectedKeys.toSet()
+        if (folderDragOffsetY > threshold) {
+            val neighbour = display.drop(displayIndex + 1).firstOrNull { it.key in selectedNow }
+            if (neighbour == null) { folderDragOffsetY = 0f; return }
+            val reordered = moveHomeFolderSourceSelectionToTarget(latestSourceSelection, key, neighbour.key, afterTarget = true)
+            if (reordered != latestSourceSelection) {
+                sourceSelection = reordered
+                moveSaveMessage = null
+                folderDragOffsetY -= rowHeightPx
+                folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        } else if (folderDragOffsetY < -threshold) {
+            val neighbour = display.take(displayIndex).lastOrNull { it.key in selectedNow }
+            if (neighbour == null) { folderDragOffsetY = 0f; return }
+            val reordered = moveHomeFolderSourceSelectionToTarget(latestSourceSelection, key, neighbour.key, afterTarget = false)
+            if (reordered != latestSourceSelection) {
+                sourceSelection = reordered
+                moveSaveMessage = null
+                folderDragOffsetY += rowHeightPx
+                folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) { onDispose { draggingFolderKey = null; folderDragOffsetY = 0f } }
+
     fun editedFolder() = app.iduanju.data.HomeFolder(
         id = initialFolder?.id ?: "new", name = name.ifBlank { "精选分组" }, icon = icon,
         sourceKeys = selectedKeys.toList(), lastActiveKey = initialFolder?.lastActiveKey ?: selectedKeys.firstOrNull(),
@@ -1375,7 +1418,7 @@ internal fun HomeFolderEditorDialog(
         }
         Spacer(Modifier.height(8.dp))
         if (selectedKeys.isNotEmpty()) {
-            Text("已选在最上面，可点 ↑↓ 调整它们在文件夹中的顺序", color = c.secondary, fontSize = 11.sp)
+            Text("已选在最上面，可点 ↑↓、点置顶，或拖动右侧 ≡ 调整它们在文件夹中的顺序", color = c.secondary, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
         LazyColumn(Modifier.heightIn(max = 220.dp).fillMaxWidth()) {
@@ -1403,11 +1446,25 @@ internal fun HomeFolderEditorDialog(
             }
             items(filtered, key = { it.key }) { item ->
                 val checked = item.key in selectedKeys
+                val isDraggingFolder = draggingFolderKey == item.key
                 Row(
-                    Modifier.fillMaxWidth().clickable(enabled = pendingMovePlan == null) {
-                        sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
-                        moveSaveMessage = null
-                    }.padding(vertical = 8.dp, horizontal = 4.dp),
+                    Modifier.fillMaxWidth()
+                        .zIndex(if (isDraggingFolder) 10f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDraggingFolder) folderDragOffsetY else 0f
+                            scaleX = if (isDraggingFolder) 1.02f else 1f
+                            scaleY = if (isDraggingFolder) 1.02f else 1f
+                        }
+                        .then(
+                            if (isDraggingFolder) Modifier.shadow(12.dp, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
+                                .background(c.card).border(1.5.dp, c.accent, RoundedCornerShape(8.dp))
+                            else Modifier,
+                        )
+                        .onGloballyPositioned { if (checked) folderDragRowHeightPx = it.size.height.toFloat() }
+                        .clickable(enabled = pendingMovePlan == null && !isDraggingFolder) {
+                            sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
+                            moveSaveMessage = null
+                        }.padding(vertical = 8.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (checked) "✓ " else "○ ", color = if (checked) c.accent else c.tertiary, fontWeight = FontWeight.Bold)
@@ -1418,6 +1475,20 @@ internal fun HomeFolderEditorDialog(
                     }
                     if (checked) {
                         val selectedIndex = selectedKeys.indexOf(item.key)
+                        val canPin = pendingMovePlan == null && selectedIndex > 0
+                        Text(
+                            "置顶",
+                            Modifier.clip(CircleShape)
+                                .background(if (canPin) c.accentSoft else c.card)
+                                .border(0.8.dp, if (canPin) c.accentLine else c.cardBorder, CircleShape)
+                                .clickable(enabled = canPin) {
+                                    sourceSelection = pinHomeFolderSourceSelectionToTop(sourceSelection, item.key)
+                                    moveSaveMessage = null
+                                }
+                                .semantics { contentDescription = "置顶 ${item.label}" }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            color = if (canPin) c.accent else c.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        )
                         Text("↑", Modifier.clickable(enabled = pendingMovePlan == null && selectedIndex > 0) {
                             sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, -1)
                             moveSaveMessage = null
@@ -1426,6 +1497,37 @@ internal fun HomeFolderEditorDialog(
                             sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, 1)
                             moveSaveMessage = null
                         }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Box(
+                            Modifier.size(40.dp, 52.dp)
+                                .clickable(enabled = pendingMovePlan == null) { }
+                                .pointerInput(item.key) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            if (pendingMovePlan == null) {
+                                                draggingFolderKey = item.key
+                                                folderDragOffsetY = 0f
+                                                folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        },
+                                        onVerticalDrag = { change, dragAmount ->
+                                            if (pendingMovePlan == null && draggingFolderKey == item.key) {
+                                                change.consume()
+                                                onFolderDragDelta(item.key, dragAmount)
+                                            }
+                                        },
+                                        onDragEnd = { draggingFolderKey = null; folderDragOffsetY = 0f },
+                                        onDragCancel = { draggingFolderKey = null; folderDragOffsetY = 0f },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.DragHandle,
+                                "拖动排序 ${item.label}",
+                                tint = if (isDraggingFolder) c.accent else c.tertiary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
