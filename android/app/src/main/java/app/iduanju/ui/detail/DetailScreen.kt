@@ -863,7 +863,7 @@ private fun DetailPosterHero(
     val posterZone = Color(posterPalette.zoneArgb)
     val posterTitleColor = Color(posterPalette.titleArgb)
     val posterMetaColor = Color(posterPalette.metaArgb)
-    val onPosterImageSuccess: (AsyncImagePainter.State) -> Unit = { state ->
+    val onPosterImageSuccess: (AsyncImagePainter.State.Success) -> Unit = { state ->
         val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
             val cols = 24
