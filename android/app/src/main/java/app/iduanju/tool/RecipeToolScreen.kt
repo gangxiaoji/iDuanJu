@@ -8,29 +8,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +45,7 @@ import app.iduanju.core.plugin.PluginException
 import app.iduanju.core.tool.RecipeException
 import app.iduanju.core.tool.RecipeResult
 import app.iduanju.plugin.PluginStore
+import app.iduanju.ui.profile.SettingsPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,18 +53,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Minimal native surface for the safe, declarative subset of installed idj1 tool plugins. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecipeToolScreen(onBack: () -> Unit) {
     val app = IdjApp.instance
     val store = app.plugins
-    val toolStore = remember(app) { ToolStore(app) }
+    // Entry must never crash the page: fall back to in-memory prefs if the tools store cannot open.
+    val toolStore = remember(app) {
+        runCatching { ToolStore(app) }.getOrElse { ToolStore(MemoryToolPrefs()) }
+    }
     val adapter = remember(store) { ToolRecipeRuntimeAdapter(app, store) }
     val scope = rememberCoroutineScope()
     val adultUnlocked = app.cms.adultUnlocked
     // Reading the snapshot list here keeps this screen current when plugins are enabled/disabled.
-    val availablePlugins = store.plugins.filter { it.enabled && it.type == "tool" && (adultUnlocked || !it.adult) }
-        .take(MAX_VISIBLE_PLUGINS)
+    val availablePlugins = runCatching {
+        store.plugins.filter { it.enabled && it.type == "tool" && (adultUnlocked || !it.adult) }.take(MAX_VISIBLE_PLUGINS)
+    }.getOrElse { emptyList() }
 
     var pluginId by remember { mutableStateOf("") }
     var pluginMenuExpanded by remember { mutableStateOf(false) }
@@ -118,27 +115,16 @@ fun RecipeToolScreen(onBack: () -> Unit) {
     }
 
     BackHandler(onBack = onBack)
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("工具") },
-                navigationIcon = {
-                    TextButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("返回")
-                    }
-                },
-                actions = {
-                    if (pluginId.isNotEmpty()) {
-                        TextButton(onClick = { refreshToken++ }, enabled = !loadingCatalog && !running) { Text("刷新") }
-                    }
-                },
-            )
-        },
-    ) { insets ->
+    // Same pinned-header sub-page frame as every other 我的 page (SettingsPage/DSNavBar);
+    // this page previously used a lone Material3 Scaffold/TopAppBar skeleton no other screen uses.
+    SettingsPage("工具", onBack) {
         Column(
-            Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (pluginId.isNotEmpty()) {
+                TextButton(onClick = { refreshToken++ }, enabled = !loadingCatalog && !running) { Text("刷新") }
+            }
             if (availablePlugins.isEmpty()) {
                 Text("没有已启用的工具插件。可先在插件管理中安装并启用 type=tool 插件。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -411,6 +397,13 @@ private fun describeError(error: Throwable): String = when (error) {
     is RecipeException -> "${error.code}: ${error.message.orEmpty()}"
     is PluginException -> "${error.code}: ${error.friendly}"
     else -> error.message?.take(1_000)?.ifBlank { null } ?: "工具执行失败。"
+}
+
+/** In-memory fallback so a broken on-disk tools store can never crash page entry. */
+private class MemoryToolPrefs : ToolPrefs {
+    private var value = ""
+    override fun read(): String = value
+    override fun write(value: String) { this.value = value }
 }
 
 private const val MAX_VISIBLE_PLUGINS = 40
