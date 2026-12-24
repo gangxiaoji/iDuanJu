@@ -1300,6 +1300,7 @@ internal fun HomeFolderEditorDialog(
     val folderHaptic = LocalHapticFeedback.current
     val latestFiltered by rememberUpdatedState(filtered)
     val latestSourceSelection by rememberUpdatedState(sourceSelection)
+    val latestPendingMovePlan by rememberUpdatedState(pendingMovePlan)
 
     fun onFolderDragDelta(key: String, dy: Float) {
         if (pendingMovePlan != null || draggingFolderKey != key) return
@@ -1418,7 +1419,7 @@ internal fun HomeFolderEditorDialog(
         }
         Spacer(Modifier.height(8.dp))
         if (selectedKeys.isNotEmpty()) {
-            Text("已选在最上面，可点 ↑↓、点置顶，或拖动右侧 ≡ 调整它们在文件夹中的顺序", color = c.secondary, fontSize = 11.sp)
+            Text("已选在最上面，可点 ↑↓、点置顶，或长按右侧 ≡ 后拖动调整顺序", color = c.secondary, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
         LazyColumn(Modifier.heightIn(max = 220.dp).fillMaxWidth()) {
@@ -1499,20 +1500,19 @@ internal fun HomeFolderEditorDialog(
                         }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Box(
                             Modifier.size(40.dp, 52.dp)
-                                .clickable(enabled = pendingMovePlan == null) { }
                                 .pointerInput(item.key) {
-                                    detectVerticalDragGestures(
+                                    detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            if (pendingMovePlan == null) {
+                                            if (latestPendingMovePlan == null) {
                                                 draggingFolderKey = item.key
                                                 folderDragOffsetY = 0f
-                                                folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             }
                                         },
-                                        onVerticalDrag = { change, dragAmount ->
-                                            if (pendingMovePlan == null && draggingFolderKey == item.key) {
+                                        onDrag = { change, dragAmount ->
+                                            if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
                                                 change.consume()
-                                                onFolderDragDelta(item.key, dragAmount)
+                                                onFolderDragDelta(item.key, dragAmount.y)
                                             }
                                         },
                                         onDragEnd = { draggingFolderKey = null; folderDragOffsetY = 0f },
@@ -1523,7 +1523,7 @@ internal fun HomeFolderEditorDialog(
                         ) {
                             Icon(
                                 Icons.Rounded.DragHandle,
-                                "拖动排序 ${item.label}",
+                                "长按拖动排序 ${item.label}",
                                 tint = if (isDraggingFolder) c.accent else c.tertiary,
                                 modifier = Modifier.size(20.dp),
                             )
