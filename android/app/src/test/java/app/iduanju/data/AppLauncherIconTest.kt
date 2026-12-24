@@ -4,8 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
-import javax.imageio.ImageIO
+import java.util.zip.InflaterInputStream
 
 /**
  * 桌面图标三选一映射守护：默认必须是青绿层叠，未知/缺失的已存值回落到默认款，
@@ -63,7 +64,7 @@ class AppLauncherIconTest {
             val fg = readIconPng("mipmap-xxxhdpi/ic_launcher${suffix}_foreground.png")
             assertEquals("$variant foreground must be 432px at xxxhdpi", 432, fg.width)
             assertEquals("$variant foreground must be square", fg.width, fg.height)
-            val topCentre = fg.getRGB(fg.width / 2, (fg.height * 0.15).toInt())
+            val topCentre = fg.pixelArgb(fg.width / 2, (fg.height * 0.15).toInt())
             assertFalse(
                 "$variant top-centre at 15% height is subject colour; foreground likely full-bleed without safe-area padding",
                 isSubjectColour(variant, topCentre),
@@ -97,7 +98,23 @@ class AppLauncherIconTest {
         }
     }
 
-    private fun readIconPng(relative: String): java.awt.image.BufferedImage {
+    /**
+     * 极简 PNG 解码：只处理本仓启动图标的格式（8 位、非隔行、RGB/RGBA）。
+     * Android 单元测试编译类路径里没有 java.desktop/ImageIO，故只用
+     * java.util.zip 解 IDAT 并自行还原行过滤，够取尺寸与中心像素。
+     */
+    private class IconPng(val width: Int, val height: Int, private val rows: List<ByteArray>, private val bpp: Int) {
+        fun pixelArgb(x: Int, y: Int): Int {
+            val row = rows[y]
+            val off = x * bpp // rows 已去掉每行首字节过滤类型
+            val r = row[off].toInt() and 0xFF
+            val g = row[off + 1].toInt() and 0xFF
+            val b = row[off + 2].toInt() and 0xFF
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    private fun readIconPng(relative: String): IconPng {
         var dir: File? = File(System.getProperty("user.dir")).absoluteFile
         repeat(7) {
             val base = dir ?: return@repeat
@@ -106,13 +123,75 @@ class AppLauncherIconTest {
                 File(base, "android/app/src/main/res/$relative"),
                 File(base, "app/src/main/res/$relative"),
             ).forEach { candidate ->
-                if (candidate.isFile) {
-                    val image = ImageIO.read(candidate)
-                    if (image != null) return image
-                }
+                if (candidate.isFile) return decodePng(candidate.readBytes())
             }
             dir = base.parentFile
         }
         throw AssertionError("launcher icon resource not found: $relative (user.dir=${System.getProperty("user.dir")})")
+    }
+
+    private fun decodePng(bytes: ByteArray): IconPng {
+        fun u32(off: Int) =
+            ((bytes[off].toInt() and 0xFF) shl 24) or ((bytes[off + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[off + 2].toInt() and 0xFF) shl 8) or (bytes[off + 3].toInt() and 0xFF)
+        var width = 0
+        var height = 0
+        var bitDepth = 0
+        var colorType = -1
+        val idat = mutableListOf<Byte>()
+        var off = 8
+        while (off + 12 <= bytes.size) {
+            val len = u32(off)
+            val type = String(bytes, off + 4, 4, Charsets.US_ASCII)
+            val dataOff = off + 8
+            when (type) {
+                "IHDR" -> {
+                    width = u32(dataOff)
+                    height = u32(dataOff + 4)
+                    bitDepth = bytes[dataOff + 8].toInt() and 0xFF
+                    colorType = bytes[dataOff + 9].toInt() and 0xFF
+                }
+                "IDAT" -> for (i in 0 until len) idat.add(bytes[dataOff + i])
+                "IEND" -> break
+            }
+            off = dataOff + len + 4
+        }
+        check(bitDepth == 8 && (colorType == 2 || colorType == 6)) {
+            "unsupported icon png format bitDepth=$bitDepth colorType=$colorType"
+        }
+        val bpp = if (colorType == 6) 4 else 3
+        val raw = InflaterInputStream(ByteArrayInputStream(idat.toByteArray())).readBytes()
+        val stride = width * bpp
+        val rows = ArrayList<ByteArray>(height)
+        var prevRow = ByteArray(stride)
+        var pos = 0
+        repeat(height) {
+            val filter = raw[pos++].toInt() and 0xFF
+            val row = ByteArray(stride)
+            for (i in 0 until stride) {
+                val filt = raw[pos++].toInt() and 0xFF
+                val a = if (i >= bpp) row[i - bpp].toInt() and 0xFF else 0
+                val b = prevRow[i].toInt() and 0xFF
+                val c = if (i >= bpp) prevRow[i - bpp].toInt() and 0xFF else 0
+                val pred = when (filter) {
+                    0 -> 0
+                    1 -> a
+                    2 -> b
+                    3 -> (a + b) / 2
+                    4 -> {
+                        val p = a + b - c
+                        val pa = kotlin.math.abs(p - a)
+                        val pb = kotlin.math.abs(p - b)
+                        val pc = kotlin.math.abs(p - c)
+                        if (pa <= pb && pa <= pc) a else if (pb <= pc) b else c
+                    }
+                    else -> throw AssertionError("unsupported png filter $filter")
+                }
+                row[i] = (filt + pred).toByte()
+            }
+            rows.add(row)
+            prevRow = row
+        }
+        return IconPng(width, height, rows, bpp)
     }
 }
