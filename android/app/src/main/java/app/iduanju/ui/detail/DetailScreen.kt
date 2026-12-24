@@ -1020,15 +1020,13 @@ private fun DetailPosterHero(
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            listOf(
-                                stops[0] to Color.Black.copy(alpha = 0.30f),
-                                stops[1] to Color.Transparent,
-                                stops[2] to Color.Transparent,
-                                stops[3] to posterZone.copy(alpha = 0.55f),
-                                stops[4] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.35f)),
-                                stops[5] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.70f)),
-                                stops[6] to c.bg,
-                            ),
+                            stops[0] to Color.Black.copy(alpha = 0.30f),
+                            stops[1] to Color.Transparent,
+                            stops[2] to Color.Transparent,
+                            stops[3] to posterZone.copy(alpha = 0.55f),
+                            stops[4] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.35f)),
+                            stops[5] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.70f)),
+                            stops[6] to c.bg,
                         ),
                     ),
                 )
