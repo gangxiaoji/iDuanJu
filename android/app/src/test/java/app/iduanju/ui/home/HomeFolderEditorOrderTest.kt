@@ -166,7 +166,7 @@ class HomeFolderEditorOrderTest {
         // Dragged above the viewport then back: Y goes past the top and returns with the
         // finger; the drag state itself is never ended by leaving the viewport.
         var excursion = 0f
-        listOf(-220f, 190f).forEach { excursion += it }
+        listOf(-260f, 30f).forEach { excursion += it }
         assertEquals(-104f, folderDragPointerYFromTravel(126f, excursion), 0.001f)
         assertEquals(-22f, folderDragEdgeScrollStep(-104f, 300f, 64f, 22f, true, true), 0.01f)
     }
