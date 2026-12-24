@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecipeHttpRuntimeTest {
+    @Test fun placeholderPatternEscapesBothBracesForAndroidIcuRegex() {
+        // Android's ICU regex engine rejects an unescaped literal '}' (PatternSyntaxException),
+        // which crashed ToolRecipeRuntimeAdapter class init on device while JVM tests passed.
+        assertEquals("\\{([A-Za-z0-9_.-]+)\\}", RecipeHttpRuntime.PLACEHOLDER.pattern)
+        val names = RecipeHttpRuntime.PLACEHOLDER.findAll("https://x/{id}/a/{user-name_1}").map { it.groupValues[1] }.toList()
+        assertEquals(listOf("id", "user-name_1"), names)
+    }
+
     @Test fun urlPolicyRejectsUserinfoAndSchemePortMismatchesButDoesNotBlockHosts() {
         for (bad in listOf(
             "http://user:pass@example.com/",

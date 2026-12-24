@@ -259,7 +259,7 @@ class ToolRecipeRuntimeAdapter(private val context: Context, private val store: 
         private const val CATALOG_TIMEOUT_SECONDS = 8.0
         private val SAFE_PLUGIN_ID = Regex("^[A-Za-z0-9._-]{1,160}$")
         private val FIELD_KEY = Regex("^[A-Za-z0-9_.-]{1,80}$")
-        private val PLACEHOLDER = Regex("\\{[A-Za-z0-9_.-]+}")
+        internal val PLACEHOLDER = Regex("\\{[A-Za-z0-9_.-]+\\}")
         private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
         private val SUPPORTED_EXTRACT_TYPES = setOf("text", "json", "jsonpath", "regex", "css")
         private val UNSUPPORTED_RESPONSE_TYPES = setOf("sse", "event-stream", "stream", "arraybuffer", "array-buffer", "binary", "blob", "bytes")

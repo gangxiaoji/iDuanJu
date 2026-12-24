@@ -265,5 +265,5 @@ object RecipeHttpRuntime {
     private const val MAX_EXTRACT_CHARS = 4 shl 20
     private const val MAX_MATCHES = 5000
     private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
-    private val PLACEHOLDER = Regex("\\{([A-Za-z0-9_.-]+)}")
+    internal val PLACEHOLDER = Regex("\\{([A-Za-z0-9_.-]+)\\}")
 }
