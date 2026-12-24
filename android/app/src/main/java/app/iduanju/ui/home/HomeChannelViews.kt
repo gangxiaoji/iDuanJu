@@ -35,7 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionInWindow
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -126,6 +126,7 @@ import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.roundToInt
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.joinAll
@@ -1389,12 +1390,14 @@ internal fun HomeFolderEditorDialog(
     var folderListWindowTopPx by remember { mutableFloatStateOf(0f) }
     var folderListViewportHeightPx by remember { mutableFloatStateOf(0f) }
     var folderFingerViewportY by remember { mutableFloatStateOf(Float.NaN) }
+    var folderDragRowWindowTopPx by remember { mutableFloatStateOf(0f) }
     var folderPendingScrollCompPx by remember { mutableFloatStateOf(0f) }
     val folderEdgeZonePx = with(LocalDensity.current) { 64.dp.toPx() }
     val latestFolderListWindowTopPx by rememberUpdatedState(folderListWindowTopPx)
     val latestFolderListViewportHeightPx by rememberUpdatedState(folderListViewportHeightPx)
     val latestFolderFingerViewportY by rememberUpdatedState(folderFingerViewportY)
     val latestFolderDragRowHeightPx by rememberUpdatedState(folderDragRowHeightPx)
+    val latestFolderDragRowWindowTopPx by rememberUpdatedState(folderDragRowWindowTopPx)
 
     // Ported from ChannelOrderBody.onDragDelta (首页顶栏顺序， real-device proven):
     // accumulate the detector's dragAmount.y inside the translated layer, swap with the
@@ -1444,15 +1447,17 @@ internal fun HomeFolderEditorDialog(
         if (draggingFolderKey == null) return@LaunchedEffect
         while (isActive) {
             withFrameMillis { }
-            val rowHeightPx = latestFolderDragRowHeightPx.value.takeIf { it > 0f } ?: folderDefaultRowHeightPx
+            val rowHeightPx = latestFolderDragRowHeightPx.takeIf { it > 0f } ?: folderDefaultRowHeightPx
             val step = folderEdgeScrollStepPx(
-                latestFolderFingerViewportY.value,
-                latestFolderListViewportHeightPx.value,
+                latestFolderFingerViewportY,
+                latestFolderListViewportHeightPx,
                 folderEdgeZonePx,
                 rowHeightPx,
             )
             if (step != 0f) {
-                val consumed = folderListScrollState.scrollBy(step)
+                val beforePx = folderListScrollState.value
+                folderListScrollState.scrollTo((beforePx + step).roundToInt())
+                val consumed = (folderListScrollState.value - beforePx).toFloat()
                 if (consumed != 0f) folderPendingScrollCompPx += consumed
             }
         }
@@ -1586,6 +1591,11 @@ internal fun HomeFolderEditorDialog(
                 val isDraggingFolder = draggingFolderKey == item.key
                 Row(
                     Modifier.fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            if (draggingFolderKey == item.key) {
+                                folderDragRowWindowTopPx = coords.positionInWindow().y
+                            }
+                        }
                         .zIndex(if (isDraggingFolder) 10f else 0f)
                         .graphicsLayer {
                             translationY = if (isDraggingFolder) folderDragOffsetY else 0f
@@ -1621,9 +1631,11 @@ internal fun HomeFolderEditorDialog(
                                 onDrag = { change, dragAmount ->
                                     if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
                                         change.consume()
-                                        // The finger's own viewport Y, live from window
-                                        // coordinates — scroll/translation cannot drift it.
-                                        folderFingerViewportY = change.positionInWindow().y - latestFolderListWindowTopPx.value
+                                        // The finger's own viewport Y: dragged row's live
+                                        // window top plus the finger's row-local Y, minus
+                                        // the list's window top. Scrolling under the finger
+                                        // shifts both terms equally, so this cannot drift.
+                                        folderFingerViewportY = latestFolderDragRowWindowTopPx + change.position.y - latestFolderListWindowTopPx
                                         val correctedDy = folderDragCorrectedDelta(dragAmount.y, folderPendingScrollCompPx)
                                         folderPendingScrollCompPx = 0f
                                         onFolderDragDelta(item.key, correctedDy)
