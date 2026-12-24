@@ -214,4 +214,10 @@ android.sourceSets.getByName("androidTest").assets.srcDir("../../shared/legado-p
 
 tasks.withType<Test>().configureEach {
     systemProperty("idj.live", providers.gradleProperty("live").orElse("").get())
+    // Surface per-test results in CI logs (app tests were silent, unlike :core) so entry
+    // regression tests like RecipeToolScreenEntryTest are visibly executed, not just compiled.
+    testLogging {
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }
