@@ -224,9 +224,11 @@ class HomeFolderEditorOrderTest {
     fun fingerViewportYFollowsBaselinePlusOwnTravelOnly() {
         // Baseline captured at drag start: finger 430px into a 600px viewport.
         // The finger's own travel (+170px) derives the current position (600px,
-        // at the bottom edge) — programmatic scrolling is never part of the
-        // cumulative value, so scrolling alone cannot move this position, trigger
-        // a swap, or keep the finger in an edge zone once it returns to the middle.
+        // at the bottom edge) — programmatic scrolling is never part of THIS
+        // cumulative value, so scrolling alone cannot move this position or keep
+        // the finger in an edge zone once it returns to the middle. (The dragged
+        // row's offset separately accumulates the actual scroll delta; see
+        // edgeScrollCompensationMovesDraggedCardWithFingerAndStepsPerRowPassed.)
         assertEquals(600f, folderDragFingerViewportY(430f, 170f), 0.001f)
         assertEquals(1, folderEdgeScrollDirection(folderDragFingerViewportY(430f, 170f), 600f, 150f))
         // Finger back up by its own travel: middle of the viewport, no scroll.
@@ -237,6 +239,71 @@ class HomeFolderEditorOrderTest {
         // No baseline captured: NaN propagates and never scrolls.
         assertEquals(true, folderDragFingerViewportY(Float.NaN, 250f).isNaN())
         assertEquals(0, folderEdgeScrollDirection(folderDragFingerViewportY(Float.NaN, 250f), 600f, 150f))
+    }
+
+    @Test
+    fun scrollCompensationCancelsLayoutShiftAndClampAddsNothing() {
+        // The dragged row's layout moves opposite to the scroll delta; adding only
+        // the ACTUAL delta to its translation keeps its visual position unchanged
+        // under a stationary finger. A step clamped at a list end really moves 0px
+        // and contributes nothing, so holding at the end cannot build up phantom
+        // travel that would later fling the row.
+        assertEquals(-20f, folderDragOffsetAfterScroll(10f, -30f), 0.001f)
+        assertEquals(30f, folderDragOffsetAfterScroll(-70f, 100f), 0.001f)
+        assertEquals(42f, folderDragOffsetAfterScroll(42f, 0f), 0.001f)
+    }
+
+    @Test
+    fun edgeScrollCompensationMovesDraggedCardWithFingerAndStepsPerRowPassed() {
+        // Mirrors the edge loop: the finger holds in an edge zone (no drag events),
+        // the list really scrolls by whole pixels, and each actual delta is added
+        // to the dragged offset before one half-row swap check. Row height 100px,
+        // threshold 52px. Visual invariant per step: layout shift (-delta) plus
+        // translation (+delta, minus one row on a swap whose layout jumps back by
+        // one row) nets to the finger staying put — the card is not left behind
+        // near the opposite viewport end as in 1.0.74.
+        var offset = 0f
+        fun scrollStep(state: HomeFolderSourceSelection, key: String, actualDeltaPx: Int): HomeFolderSourceSelection {
+            offset = folderDragOffsetAfterScroll(offset, actualDeltaPx.toFloat())
+            val idx = state.selectedKeys.indexOf(key)
+            val dir = folderDragSwapDirection(offset, idx, state.selectedKeys.size, 100f)
+            if (dir == 0) return state
+            offset -= dir * 100f
+            return moveHomeFolderSourceSelectionToTarget(state, key, state.selectedKeys[idx + dir], afterTarget = dir > 0)
+        }
+        var state = HomeFolderSourceSelection(listOf("a", "b", "c", "d"), listOf("a"), emptyList())
+        // Brushing the bottom edge (small actual deltas): no swap until a row is
+        // actually passed — 40px of real scroll is still short of the threshold.
+        repeat(2) { state = scrollStep(state, "a", 20) }
+        assertEquals(listOf("a", "b", "c", "d"), state.selectedKeys)
+        assertEquals(40f, offset, 0.001f)
+        // Holding at the edge keeps scrolling: crossing half a row steps exactly
+        // once, with one-row compensation leaving the card under the finger.
+        state = scrollStep(state, "a", 20)
+        assertEquals(listOf("b", "a", "c", "d"), state.selectedKeys)
+        assertEquals(-40f, offset, 0.001f)
+        // Continuing to hold: the next row is passed after a full row of travel.
+        repeat(5) { state = scrollStep(state, "a", 20) }
+        assertEquals(listOf("b", "c", "a", "d"), state.selectedKeys)
+        assertEquals(-40f, offset, 0.001f)
+        // Finger back in the middle: no further scroll steps are applied, so no
+        // further swaps can accumulate on their own.
+        assertEquals(listOf("b", "c", "a", "d"), state.selectedKeys)
+        assertEquals(-40f, offset, 0.001f)
+        // Scrolling back up past the row swaps back exactly once.
+        repeat(3) { state = scrollStep(state, "a", -20) }
+        assertEquals(listOf("b", "a", "c", "d"), state.selectedKeys)
+        assertEquals(40f, offset, 0.001f)
+        // Clamped at the top of the selection: upward scroll travel never swaps
+        // out of the selected segment, and a clamped 0px step adds nothing.
+        offset = 0f
+        var topState = HomeFolderSourceSelection(listOf("a", "b", "c", "d"), listOf("a"), emptyList())
+        topState = scrollStep(topState, "a", -60)
+        assertEquals(listOf("a", "b", "c", "d"), topState.selectedKeys)
+        assertEquals(-60f, offset, 0.001f)
+        topState = scrollStep(topState, "a", 0)
+        assertEquals(listOf("a", "b", "c", "d"), topState.selectedKeys)
+        assertEquals(-60f, offset, 0.001f)
     }
 
 }

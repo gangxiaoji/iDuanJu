@@ -1264,11 +1264,13 @@ internal fun FolderMemberStrip(
  * (首页顶栏顺序， real-device proven): the accumulated drag offset crosses half the
  * dragged row's height towards an adjacent selected row. Returns +1 (swap down),
  * -1 (swap up) or 0. At most one step per call, so a single drag event can never run
- * away to the top/bottom; a stationary finger produces no drag events at all, so
- * nothing swaps on its own. Edge auto-scroll (below) only scrolls the list and
- * never calls this; the 1.0.67–1.0.70 loops self-drove because they derived the
- * finger position from layout slots / accumulated deltas outside the translated
- * layer and let the scroll loop itself step swaps. */
+ * away to the top/bottom. Edge auto-scroll (below) calls this only after adding
+ * the list's ACTUAL clamped scroll delta to the accumulated offset, at most once
+ * per applied scroll step and only when a row has actually been passed; a finger
+ * held in the middle produces neither drag travel nor scroll steps, so nothing
+ * swaps on its own. The 1.0.67-1.0.70 loops self-drove because they took fast,
+ * unbounded steps derived from layout slots outside the translated layer and let
+ * the scroll loop itself step swaps without the finger's own position. */
 internal fun folderDragSwapDirection(
     dragOffsetY: Float,
     currentIndex: Int,
@@ -1312,9 +1314,11 @@ internal fun folderEdgeScrollDirection(
  * 5.4 rows/s at 60fps), so a brief brush past the edge can never fling the list
  * to the top or bottom. The caller scales by the real frame duration and
  * accumulates sub-pixel steps, so the rows-per-second speed is the same on
- * 60Hz and 120Hz screens. 0 outside the edge zones. Scrolling itself never
- * swaps rows — swaps come only from drag events via
- * [folderDragSwapDirection]. */
+ * 60Hz and 120Hz screens. 0 outside the edge zones. The caller adds only the
+ * ACTUAL (clamped) scroll delta the list really moved to the dragged row's
+ * accumulated offset, so the row's translation follows the finger while the
+ * content scrolls underneath it, and steps at most once per applied scroll
+ * step via [folderDragSwapDirection]. */
 internal fun folderEdgeScrollStepPx(
     fingerViewportY: Float,
     viewportHeightPx: Float,
@@ -1340,12 +1344,23 @@ internal fun folderEdgeScrollStepPx(
  * travel since then. dragAmount is already the pointer's screen movement
  * (PointerInputChange.previousPosition is rebased to the current local
  * coordinates on every event), so programmatic scrolling between events never
- * enters the cumulative value: scrolling cannot move the derived finger
- * position, cannot trigger a swap, and cannot keep the edge loop alive once
- * the finger leaves an edge zone. A NaN start (no baseline captured) never
+ * moves THIS viewport position and cannot keep the edge loop alive once the
+ * finger leaves an edge zone. (The dragged row's list-coordinate travel
+ * additionally accumulates the actual scroll delta; see
+ * [folderDragOffsetAfterScroll].) A NaN start (no baseline captured) never
  * scrolls. */
 internal fun folderDragFingerViewportY(startViewportY: Float, cumulativeDragY: Float): Float =
     if (startViewportY.isNaN()) Float.NaN else startViewportY + cumulativeDragY
+
+/** Dragged-row offset after a programmatic edge scroll really moved the list
+ * by [actualScrollDeltaPx] (ScrollState value after minus before, so a step
+ * clamped at either list end contributes 0). Scrolling down moves every row's
+ * layout up by that amount; adding it to the offset moves the dragged row's
+ * translation down by the same amount, cancelling the layout shift so the row
+ * stays under the stationary finger at the edge instead of being left behind
+ * near the opposite end of the viewport (1.0.74). */
+internal fun folderDragOffsetAfterScroll(offsetY: Float, actualScrollDeltaPx: Float): Float =
+    offsetY + actualScrollDeltaPx
 
 @Composable
 internal fun HomeFolderEditorDialog(
@@ -1416,14 +1431,16 @@ internal fun HomeFolderEditorDialog(
     val latestFolderDragRowHeightPx by rememberUpdatedState(folderDragRowHeightPx)
 
     // Ported from ChannelOrderBody.onDragDelta (首页顶栏顺序， real-device proven):
-    // accumulate the detector's dragAmount.y inside the translated layer, swap with the
-    // adjacent displayed selected row once the accumulated offset passes half the dragged
-    // row's height, then compensate by exactly one row height. Called ONLY from onDrag
-    // events — a stationary finger sends none, so nothing swaps or scrolls on its own,
-    // and one event swaps at most one row.
-    fun onFolderDragDelta(key: String, dy: Float) {
-        if (latestPendingMovePlan != null || draggingFolderKey != key) return
-        folderDragOffsetY += dy
+    // accumulate travel inside the translated layer, swap with the adjacent
+    // displayed selected row once the accumulated offset passes half the dragged
+    // row's height, then compensate by exactly one row height. Finger travel
+    // enters via onDrag events; edge auto-scroll adds only the list's ACTUAL
+    // clamped scroll delta (onFolderScrollDelta), so the dragged row stays under
+    // a stationary finger while content scrolls beneath it and steps only when a
+    // row is actually passed. A finger held in the middle sends no drag travel
+    // and no scroll steps, so nothing swaps on its own; one application swaps at
+    // most one row.
+    fun processFolderDragSwap(key: String) {
         val displaySelected = latestFiltered.filter { it.key in latestSourceSelection.selectedKeys }
         val idx = displaySelected.indexOfFirst { it.key == key }
         if (idx < 0) return
@@ -1443,6 +1460,25 @@ internal fun HomeFolderEditorDialog(
         }
     }
 
+    fun onFolderDragDelta(key: String, dy: Float) {
+        if (latestPendingMovePlan != null || draggingFolderKey != key) return
+        folderDragOffsetY += dy
+        processFolderDragSwap(key)
+    }
+
+    // Edge-scroll counterpart of onFolderDragDelta: the list really moved by
+    // actualScrollDeltaPx (0 when clamped at a list end), so the dragged row's
+    // layout shifted by the opposite amount; adding the actual delta to the
+    // offset cancels that shift in graphicsLayer translation and lets the swap
+    // check step once rows actually pass. The finger's viewport position itself
+    // is untouched (it derives only from dragAmount, above), so this cannot keep
+    // the edge loop alive once the finger leaves an edge zone.
+    fun onFolderScrollDelta(key: String, actualScrollDeltaPx: Float) {
+        if (latestPendingMovePlan != null || draggingFolderKey != key || actualScrollDeltaPx == 0f) return
+        folderDragOffsetY = folderDragOffsetAfterScroll(folderDragOffsetY, actualScrollDeltaPx)
+        processFolderDragSwap(key)
+    }
+
     fun endFolderDrag(key: String) {
         if (draggingFolderKey == key) {
             draggingFolderKey = null
@@ -1454,14 +1490,16 @@ internal fun HomeFolderEditorDialog(
     }
 
     // Edge auto-scroll: while a drag is active, scroll ONLY from the finger's own
-    // viewport position. This loop never swaps rows; swaps stay exclusively in
-    // onFolderDragDelta, driven by drag events. Each frame the finger holds in
-    // an edge zone the list scrolls a bounded step; finger back in the middle,
-    // drag ended/cancelled, or the list at its scroll end -> no movement. Scrolling
-    // never feeds back into the finger position or the swap offset:
-    // both are driven only by dragAmount, which is already screen movement.
+    // viewport position (dragAmount-derived, untouched by scrolling). Each frame
+    // the finger holds in an edge zone the list scrolls a bounded step (1.0.74
+    // speeds retained); after each real scroll the ACTUAL delta is fed to the
+    // dragged row's offset so its translation cancels the layout shift and the
+    // card stays under the finger while rows pass beneath it — at most one swap
+    // per applied step, only when a row is actually passed. Finger back in the
+    // middle, drag ended/cancelled, or the list clamped at its scroll end (actual
+    // delta 0) -> no compensation and no swap.
     LaunchedEffect(draggingFolderKey) {
-        if (draggingFolderKey == null) return@LaunchedEffect
+        val dragKey = draggingFolderKey ?: return@LaunchedEffect
         var lastFrameMs = -1L
         var pendingScrollPx = 0f
         while (isActive) {
@@ -1494,6 +1532,8 @@ internal fun HomeFolderEditorDialog(
                     val beforePx = folderListScrollState.value
                     folderListScrollState.scrollTo(beforePx + wholePx)
                     pendingScrollPx -= wholePx
+                    val actualScrollDeltaPx = (folderListScrollState.value - beforePx).toFloat()
+                    onFolderScrollDelta(dragKey, actualScrollDeltaPx)
                 }
             }
         }
