@@ -1403,7 +1403,7 @@ internal fun HomeFolderEditorDialog(
     var folderDragRowHeightPx by remember { mutableFloatStateOf(0f) }
     val folderHaptic = LocalHapticFeedback.current
     val folderDragHandleZonePx = with(LocalDensity.current) { 48.dp.toPx() }
-    val folderDefaultRowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val folderDefaultRowHeightPx = with(LocalDensity.current) { 40.dp.toPx() }
     val latestFiltered by rememberUpdatedState(filtered)
     val latestSourceSelection by rememberUpdatedState(sourceSelection)
     val latestPendingMovePlan by rememberUpdatedState(pendingMovePlan)
@@ -1752,14 +1752,14 @@ internal fun HomeFolderEditorDialog(
                         .clickable(enabled = pendingMovePlan == null && !isDraggingFolder) {
                             sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
                             moveSaveMessage = null
-                        }.padding(vertical = 8.dp, horizontal = 4.dp),
+                        }.padding(vertical = 3.dp, horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(if (checked) "✓ " else "○ ", color = if (checked) c.accent else c.tertiary, fontWeight = FontWeight.Bold)
                     Column(Modifier.weight(1f)) {
-                        Text(item.label, color = c.text, fontSize = 14.5.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
+                        Text(item.label, color = c.text, fontSize = 14.5.sp, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${item.kind.label} · ${item.key}${if (checked && item.key !in confirmedKeys) " · 旧 key 未确认" else ""}",
-                            color = c.secondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                            color = c.secondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (checked) {
                         val selectedIndex = selectedKeys.indexOf(item.key)
@@ -1774,26 +1774,26 @@ internal fun HomeFolderEditorDialog(
                                     moveSaveMessage = null
                                 }
                                 .semantics { contentDescription = "置顶 ${item.label}" }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             color = if (canPin) c.accent else c.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                         )
                         Text("↑", Modifier.clickable(enabled = pendingMovePlan == null && selectedIndex > 0) {
                             sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, -1)
                             moveSaveMessage = null
-                        }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex > 0) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }.padding(horizontal = 6.dp, vertical = 4.dp), color = if (selectedIndex > 0) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("↓", Modifier.clickable(enabled = pendingMovePlan == null && selectedIndex in 0 until selectedKeys.lastIndex) {
                             sourceSelection = moveHomeFolderSourceSelection(sourceSelection, item.key, 1)
                             moveSaveMessage = null
-                        }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }.padding(horizontal = 6.dp, vertical = 4.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Box(
-                            Modifier.size(40.dp, 52.dp),
+                            Modifier.size(40.dp, 36.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 Icons.Rounded.DragHandle,
                                 "长按拖动排序 ${item.label}",
                                 tint = if (isDraggingFolder) c.accent else c.tertiary,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
