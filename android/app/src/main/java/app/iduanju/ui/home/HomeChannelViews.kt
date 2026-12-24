@@ -1294,7 +1294,10 @@ internal fun folderDragEdgeScrollStep(
     return 0f
 }
 
-/** Finger Y in list-viewport coordinates from handle-local Y; invariant under slot moves/auto-scroll. */
+/** Finger Y in list-viewport coordinates from handle-local Y. Only valid at drag start, before
+ * the dragged row is translated: during a drag the handle moves with the finger, so its local
+ * Y no longer encodes the finger's absolute position (1.0.68 reconstructed it mid-drag and the
+ * value jumped on every swap/auto-scroll, feeding the edge-scroll loop stale edge positions). */
 internal fun folderDragPointerViewportY(
     slotOffsetPx: Float,
     slotSizePx: Float,
@@ -1302,8 +1305,16 @@ internal fun folderDragPointerViewportY(
     handleSizePx: Float,
 ): Float = slotOffsetPx + slotSizePx / 2f + (localPointerYPx - handleSizePx / 2f)
 
+/** Finger Y in list-viewport coordinates from accumulated screen travel (sum of drag deltas).
+ * Invariant under swaps, auto-scroll and the dragged row's own translation: a stationary
+ * finger adds zero deltas and the value stays exactly where the finger stopped. */
+internal fun folderDragPointerYFromTravel(
+    startPointerYPx: Float,
+    accumulatedTravelYPx: Float,
+): Float = startPointerYPx + accumulatedTravelYPx
+
 /** Dragged-row offset derived from finger travel, so swaps and auto-scroll compensate exactly
- * instead of accumulating (1.0.67 added scroll consumption twice and ran away to the ends). */
+ * instead of accumulating. */
 internal fun folderDragDerivedOffset(
     startSlotTopPx: Float,
     startPointerYPx: Float,
@@ -1350,6 +1361,7 @@ internal fun HomeFolderEditorDialog(
     var draggingFolderKey by remember { mutableStateOf<String?>(null) }
     var folderDragOffsetY by remember { mutableFloatStateOf(0f) }
     var folderDragPointerY by remember { mutableFloatStateOf(0f) }
+    var folderDragTravelY by remember { mutableFloatStateOf(0f) }
     var folderDragStartPointerY by remember { mutableFloatStateOf(0f) }
     var folderDragStartSlotTop by remember { mutableFloatStateOf(0f) }
     val folderListState = rememberLazyListState()
@@ -1418,14 +1430,12 @@ internal fun HomeFolderEditorDialog(
         folderDragOffsetY = clampFolderDragOffset(folderDragOffsetY, dragged.size.toFloat(), hasAbove, hasBelow)
     }
 
-    fun onFolderDragPointer(key: String, localPointerY: Float) {
+    fun onFolderDragPointer(key: String, dragDeltaY: Float) {
         if (latestPendingMovePlan != null || draggingFolderKey != key) return
-        val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }
-        if (dragged != null) {
-            folderDragPointerY = folderDragPointerViewportY(
-                dragged.offset.toFloat(), dragged.size.toFloat(), localPointerY, folderHandleSizePx,
-            )
-        }
+        // dragAmount is the finger's screen movement, already corrected for the dragged
+        // row following the finger; accumulating it cannot be perturbed by swaps/scrolls.
+        folderDragTravelY += dragDeltaY
+        folderDragPointerY = folderDragPointerYFromTravel(folderDragStartPointerY, folderDragTravelY)
         applyFolderDragSwapStep(key)
     }
 
@@ -1461,6 +1471,7 @@ internal fun HomeFolderEditorDialog(
             draggingFolderKey = null
             folderDragOffsetY = 0f
             folderDragPointerY = 0f
+            folderDragTravelY = 0f
             folderDragStartPointerY = 0f
             folderDragStartSlotTop = 0f
         }
@@ -1645,6 +1656,7 @@ internal fun HomeFolderEditorDialog(
                                             if (latestPendingMovePlan == null) {
                                                 draggingFolderKey = item.key
                                                 folderDragOffsetY = 0f
+                                                folderDragTravelY = 0f
                                                 val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
                                                 if (dragged != null) {
                                                     folderDragStartSlotTop = dragged.offset.toFloat()
@@ -1657,10 +1669,10 @@ internal fun HomeFolderEditorDialog(
                                                 startFolderAutoScroll(item.key)
                                             }
                                         },
-                                        onDrag = { change, _ ->
+                                        onDrag = { change, dragAmount ->
                                             if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
                                                 change.consume()
-                                                onFolderDragPointer(item.key, change.position.y)
+                                                onFolderDragPointer(item.key, dragAmount.y)
                                             }
                                         },
                                         onDragEnd = { endFolderDrag(item.key) },
