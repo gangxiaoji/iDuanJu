@@ -862,7 +862,7 @@ private fun DetailPosterHero(
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            listOf(
+                            *listOf(
                                 stops[0] to Color.Black.copy(alpha = 0.30f),
                                 stops[1] to Color.Transparent,
                                 stops[2] to Color.Transparent,
