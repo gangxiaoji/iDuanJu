@@ -1294,24 +1294,18 @@ internal fun folderDragEdgeScrollStep(
     return 0f
 }
 
-/** Finger Y in list-viewport coordinates from handle-local Y. Only valid at drag start, before
- * the dragged row is translated: during a drag the handle moves with the finger, so its local
- * Y no longer encodes the finger's absolute position (1.0.68 reconstructed it mid-drag and the
- * value jumped on every swap/auto-scroll, feeding the edge-scroll loop stale edge positions). */
+/** Finger Y in list-viewport coordinates from the row-local absolute position. The drag
+ * detector sits OUTSIDE the dragged row's graphicsLayer, so its local space is the row's
+ * untranslated layout space; adding the row's current slot top gives the finger's viewport
+ * Y on every event. Swaps and auto-scroll move the slot, never the finger, so this value
+ * only changes when the finger itself moves. (1.0.65-1.0.69 accumulated detector deltas in
+ * handle-local space while the translated row and the scrolling list kept shifting that
+ * space, so the accumulated finger Y drifted to the viewport ends and the edge loop ran
+ * away to the top/bottom on a real phone.) */
 internal fun folderDragPointerViewportY(
-    slotOffsetPx: Float,
-    slotSizePx: Float,
-    localPointerYPx: Float,
-    handleSizePx: Float,
-): Float = slotOffsetPx + slotSizePx / 2f + (localPointerYPx - handleSizePx / 2f)
-
-/** Finger Y in list-viewport coordinates from accumulated screen travel (sum of drag deltas).
- * Invariant under swaps, auto-scroll and the dragged row's own translation: a stationary
- * finger adds zero deltas and the value stays exactly where the finger stopped. */
-internal fun folderDragPointerYFromTravel(
-    startPointerYPx: Float,
-    accumulatedTravelYPx: Float,
-): Float = startPointerYPx + accumulatedTravelYPx
+    slotTopPx: Float,
+    rowLocalPointerYPx: Float,
+): Float = slotTopPx + rowLocalPointerYPx
 
 /** Dragged-row offset derived from finger travel, so swaps and auto-scroll compensate exactly
  * instead of accumulating. */
@@ -1361,7 +1355,6 @@ internal fun HomeFolderEditorDialog(
     var draggingFolderKey by remember { mutableStateOf<String?>(null) }
     var folderDragOffsetY by remember { mutableFloatStateOf(0f) }
     var folderDragPointerY by remember { mutableFloatStateOf(0f) }
-    var folderDragTravelY by remember { mutableFloatStateOf(0f) }
     var folderDragStartPointerY by remember { mutableFloatStateOf(0f) }
     var folderDragStartSlotTop by remember { mutableFloatStateOf(0f) }
     val folderListState = rememberLazyListState()
@@ -1370,7 +1363,7 @@ internal fun HomeFolderEditorDialog(
     val folderHaptic = LocalHapticFeedback.current
     val folderEdgePx = with(LocalDensity.current) { 64.dp.toPx() }
     val folderMaxScrollStepPx = with(LocalDensity.current) { 22.dp.toPx() }
-    val folderHandleSizePx = with(LocalDensity.current) { 52.dp.toPx() }
+    val folderDragHandleZonePx = with(LocalDensity.current) { 48.dp.toPx() }
     val latestFiltered by rememberUpdatedState(filtered)
     val latestSourceSelection by rememberUpdatedState(sourceSelection)
     val latestPendingMovePlan by rememberUpdatedState(pendingMovePlan)
@@ -1430,12 +1423,13 @@ internal fun HomeFolderEditorDialog(
         folderDragOffsetY = clampFolderDragOffset(folderDragOffsetY, dragged.size.toFloat(), hasAbove, hasBelow)
     }
 
-    fun onFolderDragPointer(key: String, dragDeltaY: Float) {
+    fun onFolderDragPointer(key: String, rowLocalPointerY: Float) {
         if (latestPendingMovePlan != null || draggingFolderKey != key) return
-        // dragAmount is the finger's screen movement, already corrected for the dragged
-        // row following the finger; accumulating it cannot be perturbed by swaps/scrolls.
-        folderDragTravelY += dragDeltaY
-        folderDragPointerY = folderDragPointerYFromTravel(folderDragStartPointerY, folderDragTravelY)
+        // Absolute row-local position from the detector outside the dragged row's graphics
+        // layer, converted with the row's CURRENT slot top. A stationary finger keeps the
+        // same viewport Y even while swaps/auto-scroll move the slot underneath it.
+        val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
+        folderDragPointerY = folderDragPointerViewportY(dragged.offset.toFloat(), rowLocalPointerY)
         applyFolderDragSwapStep(key)
     }
 
@@ -1471,7 +1465,6 @@ internal fun HomeFolderEditorDialog(
             draggingFolderKey = null
             folderDragOffsetY = 0f
             folderDragPointerY = 0f
-            folderDragTravelY = 0f
             folderDragStartPointerY = 0f
             folderDragStartSlotTop = 0f
         }
@@ -1602,6 +1595,43 @@ internal fun HomeFolderEditorDialog(
                 Row(
                     Modifier.fillMaxWidth()
                         .zIndex(if (isDraggingFolder) 10f else 0f)
+                        .pointerInput(item.key) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    // Only the right-hand handle zone starts a drag; long
+                                    // presses on pin/arrows/label keep their tap behaviour.
+                                    // This detector is OUTSIDE the row's graphicsLayer, so
+                                    // startOffset/change positions are in the row's static
+                                    // layout space and never polluted by the row following
+                                    // the finger, swaps or list auto-scroll.
+                                    if (latestPendingMovePlan == null &&
+                                        startOffset.x >= this@pointerInput.size.width - folderDragHandleZonePx &&
+                                        item.key in latestSourceSelection.selectedKeys
+                                    ) {
+                                        draggingFolderKey = item.key
+                                        folderDragOffsetY = 0f
+                                        val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
+                                        if (dragged != null) {
+                                            folderDragStartSlotTop = dragged.offset.toFloat()
+                                            folderDragStartPointerY = folderDragPointerViewportY(
+                                                dragged.offset.toFloat(), startOffset.y,
+                                            )
+                                            folderDragPointerY = folderDragStartPointerY
+                                        }
+                                        folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        startFolderAutoScroll(item.key)
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
+                                        change.consume()
+                                        onFolderDragPointer(item.key, change.position.y)
+                                    }
+                                },
+                                onDragEnd = { endFolderDrag(item.key) },
+                                onDragCancel = { endFolderDrag(item.key) },
+                            )
+                        }
                         .graphicsLayer {
                             translationY = if (isDraggingFolder) folderDragOffsetY else 0f
                             scaleX = if (isDraggingFolder) 1.02f else 1f
@@ -1649,36 +1679,7 @@ internal fun HomeFolderEditorDialog(
                             moveSaveMessage = null
                         }.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selectedIndex in 0 until selectedKeys.lastIndex) c.accent else c.tertiary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Box(
-                            Modifier.size(40.dp, 52.dp)
-                                .pointerInput(item.key) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { startOffset ->
-                                            if (latestPendingMovePlan == null) {
-                                                draggingFolderKey = item.key
-                                                folderDragOffsetY = 0f
-                                                folderDragTravelY = 0f
-                                                val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
-                                                if (dragged != null) {
-                                                    folderDragStartSlotTop = dragged.offset.toFloat()
-                                                    folderDragStartPointerY = folderDragPointerViewportY(
-                                                        dragged.offset.toFloat(), dragged.size.toFloat(), startOffset.y, folderHandleSizePx,
-                                                    )
-                                                    folderDragPointerY = folderDragStartPointerY
-                                                }
-                                                folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                startFolderAutoScroll(item.key)
-                                            }
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
-                                                change.consume()
-                                                onFolderDragPointer(item.key, dragAmount.y)
-                                            }
-                                        },
-                                        onDragEnd = { endFolderDrag(item.key) },
-                                        onDragCancel = { endFolderDrag(item.key) },
-                                    )
-                                },
+                            Modifier.size(40.dp, 52.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

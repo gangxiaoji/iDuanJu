@@ -139,35 +139,33 @@ class HomeFolderEditorOrderTest {
     }
 
     @Test
-    fun dragStartPointerYFromHandleLocalBeforeRowMoves() {
-        // At drag start the row has not moved yet: slotTop 100, size 52, handle 52,
-        // finger at handle centre -> finger viewport Y 126.
-        assertEquals(126f, folderDragPointerViewportY(100f, 52f, 26f, 52f), 0.001f)
-        // Finger already far above the handle when the drag activates: past the top.
-        assertEquals(-40f, folderDragPointerViewportY(100f, 52f, -140f, 52f), 0.001f)
+    fun dragStartPointerYFromRowLocalAbsolutePosition() {
+        // Detector sits on the row outside its graphics layer: row-local Y + slot top
+        // is the finger's viewport Y. Slot 100, finger 26 into the row -> 126.
+        assertEquals(126f, folderDragPointerViewportY(100f, 26f), 0.001f)
+        // Finger already above the row when the drag activates: past the viewport top.
+        assertEquals(-40f, folderDragPointerViewportY(100f, -140f), 0.001f)
     }
 
     @Test
-    fun dragFingerYAccumulatesScreenTravelAndStopsWhenFingerStops() {
-        // 1.0.68 reconstructed the finger Y from the moving handle's local Y mid-drag;
-        // swaps/scrolls made it jump and the edge loop ran away. Travel accumulation cannot:
-        // it only changes when the finger itself moves.
-        var travel = 0f
-        listOf(18f, 16f).forEach { travel += it }
-        assertEquals(160f, folderDragPointerYFromTravel(126f, travel), 0.001f)
-        // Finger held still: zero deltas (or no events) leave the finger Y untouched,
-        // even after a swap moved the slot down one row and the list auto-scrolled.
-        listOf(0f, 0f, 0f).forEach { travel += it }
-        val pointerY = folderDragPointerYFromTravel(126f, travel)
-        assertEquals(160f, pointerY, 0.001f)
-        assertEquals(-18f, folderDragDerivedOffset(100f, 126f, pointerY, 152f), 0.001f)
-        // Held in the middle of a 300px viewport: no edge step, so nothing self-scrolls.
-        assertEquals(0f, folderDragEdgeScrollStep(pointerY, 300f, 64f, 22f, true, true), 0.001f)
-        // Dragged above the viewport then back: Y goes past the top and returns with the
-        // finger; the drag state itself is never ended by leaving the viewport.
-        var excursion = 0f
-        listOf(-260f, 30f).forEach { excursion += it }
-        assertEquals(-104f, folderDragPointerYFromTravel(126f, excursion), 0.001f)
+    fun dragFingerViewportYStaysPutWhenSlotMovesUnderStationaryFinger() {
+        // Real-device failure (1.0.65-1.0.69): detector deltas were accumulated in
+        // handle-local space while the row translated with the finger and the list
+        // swapped/scrolled, so the accumulated finger Y drifted to the viewport ends
+        // and the edge loop ran away. Absolute conversion cannot drift: a stationary
+        // finger keeps one viewport Y no matter where its slot moves.
+        // Finger at viewport 160. Slot at 100 -> row-local 60.
+        assertEquals(160f, folderDragPointerViewportY(100f, 60f), 0.001f)
+        // After swapping down one 52px row the slot top is 152; the same finger is
+        // now at row-local 8, still viewport 160, and the derived offset compensates
+        // exactly (-18) so the visual top stays at 134.
+        assertEquals(160f, folderDragPointerViewportY(152f, 8f), 0.001f)
+        assertEquals(-18f, folderDragDerivedOffset(100f, 126f, 160f, 152f), 0.001f)
+        // Held in the middle of a 300px viewport: no edge step, nothing self-scrolls.
+        assertEquals(0f, folderDragEdgeScrollStep(160f, 300f, 64f, 22f, true, true), 0.001f)
+        // Dragged above the viewport (row-local -264 at slot 160 -> viewport -104):
+        // max upward step while beyond the top, drag state itself is not ended.
+        assertEquals(-104f, folderDragPointerViewportY(160f, -264f), 0.001f)
         assertEquals(-22f, folderDragEdgeScrollStep(-104f, 300f, 64f, 22f, true, true), 0.01f)
     }
 
