@@ -37,14 +37,14 @@ object PosterContrast {
     // strengthened on 1.0.90 phone recheck "still the same"): a light-pink
     // poster sampled at its own white bottom fade normalises to near-white,
     // so the extension now starts from a saturation-boosted sample and sits
-    // in a clearly tinted luminance band, and the soft step only mixes 35%
+    // in a clearly tinted luminance band, and the soft step only mixes 18%
     // toward the page ground. It must read as poster colour on the phone,
     // not as another shade of white.
     private const val LIGHT_EXTENSION_MIN_LUMINANCE = 0.38f
     private const val LIGHT_EXTENSION_MAX_LUMINANCE = 0.52f
     private const val DARK_EXTENSION_MIN_LUMINANCE = 0.10f
     private const val DARK_EXTENSION_MAX_LUMINANCE = 0.20f
-    private const val EXTENSION_SOFT_MIX = 0.35f
+    private const val EXTENSION_SOFT_MIX = 0.18f
     // Zone under the title/meta in light theme: tinted but still light enough
     // for ink text (contrast >10), instead of the old >=0.82 near-white zone.
     private const val LIGHT_ZONE_MIN_LUMINANCE_BAND = 0.60f
