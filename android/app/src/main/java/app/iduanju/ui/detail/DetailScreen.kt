@@ -796,6 +796,27 @@ private fun PrimaryPlayButton(
     }
 }
 
+
+/** Immersive poster melt (fix for 1.0.85 hard edge): the phone poster art is extended
+ * [posterBlendHeight] below its nominal 3:4 box and melted into the page ground with
+ * one long multi-stop gradient, so there is no visible horizontal seam in either
+ * theme and the stats row sits on the gradient tail. Stops are fractions of the
+ * extended height (poster + blend), strictly increasing, ending at the page ground. */
+internal val posterBlendHeight: Dp = 96.dp
+
+internal fun posterBlendStops(posterHeight: Float, blendHeight: Float): List<Float> {
+    val total = (posterHeight + blendHeight).coerceAtLeast(1f)
+    return listOf(
+        0f,
+        0.22f,
+        ((posterHeight - posterHeight * 0.34f) / total).coerceIn(0.30f, 0.70f),
+        ((posterHeight - posterHeight * 0.09f) / total).coerceIn(0.50f, 0.85f),
+        ((posterHeight + blendHeight * 0.45f) / total).coerceIn(0.70f, 0.97f),
+        ((posterHeight + blendHeight * 0.85f) / total).coerceIn(0.80f, 0.99f),
+        1f,
+    )
+}
+
 /** Poster hero (海报化): big cover art instead of an embedded player, aligned with the
  * concept art — full-width poster, title/meta overlaid at its foot on a gradient that
  * melts into the page ground, stats chips below, primary actions under that. Tapping
@@ -827,6 +848,113 @@ private fun DetailPosterHero(
     val playable = d != null && eps.isNotEmpty()
     val fullBleed = topInset // phone: edge-to-edge poster under the status bar, like the concept art
     val onPoster = coverUrl.isNotBlank()
+
+    if (fullBleed && onPoster) {
+        // Immersive melt: art extends past the nominal poster box and dissolves into
+        // c.bg over posterBlendHeight; title/meta stay on the art above the melt,
+        // the stats row rides the gradient tail. No hard bottom edge in any theme.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val posterH = maxWidth * 4f / 3f
+            val blendH = posterBlendHeight
+            val stops = posterBlendStops(posterH.value, blendH.value)
+            Box(Modifier.fillMaxWidth().height(posterH + blendH).clipToBounds()) {
+                AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(
+                                stops[0] to Color.Black.copy(alpha = 0.30f),
+                                stops[1] to Color.Transparent,
+                                stops[2] to Color.Transparent,
+                                stops[3] to Color.Black.copy(alpha = 0.62f),
+                                stops[4] to c.bg.copy(alpha = 0.55f),
+                                stops[5] to c.bg.copy(alpha = 0.88f),
+                                stops[6] to c.bg,
+                            ),
+                        ),
+                    ),
+                )
+            }
+            Column(Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(posterH)
+                        .testTag("detail.poster.$sid")
+                        .then(if (playable) Modifier.pressClick(0.99f, label = playTitle) { onPlay(sid, startEp) } else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val srcLabel = d?.source?.takeIf { it.isNotBlank() }
+                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
+                        if (displayTitle.isNotEmpty()) {
+                            Text(
+                                displayTitle,
+                                color = Color.White,
+                                fontSize = 27.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                lineHeight = 32.sp,
+                                modifier = Modifier
+                                    .continuitySharedElement("title-$sid")
+                                    .graphicsLayer {
+                                        val t = collapseProgress.coerceIn(0f, 1f)
+                                        val sc = 1f - 0.10f * t
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        scaleX = sc
+                                        scaleY = sc
+                                        translationY = -10f * t
+                                        alpha = (1f - (t / 0.82f)).coerceIn(0f, 1f)
+                                    }
+                                    .copyOnLongPress(displayTitle),
+                            )
+                        }
+                        if (d != null) {
+                            val total = episodeCountText(d)
+                            val meta = listOfNotNull(
+                                if (d.episodeLabel.isEmpty()) total.takeIf { it.isNotEmpty() } else DS.spaced(d.episodeLabel),
+                                d.author.ifEmpty { null },
+                            ).joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    meta,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (!playable) {
+                        Text(
+                            if (d == null) "正在加载详情…" else "暂无可播放内容",
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (d != null) InlineStatsRow(d)
+                    Spacer(Modifier.height((blendH - 38.dp).coerceAtLeast(0.dp)))
+                }
+            }
+        }
+        return
+    }
 
     Box(Modifier.fillMaxWidth()) {
         if (onPoster) {
