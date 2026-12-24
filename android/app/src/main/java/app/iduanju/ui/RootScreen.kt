@@ -600,6 +600,7 @@ fun RootScreen(initialRoute: String? = null) {
                                     onBack = { nav.popBackStack() },
                                     onOpenSeries = { nav.navigate(Routes.detail(it, origin)) },
                                     homeFolderOrigin = origin,
+                                    navEntryId = e.id,
                                 )
                             }
                         }

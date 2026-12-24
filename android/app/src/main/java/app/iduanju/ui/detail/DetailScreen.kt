@@ -139,7 +139,7 @@ object EpisodeGroups {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) -> Unit = {}, homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null) {
+fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) -> Unit = {}, homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin? = null, navEntryId: String? = null) {
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val lib = ia.library
@@ -147,8 +147,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     // 播放器后本页移出组合、返回时重建，靠它停在离开时的季；播放器内切季再靠
     // DetailReturnHint 一次性提示带回（按本导航条目 id 只取一次，见 returnTargetSid）。
     var activeSid by rememberSaveable(seriesId) { mutableStateOf(seriesId) }
-    val detailEntryId = androidx.navigation.compose.LocalNavBackStackEntry.current?.id
-    val returnTargetSid = remember(seriesId, detailEntryId) { DetailReturnHint.take(detailEntryId) }
+    val returnTargetSid = remember(seriesId, navEntryId) { DetailReturnHint.take(navEntryId) }
     LaunchedEffect(returnTargetSid) {
         if (returnTargetSid != null) activeSid = returnTargetSid
     }
