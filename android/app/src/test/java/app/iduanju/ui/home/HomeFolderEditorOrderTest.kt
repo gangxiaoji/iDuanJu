@@ -212,19 +212,22 @@ class HomeFolderEditorOrderTest {
     }
 
     @Test
-    fun dragDeltaCorrectionCancelsProgrammaticScroll() {
-        // Stationary finger while the edge loop scrolls +100px: the next raw
-        // dragAmount is +100 of pure scroll contamination -> corrected to 0,
-        // so no swap can be triggered by scrolling itself.
-        assertEquals(0f, folderDragCorrectedDelta(100f, 100f), 0.001f)
-        assertEquals(0, folderDragSwapDirection(folderDragCorrectedDelta(100f, 100f), 1, 4, 100f))
-        // Finger really moved +30px while the list scrolled +100px in between:
-        // raw dragAmount +130 corrects back to the finger's true +30px.
-        assertEquals(30f, folderDragCorrectedDelta(130f, 100f), 0.001f)
-        // Upward edge scroll: consumed is negative, correction adds it back.
-        assertEquals(-45f, folderDragCorrectedDelta(-120f, -75f), 0.001f)
-        // No scrolling happened: delta passes through unchanged (1.0.71 behaviour).
-        assertEquals(42f, folderDragCorrectedDelta(42f, 0f), 0.001f)
+    fun fingerViewportYFollowsBaselinePlusOwnTravelOnly() {
+        // Baseline captured at drag start: finger 430px into a 600px viewport.
+        // The finger's own travel (+170px) derives the current position (600px,
+        // at the bottom edge) — programmatic scrolling is never part of the
+        // cumulative value, so scrolling alone cannot move this position, trigger
+        // a swap, or keep the finger in an edge zone once it returns to the middle.
+        assertEquals(600f, folderDragFingerViewportY(430f, 170f), 0.001f)
+        assertEquals(1, folderEdgeScrollDirection(folderDragFingerViewportY(430f, 170f), 600f, 150f))
+        // Finger back up by its own travel: middle of the viewport, no scroll.
+        assertEquals(300f, folderDragFingerViewportY(430f, -130f), 0.001f)
+        assertEquals(0, folderEdgeScrollDirection(folderDragFingerViewportY(430f, -130f), 600f, 150f))
+        // No travel yet: still the baseline itself.
+        assertEquals(430f, folderDragFingerViewportY(430f, 0f), 0.001f)
+        // No baseline captured: NaN propagates and never scrolls.
+        assertEquals(true, folderDragFingerViewportY(Float.NaN, 250f).isNaN())
+        assertEquals(0, folderEdgeScrollDirection(folderDragFingerViewportY(Float.NaN, 250f), 600f, 150f))
     }
 
 }
