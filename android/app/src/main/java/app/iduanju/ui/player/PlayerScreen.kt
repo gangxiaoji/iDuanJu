@@ -179,7 +179,9 @@ private fun PlayerContent(
     PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet, embedded = inline && !inlineFullscreen)
     BackHandler(enabled = inlineFullscreen, onBack = exitInlineFullscreen)
     PlayerMediaSessionEffects(session, ctx, label)
-    if (!inline) pip.Effects(inPip)
+    // 内嵌播放器（含内嵌全屏弹窗）同样要装画中画：否则回桌面没人触发自动进画中画，
+    // 手动进画中画后播放/暂停广播也无人接收（1.0.61 前 !inline 门限就是这两处坏的根源）。
+    pip.Effects(inPip)
     nextDrama.Effects(paused = ui.panel != null)
 
     LaunchedEffect(inline, startEp, lineId, session.detail) {

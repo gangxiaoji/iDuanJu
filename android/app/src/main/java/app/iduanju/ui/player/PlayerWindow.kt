@@ -263,6 +263,9 @@ private const val ACTION_PIP_PLAY_PAUSE = "app.iduanju.action.PIP_PLAY_PAUSE"
 private const val ACTION_PIP_NEXT = "app.iduanju.action.PIP_NEXT"
 private const val HINT_PIP_UNSUPPORTED = "当前设备不支持画中画"
 
+/** 回桌面自动进画中画只在开关开且正在播放时触发；开关只管自动进，手动点画中画按钮不受影响。 */
+internal fun shouldAutoEnterPip(autoPipEnabled: Boolean, isPlaying: Boolean): Boolean = autoPipEnabled && isPlaying
+
 internal class PlayerPip(private val ctx: Context, private val activity: Activity?, private val session: PlayerSession, private val ui: PlayerUi) {
 
     fun enter() {
@@ -307,7 +310,8 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
             }
             val filter = IntentFilter().apply { addAction(ACTION_PIP_PLAY_PAUSE); addAction(ACTION_PIP_NEXT) }
             ContextCompat.registerReceiver(ctx, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            val leave: () -> Unit = { if (session.player.isPlaying) enter() }
+            // 离开到桌面那一刻现读开关：设置里刚关掉立刻生效，不必重进播放页。
+            val leave: () -> Unit = { if (shouldAutoEnterPip(PlayerPrefs.getAutoPip(ctx), session.player.isPlaying)) enter() }
             PipHost.onUserLeaveHint = leave
             onDispose {
                 // the next player may have taken over already

@@ -281,6 +281,9 @@ object PlayerPrefs {
     fun setAutoNext(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("auto_next", on).apply()
     fun getBackgroundPlay(ctx: Context): Boolean = prefs(ctx).getBoolean("background_play", false)
     fun setBackgroundPlay(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("background_play", on).apply()
+    /** 回到桌面时自动开启画中画。默认开：这是内嵌播放器改版前已有行为，新开关只在老板关掉时停用。 */
+    fun getAutoPip(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_pip", true)
+    fun setAutoPip(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("auto_pip", on).apply()
     fun getDanmaku(ctx: Context): Boolean = prefs(ctx).getBoolean("danmaku_on", true)
     fun setDanmaku(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("danmaku_on", on).apply()
     fun getAmbientMode(ctx: Context): Boolean = getAmbientLevel(ctx) > 0

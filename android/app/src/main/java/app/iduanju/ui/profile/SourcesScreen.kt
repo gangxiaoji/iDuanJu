@@ -75,6 +75,7 @@ fun SourcesScreen(onBack: () -> Unit) {
     var autoNext by remember { mutableStateOf(PlayerPrefs.getAutoNext(ctx)) }
     var autoContinueNextDrama by remember { mutableStateOf(PlayerPrefs.getAutoContinueNextDrama(ctx)) }
     var backgroundPlay by remember { mutableStateOf(PlayerPrefs.getBackgroundPlay(ctx)) }
+    var autoPip by remember { mutableStateOf(PlayerPrefs.getAutoPip(ctx)) }
     var danmakuOn by remember { mutableStateOf(PlayerPrefs.getDanmaku(ctx)) }
     var message by remember { mutableStateOf<String?>(null) }
     var renamingBottomTabKey by remember { mutableStateOf<String?>(null) }
@@ -238,6 +239,11 @@ fun SourcesScreen(onBack: () -> Unit) {
             SwitchRow("后台播放（熄屏听剧）", ProfileIcons.play, "切到后台或锁屏时保持音频继续播放", backgroundPlay) {
                 backgroundPlay = it
                 PlayerPrefs.setBackgroundPlay(ctx, it)
+            }
+            RowDivider()
+            SwitchRow("回桌面自动画中画", ProfileIcons.play, "播放中回到手机桌面时自动开启画中画；全屏里手动点画中画不受此开关影响", autoPip) {
+                autoPip = it
+                PlayerPrefs.setAutoPip(ctx, it)
             }
             RowDivider()
             SwitchRow("去广告", ProfileIcons.adblock, "去掉 HLS 片源里插播的广告片段（adjump、异域名短片段、重复片段）", adStrip) {
