@@ -1,16 +1,15 @@
 package app.iduanju.ui.profile
 
-import androidx.compose.ui.test.assertCountAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToNode
 import app.iduanju.IdjApp
 import app.iduanju.ui.theme.IdjTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,9 +62,8 @@ class CrashLogScreenTest {
         waitForText("seed-crash-marker")
         composeRule.onNodeWithText("崩溃日志（诊断）").assertIsDisplayed()
         // The version line appears twice by design: highlighted above the body and inside the full body.
-        composeRule.onAllNodesWithText("app=1.0.77-android (177)", substring = true).assertCountAtLeast(1)
+        assertTrue(composeRule.onAllNodesWithText("app=1.0.77-android (177)", substring = true).fetchSemanticsNodes().isNotEmpty())
         composeRule.onNodeWithText("seed-crash-marker", substring = true).assertExists()
-        composeRule.onNodeWithText("seed-render-marker", substring = true).performScrollToNode()
         composeRule.onNodeWithText("seed-render-marker", substring = true).assertExists()
     }
 
