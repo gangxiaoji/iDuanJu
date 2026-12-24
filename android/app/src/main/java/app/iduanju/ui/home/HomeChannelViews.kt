@@ -1304,11 +1304,17 @@ internal fun folderEdgeScrollDirection(
     }
 }
 
-/** Signed pixels to scroll per frame while the finger holds in an edge zone:
- * proportional to how deep into the zone the finger is, bounded by a fraction
- * of the dragged row's height so one frame can never jump far. 0 outside the
- * edge zones. Scrolling itself never swaps rows — swaps come only from drag
- * events via [folderDragSwapDirection]. */
+/** Signed pixels to scroll per reference frame (16.7ms) while the finger holds
+ * in an edge zone. Speed is deliberately gentle and ease-in by depth: just
+ * inside the zone it creeps at ~6% of the cap (about 0.35 row/s at 60fps), and
+ * only as the finger pushes toward the viewport edge does it accelerate —
+ * quadratically — up to a cap of 9% of a row per reference frame (about
+ * 5.4 rows/s at 60fps), so a brief brush past the edge can never fling the list
+ * to the top or bottom. The caller scales by the real frame duration and
+ * accumulates sub-pixel steps, so the rows-per-second speed is the same on
+ * 60Hz and 120Hz screens. 0 outside the edge zones. Scrolling itself never
+ * swaps rows — swaps come only from drag events via
+ * [folderDragSwapDirection]. */
 internal fun folderEdgeScrollStepPx(
     fingerViewportY: Float,
     viewportHeightPx: Float,
@@ -1317,7 +1323,7 @@ internal fun folderEdgeScrollStepPx(
 ): Float {
     val direction = folderEdgeScrollDirection(fingerViewportY, viewportHeightPx, edgeZonePx)
     if (direction == 0) return 0f
-    val maxStep = rowHeightPx * 0.38f
+    val maxStep = rowHeightPx * 0.09f
     if (maxStep <= 0f) return 0f
     val zone = minOf(edgeZonePx, viewportHeightPx / 2f)
     val penetration = if (direction > 0) {
@@ -1325,8 +1331,8 @@ internal fun folderEdgeScrollStepPx(
     } else {
         ((zone - fingerViewportY) / zone).coerceIn(0f, 1f)
     }
-    val minStep = maxStep * 0.35f
-    return direction * (minStep + (maxStep - minStep) * penetration)
+    val minStep = maxStep * 0.06f
+    return direction * (minStep + (maxStep - minStep) * penetration * penetration)
 }
 
 /** The finger's current Y inside the list viewport, derived only from a baseline
@@ -1456,18 +1462,39 @@ internal fun HomeFolderEditorDialog(
     // both are driven only by dragAmount, which is already screen movement.
     LaunchedEffect(draggingFolderKey) {
         if (draggingFolderKey == null) return@LaunchedEffect
+        var lastFrameMs = -1L
+        var pendingScrollPx = 0f
         while (isActive) {
-            withFrameMillis { }
+            val frameMs = withFrameMillis { it }
+            // Scale the per-reference-frame step by the real elapsed time so
+            // rows-per-second is refresh-rate independent (a 120Hz screen
+            // must not scroll twice as fast as 60Hz). Capped so one long
+            // hitch cannot burst the list forward.
+            val frameScale = if (lastFrameMs < 0L) 1f else
+                ((frameMs - lastFrameMs).toFloat() / 16.6667f).coerceIn(0f, 2f)
+            lastFrameMs = frameMs
             val rowHeightPx = latestFolderDragRowHeightPx.takeIf { it > 0f } ?: folderDefaultRowHeightPx
             val step = folderEdgeScrollStepPx(
                 latestFolderFingerViewportY,
                 latestFolderListViewportHeightPx,
                 folderEdgeZonePx,
                 rowHeightPx,
-            )
-            if (step != 0f) {
-                val beforePx = folderListScrollState.value
-                folderListScrollState.scrollTo((beforePx + step).roundToInt())
+            ) * frameScale
+            if (step == 0f) {
+                // Finger back in the middle (or no baseline): drop any
+                // sub-pixel remainder so scrolling stops immediately.
+                pendingScrollPx = 0f
+            } else {
+                // Accumulate sub-pixel steps (the shallow creep is well
+                // under 1px/frame) and apply only whole pixels; the
+                // remainder carries to the next frame.
+                pendingScrollPx += step
+                val wholePx = pendingScrollPx.roundToInt()
+                if (wholePx != 0) {
+                    val beforePx = folderListScrollState.value
+                    folderListScrollState.scrollTo(beforePx + wholePx)
+                    pendingScrollPx -= wholePx
+                }
             }
         }
     }

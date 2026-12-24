@@ -193,22 +193,31 @@ class HomeFolderEditorOrderTest {
 
     @Test
     fun edgeScrollStepIsZeroInMiddleProportionalInZoneAndBounded() {
-        // row 100px -> max step 38px/frame, min step 35% of that at the zone's inner edge
+        // Row 100px -> cap 9px per 16.7ms reference frame (~5.4 rows/s at
+        // 60fps); floor is only 6% of the cap at the zone's inner edge
+        // (~0.35 row/s). Speed eases in quadratically with penetration, so
+        // brushing the edge barely moves the list instead of flinging it.
         assertEquals(0f, folderEdgeScrollStepPx(300f, 600f, 150f, 100f), 0.001f)
         assertEquals(0f, folderEdgeScrollStepPx(Float.NaN, 600f, 150f, 100f), 0.001f)
         assertEquals(0f, folderEdgeScrollStepPx(599f, 600f, 150f, 0f), 0.001f)
         val shallowDown = folderEdgeScrollStepPx(460f, 600f, 150f, 100f)
+        val midDown = folderEdgeScrollStepPx(525f, 600f, 150f, 100f)
         val deepDown = folderEdgeScrollStepPx(590f, 600f, 150f, 100f)
         val beyondDown = folderEdgeScrollStepPx(900f, 600f, 150f, 100f)
-        assertEquals(true, shallowDown > 0f)
-        assertEquals(true, deepDown > shallowDown)
-        assertEquals(38f, beyondDown, 0.001f) // capped at 0.38 * row height
+        // Just inside the zone (penetration 10/150): still near the floor.
+        assertEquals(0.578f, shallowDown, 0.001f)
+        assertEquals(true, midDown > shallowDown)
+        assertEquals(true, deepDown > midDown)
+        assertEquals(7.91f, deepDown, 0.01f)
+        assertEquals(9f, beyondDown, 0.001f) // capped at 0.09 * row height
         val shallowUp = folderEdgeScrollStepPx(140f, 600f, 150f, 100f)
         val beyondUp = folderEdgeScrollStepPx(-80f, 600f, 150f, 100f)
         assertEquals(true, shallowUp < 0f)
-        assertEquals(true, shallowDown in 0f..38f)
-        assertEquals(-38f, beyondUp, 0.001f)
+        assertEquals(true, shallowDown in 0f..9f)
+        assertEquals(-9f, beyondUp, 0.001f)
         assertEquals(shallowDown, -folderEdgeScrollStepPx(600f - 460f, 600f, 150f, 100f), 0.001f)
+        // Ease-in: halfway into the zone is far below halfway to the cap.
+        assertEquals(true, midDown < 4.5f)
     }
 
     @Test
