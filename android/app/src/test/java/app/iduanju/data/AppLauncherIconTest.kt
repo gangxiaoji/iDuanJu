@@ -54,8 +54,8 @@ class AppLauncherIconTest {
      */
     @Test
     fun foregroundsFitAdaptiveSafeArea() {
-        val densities = listOf(
-            "mdpi" to 1, "hdpi" to 1.5, "xhdpi" to 2, "xxhdpi" to 3, "xxxhdpi" to 4,
+        val densities: List<Pair<String, Double>> = listOf(
+            "mdpi" to 1.0, "hdpi" to 1.5, "xhdpi" to 2.0, "xxhdpi" to 3.0, "xxxhdpi" to 4.0,
         )
         val suffixes = listOf(
             "teal" to "", "violet" to "_violet", "coral" to "_coral",
