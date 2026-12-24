@@ -808,7 +808,7 @@ private fun PrimaryPlayButton(
  * one long multi-stop gradient, so there is no visible horizontal seam in either
  * theme and the stats row sits on the gradient tail. Stops are fractions of the
  * extended height (poster + blend), strictly increasing, ending at the page ground. */
-internal val posterBlendHeight: Dp = 128.dp
+internal val posterBlendHeight: Dp = 176.dp
 
 internal fun posterBlendStops(posterHeight: Float, blendHeight: Float): List<Float> {
     val total = (posterHeight + blendHeight).coerceAtLeast(1f)

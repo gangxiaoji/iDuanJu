@@ -31,17 +31,24 @@ object PosterContrast {
     private val BLACK: Int = 0xFF000000.toInt()
 
     private const val DARK_ZONE_MAX_LUMINANCE = 0.10f
-    private const val LIGHT_ZONE_MIN_LUMINANCE = 0.82f
     private const val DARK_TEXT_SAMPLE_MIN_LUMINANCE = 0.28f
-    // Extension wash below the poster (boss 2026-12-25 follow-up on 1.0.89):
-    // the sampled hue carried downward must stay visibly tinted instead of
-    // washing out to the near-white page ground, so it is normalised into a
-    // mid luminance band (never the extreme zone luminance used for text).
-    private const val LIGHT_EXTENSION_MIN_LUMINANCE = 0.50f
-    private const val LIGHT_EXTENSION_MAX_LUMINANCE = 0.68f
-    private const val DARK_EXTENSION_MIN_LUMINANCE = 0.16f
-    private const val DARK_EXTENSION_MAX_LUMINANCE = 0.30f
-    private const val EXTENSION_SOFT_MIX = 0.55f
+    // Extension wash below the poster (boss 2026-12-25 follow-up on 1.0.89,
+    // strengthened on 1.0.90 phone recheck "still the same"): a light-pink
+    // poster sampled at its own white bottom fade normalises to near-white,
+    // so the extension now starts from a saturation-boosted sample and sits
+    // in a clearly tinted luminance band, and the soft step only mixes 35%
+    // toward the page ground. It must read as poster colour on the phone,
+    // not as another shade of white.
+    private const val LIGHT_EXTENSION_MIN_LUMINANCE = 0.38f
+    private const val LIGHT_EXTENSION_MAX_LUMINANCE = 0.52f
+    private const val DARK_EXTENSION_MIN_LUMINANCE = 0.10f
+    private const val DARK_EXTENSION_MAX_LUMINANCE = 0.20f
+    private const val EXTENSION_SOFT_MIX = 0.35f
+    // Zone under the title/meta in light theme: tinted but still light enough
+    // for ink text (contrast >10), instead of the old >=0.82 near-white zone.
+    private const val LIGHT_ZONE_MIN_LUMINANCE_BAND = 0.60f
+    private const val LIGHT_ZONE_MAX_LUMINANCE_BAND = 0.72f
+    private const val THEME_MIN_SATURATION = 0.38f
 
     private fun srgbToLinear(c: Float): Float =
         if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
@@ -118,19 +125,24 @@ object PosterContrast {
      * nubia NX712J); such bitmaps must be copied to a software bitmap first. */
     fun needsSoftwareCopy(configName: String?): Boolean = configName == "HARDWARE"
 
-    /** Sample the bottom band (24x10 grid from 70% height) through [pixelAt]
-     * and average it. Returns null for empty bitmaps or when any pixel read
-     * fails, so callers fall back to the default page-colour palette instead
-     * of crashing the detail page. */
+    /** Sample the mid-lower band (24x10 grid from 52% to 76% height) through
+     * [pixelAt] and average it. The band deliberately stops above the bottom
+     * quarter: most posters bake their own fade-to-white (or the title art)
+     * into the bottom edge, and sampling that strip (the old 70%-100% band)
+     * yields near-white for light posters no matter how the colour is later
+     * normalised — that is why 1.0.90 still looked unchanged on the phone.
+     * Returns null for empty bitmaps or when any pixel read fails, so callers
+     * fall back to the default page-colour palette instead of crashing. */
     fun sampleBottomAverage(width: Int, height: Int, pixelAt: (Int, Int) -> Int): Int? {
         if (width <= 0 || height <= 0) return null
         return try {
             val cols = 24
             val rows = 10
-            val y0 = (height * 0.70f).toInt().coerceIn(0, height - 1)
+            val y0 = (height * 0.52f).toInt().coerceIn(0, height - 1)
+            val y1 = (height * 0.76f).toInt().coerceIn(y0, height - 1)
             val pixels = ArrayList<Int>(cols * rows)
             for (r in 0 until rows) {
-                val y = (y0 + (height - 1 - y0) * r / (rows - 1)).coerceIn(0, height - 1)
+                val y = (y0 + (y1 - y0) * r / (rows - 1)).coerceIn(0, height - 1)
                 for (col in 0 until cols) {
                     val x = (width * (col + 0.5f) / cols).toInt().coerceIn(0, width - 1)
                     pixels += pixelAt(x, y)
@@ -140,6 +152,45 @@ object PosterContrast {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Raise HSL saturation to at least [minSaturation] (capped at 0.65),
+     * keeping hue and lightness, so a pale sampled tint stays recognisably
+     * coloured when normalised. Near-grey samples (channel spread < 8) are
+     * left alone instead of inventing a hue. */
+    fun boostSaturation(color: Int, minSaturation: Float): Int {
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        val d = maxC - minC
+        if (d * 255f < 8f) return color
+        val l = (maxC + minC) / 2f
+        val s0 = d / (1f - kotlin.math.abs(2f * l - 1f))
+        if (s0 >= minSaturation) return color
+        val s = minSaturation.coerceAtMost(0.65f)
+        val hd = when (maxC) {
+            r -> ((g - b) / d) % 6f
+            g -> ((b - r) / d) + 2f
+            else -> ((r - g) / d) + 4f
+        }
+        val hDeg = (hd * 60f + 360f) % 360f
+        val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+        val x = c * (1f - kotlin.math.abs((hDeg / 60f) % 2f - 1f))
+        val m = l - c / 2f
+        val h60 = hDeg / 60f
+        val (rr, gg, bb) = when {
+            h60 < 1f -> Triple(c, x, 0f)
+            h60 < 2f -> Triple(x, c, 0f)
+            h60 < 3f -> Triple(0f, c, x)
+            h60 < 4f -> Triple(0f, x, c)
+            h60 < 5f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        fun ch(v: Float): Int = ((v + m).coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+        val alpha = (color ushr 24) and 0xFF
+        return (alpha shl 24) or (ch(rr) shl 16) or (ch(gg) shl 8) or ch(bb)
     }
 
     private fun adjustLuminance(color: Int, toward: Int, meets: (Float) -> Boolean): Int {
@@ -189,10 +240,11 @@ object PosterContrast {
         }
         val sampled = (sampledArgb and 0x00FFFFFF.toInt()) or (0xFF shl 24)
         val darkText = !darkTheme && luminance(sampled) >= DARK_TEXT_SAMPLE_MIN_LUMINANCE
+        val themed = boostSaturation(sampled, THEME_MIN_SATURATION)
         val zone = if (darkText) {
-            adjustLuminance(sampled, WHITE) { it >= LIGHT_ZONE_MIN_LUMINANCE }
+            adjustToLuminanceRange(themed, LIGHT_ZONE_MIN_LUMINANCE_BAND, LIGHT_ZONE_MAX_LUMINANCE_BAND)
         } else {
-            adjustLuminance(sampled, BLACK) { it <= DARK_ZONE_MAX_LUMINANCE }
+            adjustLuminance(themed, BLACK) { it <= DARK_ZONE_MAX_LUMINANCE }
         }
         val title = if (darkText) INK else WHITE
         val chipValue = if (darkText) {
@@ -201,9 +253,9 @@ object PosterContrast {
             WHITE
         }
         val extension = if (darkText) {
-            adjustToLuminanceRange(sampled, LIGHT_EXTENSION_MIN_LUMINANCE, LIGHT_EXTENSION_MAX_LUMINANCE)
+            adjustToLuminanceRange(themed, LIGHT_EXTENSION_MIN_LUMINANCE, LIGHT_EXTENSION_MAX_LUMINANCE)
         } else {
-            adjustToLuminanceRange(sampled, DARK_EXTENSION_MIN_LUMINANCE, DARK_EXTENSION_MAX_LUMINANCE)
+            adjustToLuminanceRange(themed, DARK_EXTENSION_MIN_LUMINANCE, DARK_EXTENSION_MAX_LUMINANCE)
         }
         val extensionSoft = mix(extension, pageBgArgb, EXTENSION_SOFT_MIX)
         return PosterTextPalette(
@@ -236,9 +288,9 @@ object PosterContrast {
             posterHeight * 0.62f / total,
             posterHeight * 0.82f / total,
             posterHeight / total,
-            (posterHeight + blendHeight * 0.32f) / total,
-            (posterHeight + blendHeight * 0.58f) / total,
-            (posterHeight + blendHeight * 0.82f) / total,
+            (posterHeight + blendHeight * 0.12f) / total,
+            (posterHeight + blendHeight * 0.45f) / total,
+            (posterHeight + blendHeight * 0.75f) / total,
             1f,
         )
     }

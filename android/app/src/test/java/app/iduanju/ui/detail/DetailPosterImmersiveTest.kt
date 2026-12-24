@@ -34,7 +34,9 @@ class DetailPosterImmersiveTest {
         assertTrue(stops[3] < posterBottom)
         assertTrue(stops[4] > posterBottom)
         assertTrue(stops[5] > stops[4])
-        // Blend zone is a long melt, not a short hard fade.
-        assertTrue(posterBlendHeight >= 72.dp)
+        // Blend zone is a long melt, not a short hard fade. 1.0.91 lengthened
+        // it so the sampled theme extension visibly covers the stats row area
+        // below the poster instead of melting away inside a short strip.
+        assertTrue(posterBlendHeight >= 160.dp)
     }
 }

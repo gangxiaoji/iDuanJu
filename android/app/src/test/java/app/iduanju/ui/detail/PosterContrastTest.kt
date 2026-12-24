@@ -47,7 +47,10 @@ class PosterContrastTest {
         )
         assertTrue(p.darkTextOnZone)
         assertEquals(PosterContrast.INK, p.titleArgb)
-        assertTrue(PosterContrast.luminance(p.zoneArgb) >= 0.82f)
+        // 1.0.91: the light-theme zone is a visible tint band (0.60-0.72), not
+        // the old >=0.82 near-white that made the whole foot look unchanged.
+        val zoneLum = PosterContrast.luminance(p.zoneArgb)
+        assertTrue("zone lum in tint band: $zoneLum", zoneLum >= 0.60f && zoneLum <= 0.72f)
         assertReadable(p)
     }
 
@@ -115,6 +118,11 @@ class PosterContrastTest {
             val total = posterH + 128f
             assertTrue(stops[4] == posterH / total)
             assertTrue(stops[5] > posterH / total && stops[7] < 1f)
+            // 1.0.91: strong extension starts right below the poster bottom
+            // (within the first fifth of the blend, where the stats row sits)
+            // and is still holding at mid-blend, not already faded out.
+            assertTrue("stop5 within first fifth of blend", stops[5] <= (posterH + 128f * 0.20f) / total)
+            assertTrue("stop6 at or before mid-blend", stops[6] <= (posterH + 128f * 0.50f) / total)
         }
         assertEquals(rgb(10, 20, 30), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 0f))
         assertEquals(rgb(200, 210, 220), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 1f))
@@ -177,12 +185,19 @@ class PosterContrastTest {
         )
         assertTrue(p.darkTextOnZone)
         val lum = PosterContrast.luminance(p.extensionArgb)
-        assertTrue("extension lum in tint band: $lum", lum >= 0.50f && lum <= 0.68f)
-        assertTrue("extension much darker than page ground", lum < PosterContrast.luminance(bg))
+        // 1.0.91 strengthened band: still visibly pink on a real phone, where
+        // the old 0.50-0.68 band plus a near-white sample read as plain white.
+        assertTrue("extension lum in tint band: $lum", lum >= 0.38f && lum <= 0.52f)
+        assertTrue("extension much darker than page ground", lum < PosterContrast.luminance(bg) - 0.30f)
         val r = (p.extensionArgb shr 16) and 0xFF
         val g = (p.extensionArgb shr 8) and 0xFF
         assertTrue("pink hue kept: r=$r g=$g", r > g)
+        assertTrue("pink separation visible: r-g=${r - g}", r - g >= 20)
         assertTrue("extension differs from near-white zone", p.extensionArgb != p.zoneArgb)
+        assertTrue(
+            "stats text readable on extension",
+            PosterContrast.contrastRatio(p.chipValueArgb, p.extensionArgb) >= 4.5f,
+        )
         // Soft step sits between the extension and the page ground.
         val softLum = PosterContrast.luminance(p.extensionSoftArgb)
         assertTrue("soft between extension and ground: $softLum", softLum > lum && softLum < PosterContrast.luminance(bg))
@@ -201,7 +216,7 @@ class PosterContrastTest {
         )
         assertFalse(p.darkTextOnZone)
         val lum = PosterContrast.luminance(p.extensionArgb)
-        assertTrue("extension lum in dark tint band: $lum", lum >= 0.16f && lum <= 0.30f)
+        assertTrue("extension lum in dark tint band: $lum", lum >= 0.10f && lum <= 0.20f)
         assertTrue("extension is not the white ground", p.extensionArgb != bg)
         val softLum = PosterContrast.luminance(p.extensionSoftArgb)
         assertTrue("soft lightens toward ground: $softLum", softLum > lum && softLum < PosterContrast.luminance(bg))
@@ -218,12 +233,62 @@ class PosterContrastTest {
             warmArgb = rgb(0xF2, 0xB5, 0x5C),
         )
         val lum = PosterContrast.luminance(p.extensionArgb)
-        assertTrue("extension lum in dark-theme band: $lum", lum >= 0.16f && lum <= 0.30f)
+        assertTrue("extension lum in dark-theme band: $lum", lum >= 0.10f && lum <= 0.20f)
         val r = (p.extensionArgb shr 16) and 0xFF
         val g = (p.extensionArgb shr 8) and 0xFF
         val b = p.extensionArgb and 0xFF
         assertTrue("warm hue kept: $r,$g,$b", r > g && g > b)
         assertReadable(p)
+    }
+
+    @Test
+    fun samplingAvoidsPosterBottomWhiteFade() {
+        // 1.0.90 root cause: sampling 70%-100% height lands on the poster's own
+        // baked-in white bottom fade. A poster that is pink above 80% height
+        // and white below must sample pink, never the white strip.
+        val pink = rgb(240, 203, 208)
+        val sampled = PosterContrast.sampleBottomAverage(24, 100) { _, y ->
+            if (y < 80) pink else rgb(250, 250, 250)
+        }
+        assertEquals(pink, sampled)
+    }
+
+    @Test
+    fun lightPinkZoneAndExtensionAreVisiblyTintedNotNearWhite() {
+        // The exact phone case (pale-pink poster, light theme): both the zone
+        // under the title and the extension under the stats row must sit well
+        // below the page ground luminance, with pink channel separation.
+        val bg = rgb(0xF6, 0xF5, 0xF1)
+        val p = PosterContrast.paletteFor(
+            sampledArgb = rgb(0xF0, 0xCB, 0xD0),
+            darkTheme = false,
+            pageBgArgb = bg,
+            pageTextArgb = rgb(0x1A, 0x1C, 0x20),
+            warmArgb = rgb(0xD5, 0x85, 0x14),
+        )
+        val ground = PosterContrast.luminance(bg)
+        assertTrue("zone tinted: ${PosterContrast.luminance(p.zoneArgb)}", PosterContrast.luminance(p.zoneArgb) <= ground - 0.18f)
+        assertTrue("extension tinted: ${PosterContrast.luminance(p.extensionArgb)}", PosterContrast.luminance(p.extensionArgb) <= ground - 0.35f)
+        val zr = (p.zoneArgb shr 16) and 0xFF
+        val zg = (p.zoneArgb shr 8) and 0xFF
+        assertTrue("zone keeps pink hue: r=$zr g=$zg", zr > zg)
+        assertReadable(p)
+    }
+
+    @Test
+    fun boostSaturationKeepsHueAndLeavesGreysAlone() {
+        val grey = rgb(128, 128, 130)
+        assertEquals(grey, PosterContrast.boostSaturation(grey, 0.38f))
+        val boosted = PosterContrast.boostSaturation(rgb(200, 190, 195), 0.38f)
+        val r = (boosted shr 16) and 0xFF
+        val g = (boosted shr 8) and 0xFF
+        val b = boosted and 0xFF
+        assertTrue("boosted pink separation grows: r=$r g=$g b=$b", r - g > 10 && r >= b)
+        val darkBoosted = PosterContrast.boostSaturation(rgb(0x20, 0x24, 0x2E), 0.38f)
+        val dr = (darkBoosted shr 16) and 0xFF
+        val dg = (darkBoosted shr 8) and 0xFF
+        val db = darkBoosted and 0xFF
+        assertTrue("dark blue hue kept: $dr,$dg,$db", db > dg && dg >= dr)
     }
 
     @Test
