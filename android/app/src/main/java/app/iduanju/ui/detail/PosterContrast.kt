@@ -80,6 +80,21 @@ object PosterContrast {
 
     fun mix(a: Int, b: Int, fraction: Float): Int = blendToward(a, b, fraction)
 
+    /** Whole-page detail wash stops (fraction -> ARGB): the sampled immersive
+     * colour stays clearly present behind the upper page, then melts smoothly
+     * into the page ground toward the bottom -- visible tint without the
+     * abrupt rectangle edge 1.0.92 drew, and strong enough at the bottom
+     * quarter to still read as poster colour (the 1.0.89-1.0.91 "still
+     * white" failure was mixes at 62%/85% over a near-white zone). Fractions
+     * are mix strengths toward the ground: 35% at the top, 60% mid-page,
+     * 85% near the bottom, exact ground at the end. */
+    fun wholePageWashStops(extensionArgb: Int, pageBgArgb: Int): List<Pair<Float, Int>> = listOf(
+        0f to mix(extensionArgb, pageBgArgb, 0.35f),
+        0.45f to mix(extensionArgb, pageBgArgb, 0.60f),
+        0.80f to mix(extensionArgb, pageBgArgb, 0.85f),
+        1f to pageBgArgb,
+    )
+
     /** Keep [fg] if it already clears [minRatio] vs [bg]; else blend it toward
      * white (when lighter than bg) or black (darker) in 5% steps until it does. */
     fun ensureContrast(fg: Int, bg: Int, minRatio: Float): Int {

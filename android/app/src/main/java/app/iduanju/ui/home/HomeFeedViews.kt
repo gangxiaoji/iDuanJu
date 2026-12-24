@@ -440,7 +440,7 @@ private fun PluginSingleBoardPage(
             if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(bottom = 16.dp)) }
             val heroVisible = items.size >= HERO_PICKS
             if (heroVisible) item("hero", full, "hero") {
-                PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp)
+                PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
             }
             if (isPrimary && watching.isNotEmpty()) item("watching", full, "watching") {
                 Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
@@ -483,7 +483,7 @@ private fun FeedHero(board: BoardSpec?, onOpen: (String) -> Unit) {
     when {
         picks.isNotEmpty() -> PosterHero(board!!.title, picks, onOpen)
         items == null && failed != null -> ErrorState("加载失败", note = failed) { BoardCache.load(board, force = true) }
-        items == null -> SkeletonBlock(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) 178.dp else 204.dp), 22.dp)
+        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) 216.dp else 248.dp), 22.dp)
     }
 }
 
@@ -491,10 +491,15 @@ private val HeroShape = RoundedCornerShape(22.dp)
 private val HeroGold = Color(0xFFF2B55C)
 private val NoFontPadding = PlatformTextStyle(includeFontPadding = false)
 private val HeroKicker = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp, platformStyle = NoFontPadding)
-private val HeroTitle = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, platformStyle = NoFontPadding)
+private val HeroTitle = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, platformStyle = NoFontPadding)
 private val HeroMeta = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, platformStyle = NoFontPadding)
 private val HeroButton = TextStyle(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, platformStyle = NoFontPadding)
-private val HeroScrim = Brush.linearGradient(listOf(Color.Black.copy(0.25f), Color.Black.copy(0.74f)))
+private val HeroScrim = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.38f to Color.Black.copy(alpha = 0.12f),
+    0.68f to Color.Black.copy(alpha = 0.52f),
+    1f to Color.Black.copy(alpha = 0.82f),
+)
 private val HeroSideScrim = Brush.linearGradient(listOf(Color.Black.copy(0.48f), Color.Black.copy(0.76f)))
 private const val HERO_CTA = "查看详情"
 private val CtaPad = 14.dp
@@ -509,13 +514,13 @@ private fun heroMeta(s: HGSeries) = listOf(
 
 /** Sizes shared by every hero page, measured once per (picks, width, font scale). */
 @Immutable
-private class HeroMetrics(val poster: Dp, val cardHeight: Dp, val ctaWidth: Dp, val pillHeight: Dp, val touchHeight: Dp, val footerHeight: Dp, val stackedFooter: Boolean)
+private class HeroMetrics(val contentWidth: Dp, val cardHeight: Dp, val ctaWidth: Dp, val pillHeight: Dp, val touchHeight: Dp, val footerHeight: Dp, val stackedFooter: Boolean)
 
 /** Spec 10/11: intrinsic-height poster/info grid. Android font metrics must never
  * consume the footer's measurement budget (a constrained Column shrank the CTA).
  * Measure all real pager titles first so every page shares one sufficient height. */
 @Composable
-internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -> Unit, horizontalPadding: Dp = LocalLayoutMetrics.current.pagePadding) {
+internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -> Unit, horizontalPadding: Dp = 0.dp, edgeToEdge: Boolean = true) {
     val pager = rememberPagerState { picks.size }
     // Follows settledPage: currentPage flips halfway through the animation, which would restart the wait
     // and cancel the scroll, leaving the hero stuck between two pages.
@@ -539,15 +544,12 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
     BoxWithConstraints(Modifier.padding(horizontal = horizontalPadding).fillMaxWidth()) {
         val sideGap = 16.dp
         val heroWidth = if (withSide) (maxWidth - sideGap) * 0.64f else maxWidth
-        // Ambient Glass Stage cinema proportions on tablets; exact 112 dp poster preserved on phones.
-        val posterMax = when (metrics.tier) {
-            SizeTier.Expanded -> 152.dp
-            SizeTier.Medium -> 134.dp
-            SizeTier.Compact -> 112.dp
-        }
-        val m = remember(picks, board, heroWidth, posterMax, density, measurer, buttonStyle) {
-            val posterWidth = minOf(posterMax, (heroWidth - 28.dp - 14.dp - 160.dp).coerceAtLeast(80.dp))
-            val infoWidth = heroWidth - 28.dp - posterWidth - 14.dp
+        // On-image presentation (design A): the text block spans the full
+        // hero width; banner height is at least 16:9 (capped on tablets) and
+        // grows to fit the tallest pick's kicker/title/meta/footer block, so
+        // every page shares one height (HomeHeroLayoutTest pin).
+        val m = remember(picks, board, heroWidth, density, measurer, buttonStyle) {
+            val infoWidth = (heroWidth - 40.dp).coerceAtLeast(160.dp)
             val infoPx = with(density) { infoWidth.roundToPx() }
             fun textHeight(text: String, style: TextStyle, lines: Int) = with(density) {
                 measurer.measure(text, style, maxLines = lines, overflow = TextOverflow.Ellipsis,
@@ -564,18 +566,17 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
             val footerHeight = touchHeight + if (stackedFooter) 12.dp else 0.dp
             val infoHeight = picks.mapIndexed { i, s ->
                 val meta = heroMeta(s)
-                4.dp + textHeight(heroKicker(board, i), HeroKicker, 1) + 6.dp + textHeight(s.title, HeroTitle, 2) +
+                textHeight(heroKicker(board, i), HeroKicker, 1) + 6.dp + textHeight(s.title, HeroTitle, 2) +
                     (if (meta.isEmpty()) 0.dp else 7.dp + meta.map { textHeight(it, HeroMeta, 1) }.fold(0.dp) { a, b -> a + b }) +
-                    8.dp + footerHeight
+                    10.dp + footerHeight
             }.maxOrNull() ?: 149.dp
-            HeroMetrics(posterWidth, maxOf(posterWidth * 4 / 3, infoHeight) + 28.dp, ctaWidth, pillHeight, touchHeight, footerHeight, stackedFooter)
+            HeroMetrics(infoWidth, maxOf(minOf(heroWidth * 9f / 16f, 260.dp), infoHeight + 36.dp), ctaWidth, pillHeight, touchHeight, footerHeight, stackedFooter)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(sideGap)) {
+            val heroShape = if (edgeToEdge && !withSide) RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp) else HeroShape
             Box(Modifier.width(heroWidth).height(m.cardHeight)
-                .shadow(15.dp, HeroShape, ambientColor = Color.Black.copy(0.22f), spotColor = Color.Black.copy(0.22f))
-                .clip(HeroShape).background(Color(0xFF241A1A))) {
-                HeroBackdrop(picks, pager)
-                Box(Modifier.fillMaxSize().background(HeroScrim))
+                .then(if (edgeToEdge && !withSide) Modifier else Modifier.shadow(15.dp, HeroShape, ambientColor = Color.Black.copy(0.22f), spotColor = Color.Black.copy(0.22f)))
+                .clip(heroShape).background(Color(0xFF241A1A))) {
                 HorizontalPager(pager, Modifier.fillMaxSize().testTag("home.hero.pager")) { i -> picks.getOrNull(i)?.let { HeroPage(i, it, board, picks.size, pager, m, buttonStyle, onOpen) } }
             }
             if (withSide) HeroSideStack(board, picks, pager, Modifier.weight(1f).height(m.cardHeight), onOpen) { i ->
@@ -587,23 +588,27 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
 
 private suspend fun heroScrollTo(pager: PagerState, page: Int) = pager.animateScrollToPage(page, animationSpec = DS.panel())
 
-/** Poster colours behind the hero; only this layer follows the page change. */
-@Composable
-private fun HeroBackdrop(picks: List<HGSeries>, pager: PagerState) {
-    val cover by remember(picks, pager) { derivedStateOf { picks.getOrNull(pager.currentPage)?.cover } }
-    Crossfade(cover, animationSpec = Motion.fade(Motion.LONG), label = "heroBg") { url -> BlurredCover(url, Modifier.fillMaxSize().scale(1.5f), 0.85f) }
-}
-
 @Composable
 private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: PagerState, m: HeroMetrics, buttonStyle: TextStyle, onOpen: (String) -> Unit) {
-    Row(Modifier.fillMaxSize().testTag("home.hero.page.$i").graphicsLayer { alpha = 1f - kotlin.math.abs(pager.getOffsetDistanceInPages(i)).coerceIn(0f, 1f) * 1.6f }
+    // Design A on-image hero: the poster itself fills the banner edge to edge
+    // and the kicker/title/meta/CTA sit on its bottom gradient -- no inset
+    // thumbnail card beside the text. BoardSpec, picks, rotation and the
+    // pager equations are unchanged; measured height still comes from the
+    // tallest pick so pages never jump (HomeHeroLayoutTest pins).
+    Box(Modifier.fillMaxSize().testTag("home.hero.page.$i").graphicsLayer { alpha = 1f - kotlin.math.abs(pager.getOffsetDistanceInPages(i)).coerceIn(0f, 1f) * 1.6f }
         .pressClick(0.98f, label = "${heroKicker(board, i)}，${s.title}") {
             app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
             onOpen(s.seriesId)
-        }.padding(14.dp), verticalAlignment = Alignment.Top) {
-        PosterArt(s.cover, Modifier.size(m.poster, m.poster * 4 / 3), badge = HomeFmt.progress(s)?.let { DS.spaced(it) })
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f).fillMaxHeight().padding(top = 3.dp, bottom = 1.dp)) {
+        }) {
+        AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Box(Modifier.fillMaxSize().background(HeroScrim))
+        HomeFmt.progress(s)?.let { progress ->
+            HomeBadge(DS.spaced(progress), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 14.dp))
+        }
+        Column(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 app.iduanju.ui.components.DoodleSparkle(IdjAccentDark, size = 9.dp)
                 Text(heroKicker(board, i), Modifier.testTag("home.hero.kicker.$i"), color = IdjAccentDark, style = HeroKicker, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -613,7 +618,7 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
                 Text(line, Modifier.padding(top = if (j == 0) 7.dp else 0.dp).testTag("home.hero.meta.$i.$j"),
                     color = Color.White.copy(0.74f), style = HeroMeta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.weight(1f).heightIn(min = 8.dp))
+            Spacer(Modifier.height(10.dp))
             val prog = IdjApp.instance.library.visibleHomeProgress(s.seriesId)
             val cta: @Composable () -> Unit = { HeroCta(i, m, buttonStyle, prog?.fraction ?: 0f) { onOpen(s.seriesId) } }
             if (m.stackedFooter) Column(Modifier.fillMaxWidth().height(m.footerHeight)) {

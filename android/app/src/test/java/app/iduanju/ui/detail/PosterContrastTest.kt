@@ -104,12 +104,19 @@ class PosterContrastTest {
 
     @Test
     fun wholePageWashIsSoftTintedAndMeltsTowardGround() {
-        // Boss correction after 1.0.92: the sampled immersive colour must
-        // continue very softly behind the whole detail page and melt into
-        // the page ground toward the bottom -- tinted, never a solid block,
-        // and never exactly the ground at the top.
+        // Boss correction after 1.0.92, strengthened after the 1.0.89-1.0.91
+        // "still white" rechecks: the sampled immersive colour must stay
+        // clearly visible behind the whole detail page and melt smoothly
+        // into the page ground toward the bottom -- never a solid block
+        // with a hard lower edge, and never so weak it reads as plain white.
         val bg = rgb(0xF5, 0xF5, 0xF6)
         val ground = PosterContrast.luminance(bg)
+        fun channel(argb: Int, shift: Int) = (argb shr shift) and 0xFF
+        fun maxDiff(a: Int, b: Int) = maxOf(
+            kotlin.math.abs(channel(a, 16) - channel(b, 16)),
+            kotlin.math.abs(channel(a, 8) - channel(b, 8)),
+            kotlin.math.abs(channel(a, 0) - channel(b, 0)),
+        )
         val pink = PosterContrast.paletteFor(
             sampledArgb = rgb(0xF0, 0xCB, 0xD0),
             darkTheme = false,
@@ -117,19 +124,30 @@ class PosterContrastTest {
             pageTextArgb = rgb(0x1A, 0x1C, 0x20),
             warmArgb = rgb(0xD5, 0x85, 0x14),
         )
-        val top = PosterContrast.mix(pink.extensionArgb, bg, 0.62f)
-        val mid = PosterContrast.mix(pink.extensionArgb, bg, 0.85f)
-        assertTrue("wash top is not the plain ground", top != bg)
-        assertTrue("wash mid is not the plain ground", mid != bg)
-        assertTrue("wash top tinted below ground: ${PosterContrast.luminance(top)}", PosterContrast.luminance(top) < ground)
+        val stops = PosterContrast.wholePageWashStops(pink.extensionArgb, bg)
+        assertEquals(listOf(0f, 0.45f, 0.80f, 1f), stops.map { it.first })
+        assertEquals(bg, stops.last().second)
+        // Smooth melt: luminance strictly approaches the ground, no step edge.
+        val lums = stops.map { PosterContrast.luminance(it.second) }
+        assertTrue("wash melts toward ground: $lums", lums.zipWithNext().all { (a, b) -> b > a })
+        // Top is clearly immersive colour, not a whisper of tint.
+        val top = stops.first().second
+        assertTrue("wash top clearly tinted vs ground: diff=${maxDiff(top, bg)}", maxDiff(top, bg) >= 30)
+        assertTrue("wash keeps pink hue r>g", channel(top, 16) > channel(top, 8))
+        // Bottom-quarter stop still visibly tinted, yet the synopsis ink
+        // (light secondary 0x64666E) stays readable on it.
+        val low = stops[2].second
+        assertTrue("wash low stop still tinted: diff=${maxDiff(low, bg)}", maxDiff(low, bg) >= 10)
         assertTrue(
-            "wash weakens downward toward ground",
-            PosterContrast.luminance(top) < PosterContrast.luminance(mid) && PosterContrast.luminance(mid) < ground,
+            "secondary ink readable on low wash",
+            PosterContrast.contrastRatio(rgb(0x64, 0x66, 0x6E), low) >= 4.5f,
         )
-        val tr = (top shr 16) and 0xFF
-        val tg = (top shr 8) and 0xFF
-        assertTrue("wash keeps pink hue: r=$tr g=$tg", tr > tg && tr - tg >= 4)
-        // Dark poster in the light theme: the soft wash still carries hue.
+        // Primary ink stays strong on every wash stop in the light theme.
+        assertTrue(
+            "primary ink readable on all wash stops",
+            stops.all { PosterContrast.contrastRatio(rgb(0x16, 0x18, 0x1D), it.second) >= 7f },
+        )
+        // Dark poster in the light theme: the wash top still carries strong hue.
         val dark = PosterContrast.paletteFor(
             sampledArgb = rgb(0x20, 0x24, 0x2E),
             darkTheme = false,
@@ -137,8 +155,8 @@ class PosterContrastTest {
             pageTextArgb = rgb(0x1A, 0x1C, 0x20),
             warmArgb = rgb(0xD5, 0x85, 0x14),
         )
-        val dtop = PosterContrast.mix(dark.extensionArgb, bg, 0.62f)
-        assertTrue("dark wash top is not the plain ground", dtop != bg)
+        val dtop = PosterContrast.wholePageWashStops(dark.extensionArgb, bg).first().second
+        assertTrue("dark wash top clearly tinted: diff=${maxDiff(dtop, bg)}", maxDiff(dtop, bg) >= 30)
         assertTrue("dark wash tinted below ground", PosterContrast.luminance(dtop) < ground)
         // mix endpoints stay exact.
         assertEquals(rgb(10, 20, 30), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 0f))

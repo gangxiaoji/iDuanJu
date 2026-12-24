@@ -425,15 +425,13 @@ internal fun BucketHeaderRow(
     onToggleBucketEnabled: () -> Unit,
 ) {
     val c = IdjThemeColors
-    val shape = if (collapsed) RoundedCornerShape(SettingsListTokens.cardCorner) else RoundedCornerShape(topStart = SettingsListTokens.cardCorner, topEnd = SettingsListTokens.cardCorner)
+    // Plain section header (boss card-style rework): the bucket no longer
+    // wraps its rows in one bordered card; each plugin below is its own
+    // card, so the header is just a label row.
     Row(
         Modifier.fillMaxWidth()
-            .padding(top = 6.dp)
-            .clip(shape)
-            .background(c.card)
-            .border(0.8.dp, c.cardBorder, shape)
             .clickable(onClick = onToggleCollapse)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Outlined.ExpandMore, null, tint = c.secondary, modifier = Modifier.size(18.dp))

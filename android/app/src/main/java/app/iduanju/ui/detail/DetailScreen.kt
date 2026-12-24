@@ -444,9 +444,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        0f to Color(PosterContrast.mix(pagePosterPalette.extensionArgb, c.bg.toArgb(), 0.62f)),
-                        0.45f to Color(PosterContrast.mix(pagePosterPalette.extensionArgb, c.bg.toArgb(), 0.85f)),
-                        1f to c.bg,
+                        *PosterContrast.wholePageWashStops(pagePosterPalette.extensionArgb, c.bg.toArgb())
+                            .map { (fraction, argb) -> fraction to Color(argb) }
+                            .toTypedArray(),
                     ),
                 ),
             )

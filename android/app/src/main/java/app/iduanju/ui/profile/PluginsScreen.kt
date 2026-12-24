@@ -864,9 +864,7 @@ private fun LazyListScope.channelWorkbenchItems(
             }
 
             if (!isCollapsed) {
-                itemsIndexed(bucketList, key = { _, p -> "pl_${p.id}" }, contentType = { _, _ -> "plugin_row" }) { idx, p ->
-                    val isLast = idx == bucketList.lastIndex
-                    val rowShape = if (isLast) RoundedCornerShape(bottomStart = SettingsListTokens.cardCorner, bottomEnd = SettingsListTokens.cardCorner) else RoundedCornerShape(0.dp)
+                itemsIndexed(bucketList, key = { _, p -> "pl_${p.id}" }, contentType = { _, _ -> "plugin_row" }) { _, p ->
                     val manifest = remember(p.id, p.version) { store.manifest(p.id) }
                     val allowsLogin = manifest?.login == true
                     val prof = accounts.profile(p.id)
@@ -884,19 +882,21 @@ private fun LazyListScope.channelWorkbenchItems(
                         accountPart,
                     ).joinToString("\n")
 
+                    // Card-style entries (boss): every plugin is its own card,
+                    // like the subscription cards, instead of one stacked
+                    // bordered block per bucket with hairline dividers.
                     Column(
                         Modifier.fillMaxWidth()
-                            .padding(bottom = if (isLast) 6.dp else 0.dp)
-                            .clip(rowShape)
+                            .padding(bottom = SettingsListTokens.cardBottomPadding)
+                            .clip(RoundedCornerShape(SettingsListTokens.cardCorner))
                             .background(if (selected) c.accentSoft else c.card)
-                            .border(0.8.dp, c.cardBorder, rowShape)
+                            .border(0.8.dp, if (selected) c.accent.copy(alpha = 0.45f) else c.cardBorder, RoundedCornerShape(SettingsListTokens.cardCorner))
                             .then(
                                 if (batchMode) Modifier.clickable {
                                     if (selected) selectedIds.remove(p.id) else selectedIds.add(p.id)
                                 } else Modifier,
                             ),
                     ) {
-                        if (idx > 0) Hairline(Modifier.padding(start = 46.dp))
                         WorkbenchPluginRow(
                             title = p.name,
                             tags = listOfNotNull(
