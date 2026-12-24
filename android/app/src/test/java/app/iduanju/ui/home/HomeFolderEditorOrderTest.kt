@@ -116,78 +116,61 @@ class HomeFolderEditorOrderTest {
     }
 
     @Test
-    fun dragOffsetClampsOnlyAtSelectedSegmentEnds() {
-        assertEquals(-30f, clampFolderDragOffset(-30f, 52f, hasSelectedAbove = true, hasSelectedBelow = true), 0.001f)
-        assertEquals(-26f, clampFolderDragOffset(-80f, 52f, hasSelectedAbove = false, hasSelectedBelow = true), 0.001f)
-        assertEquals(26f, clampFolderDragOffset(80f, 52f, hasSelectedAbove = true, hasSelectedBelow = false), 0.001f)
-        assertEquals(10f, clampFolderDragOffset(10f, 52f, hasSelectedAbove = false, hasSelectedBelow = false), 0.001f)
-        assertEquals(-26f, clampFolderDragOffset(-80f, 52f, hasSelectedAbove = false, hasSelectedBelow = false), 0.001f)
+    fun dragSwapDirectionFollowsHalfRowThresholdWithinSelection() {
+        // row 100px -> threshold 52px, mirroring ChannelOrderBody's 0.52 factor
+        assertEquals(0, folderDragSwapDirection(0f, 1, 4, 100f))
+        assertEquals(0, folderDragSwapDirection(52f, 1, 4, 100f))
+        assertEquals(1, folderDragSwapDirection(53f, 1, 4, 100f))
+        assertEquals(0, folderDragSwapDirection(-52f, 1, 4, 100f))
+        assertEquals(-1, folderDragSwapDirection(-53f, 1, 4, 100f))
+        // segment boundaries: never swap out of the selection
+        assertEquals(0, folderDragSwapDirection(-500f, 0, 4, 100f))
+        assertEquals(0, folderDragSwapDirection(500f, 3, 4, 100f))
+        // degenerate inputs
+        assertEquals(0, folderDragSwapDirection(500f, 1, 4, 0f))
+        assertEquals(0, folderDragSwapDirection(500f, 1, 1, 100f))
+        assertEquals(0, folderDragSwapDirection(500f, -1, 4, 100f))
     }
 
     @Test
-    fun dragEdgeAutoScrollStepsOnlyTowardMoreSelectedItems() {
-        val up = folderDragEdgeScrollStep(10f, 220f, 64f, 22f, hasSelectedAbove = true, hasSelectedBelow = true)
-        assertEquals(-22f * (0.3f + 0.7f * (54f / 64f)), up, 0.01f)
-        assertEquals(0f, folderDragEdgeScrollStep(10f, 220f, 64f, 22f, hasSelectedAbove = false, hasSelectedBelow = true), 0.001f)
-        val down = folderDragEdgeScrollStep(210f, 220f, 64f, 22f, hasSelectedAbove = true, hasSelectedBelow = true)
-        assertEquals(22f * (0.3f + 0.7f * (54f / 64f)), down, 0.01f)
-        assertEquals(0f, folderDragEdgeScrollStep(210f, 220f, 64f, 22f, hasSelectedAbove = true, hasSelectedBelow = false), 0.001f)
-        assertEquals(0f, folderDragEdgeScrollStep(110f, 220f, 64f, 22f, true, true), 0.001f)
-        assertEquals(-22f, folderDragEdgeScrollStep(-50f, 220f, 64f, 22f, true, true), 0.01f)
-        assertEquals(22f, folderDragEdgeScrollStep(300f, 220f, 64f, 22f, true, true), 0.01f)
-        assertEquals(0f, folderDragEdgeScrollStep(10f, 0f, 64f, 22f, true, true), 0.001f)
+    fun singleDragEventSwapsAtMostOnceEvenForHugeDelta() {
+        // Mirrors onFolderDragDelta for one event: accumulate, swap once, compensate one row.
+        val state = HomeFolderSourceSelection(listOf("a", "b", "c", "d"), listOf("a"), emptyList())
+        var offset = 1000f
+        val dir = folderDragSwapDirection(offset, 0, 4, 100f)
+        assertEquals(1, dir)
+        offset -= dir * 100f
+        val moved = moveHomeFolderSourceSelectionToTarget(state, "a", "b", afterTarget = true)
+        assertEquals(listOf("b", "a", "c", "d"), moved.selectedKeys)
+        // The remaining 900px stays as visual offset only; no second swap happens
+        // without another drag event (a stationary finger sends none).
+        assertEquals(900f, offset, 0.001f)
     }
 
     @Test
-    fun dragStartPointerYFromRowLocalAbsolutePosition() {
-        // Detector sits on the row outside its graphics layer: row-local Y + slot top
-        // is the finger's viewport Y. Slot 100, finger 26 into the row -> 126.
-        assertEquals(126f, folderDragPointerViewportY(100f, 26f), 0.001f)
-        // Finger already above the row when the drag activates: past the viewport top.
-        assertEquals(-40f, folderDragPointerViewportY(100f, -140f), 0.001f)
+    fun accumulatedSmallDragDeltasSwapOncePerRowCrossed() {
+        // Finger moving in small events (row 100px, threshold 52px): one swap after
+        // crossing half a row with one-row compensation; moving back swaps back;
+        // at the segment top further upward travel never swaps out of the selection.
+        var offset = 0f
+        fun dragEvent(state: HomeFolderSourceSelection, key: String, dy: Float): HomeFolderSourceSelection {
+            offset += dy
+            val idx = state.selectedKeys.indexOf(key)
+            val dir = folderDragSwapDirection(offset, idx, state.selectedKeys.size, 100f)
+            if (dir == 0) return state
+            offset -= dir * 100f
+            return moveHomeFolderSourceSelectionToTarget(state, key, state.selectedKeys[idx + dir], afterTarget = dir > 0)
+        }
+        var state = HomeFolderSourceSelection(listOf("a", "b", "c", "d"), listOf("a"), emptyList())
+        repeat(3) { state = dragEvent(state, "a", 20f) } // 60px crosses 52 -> one swap, offset -40
+        assertEquals(listOf("b", "a", "c", "d"), state.selectedKeys)
+        assertEquals(-40f, offset, 0.001f)
+        repeat(3) { state = dragEvent(state, "a", 20f) } // back to +20: no further swap
+        assertEquals(listOf("b", "a", "c", "d"), state.selectedKeys)
+        state = dragEvent(state, "a", -80f) // offset -60 crosses upward -> swap back once, offset 40
+        assertEquals(listOf("a", "b", "c", "d"), state.selectedKeys)
+        state = dragEvent(state, "a", -500f) // at the top: direction stays 0
+        assertEquals(listOf("a", "b", "c", "d"), state.selectedKeys)
     }
 
-    @Test
-    fun dragFingerViewportYStaysPutWhenSlotMovesUnderStationaryFinger() {
-        // Real-device failure (1.0.65-1.0.69): detector deltas were accumulated in
-        // handle-local space while the row translated with the finger and the list
-        // swapped/scrolled, so the accumulated finger Y drifted to the viewport ends
-        // and the edge loop ran away. Absolute conversion cannot drift: a stationary
-        // finger keeps one viewport Y no matter where its slot moves.
-        // Finger at viewport 160. Slot at 100 -> row-local 60.
-        assertEquals(160f, folderDragPointerViewportY(100f, 60f), 0.001f)
-        // After swapping down one 52px row the slot top is 152; the same finger is
-        // now at row-local 8, still viewport 160, and the derived offset compensates
-        // exactly (-18) so the visual top stays at 134.
-        assertEquals(160f, folderDragPointerViewportY(152f, 8f), 0.001f)
-        assertEquals(-18f, folderDragDerivedOffset(100f, 126f, 160f, 152f), 0.001f)
-        // Held in the middle of a 300px viewport: no edge step, nothing self-scrolls.
-        assertEquals(0f, folderDragEdgeScrollStep(160f, 300f, 64f, 22f, true, true), 0.001f)
-        // Dragged above the viewport (row-local -264 at slot 160 -> viewport -104):
-        // max upward step while beyond the top, drag state itself is not ended.
-        assertEquals(-104f, folderDragPointerViewportY(160f, -264f), 0.001f)
-        assertEquals(-22f, folderDragEdgeScrollStep(-104f, 300f, 64f, 22f, true, true), 0.01f)
-    }
-
-    @Test
-    fun dragDerivedOffsetCompensatesSwapAndScrollWithoutAccumulating() {
-        // drag started slotTop 100 finger 126; finger now 160 -> visual top 134, offset 34
-        assertEquals(34f, folderDragDerivedOffset(100f, 126f, 160f, 100f), 0.001f)
-        // after swapping down one 52px row the slot top is 152; offset compensates to -18, visual stays 134
-        assertEquals(-18f, folderDragDerivedOffset(100f, 126f, 160f, 152f), 0.001f)
-        // after the list auto-scrolled down 20px the slot top is 132; offset 2, visual still 134
-        assertEquals(2f, folderDragDerivedOffset(100f, 126f, 160f, 132f), 0.001f)
-        // finger stationary (160) and slot moved by scroll: derived visual top never drifts
-        assertEquals(134f, 132f + folderDragDerivedOffset(100f, 126f, 160f, 132f), 0.001f)
-    }
-
-    @Test
-    fun dragEdgeAutoScrollFollowsFingerPositionOnly() {
-        // finger beyond the top of the viewport: max upward step, drag state itself is not ended
-        assertEquals(-22f, folderDragEdgeScrollStep(-80f, 220f, 64f, 22f, true, true), 0.01f)
-        // finger in the middle: no scrolling even though a row visual could sit at an edge
-        assertEquals(0f, folderDragEdgeScrollStep(110f, 220f, 64f, 22f, true, true), 0.001f)
-        // finger beyond the bottom: max downward step only while the finger stays there
-        assertEquals(22f, folderDragEdgeScrollStep(300f, 220f, 64f, 22f, true, true), 0.01f)
-    }
 }

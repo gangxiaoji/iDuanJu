@@ -17,8 +17,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.border
@@ -124,11 +125,8 @@ import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 「筛选」 and the channel chevron open the same 频道 sheet. */
@@ -1259,62 +1257,29 @@ internal fun FolderMemberStrip(
     }
 }
 
-/** Drag offset clamp at the selected-segment ends: follow at most half a row past the end. */
-internal fun clampFolderDragOffset(
-    offset: Float,
-    itemSizePx: Float,
-    hasSelectedAbove: Boolean,
-    hasSelectedBelow: Boolean,
-): Float {
-    val min = if (hasSelectedAbove) Float.NEGATIVE_INFINITY else -itemSizePx * 0.5f
-    val max = if (hasSelectedBelow) Float.POSITIVE_INFINITY else itemSizePx * 0.5f
-    return offset.coerceIn(min, max)
-}
-
-/** Signed edge auto-scroll step driven by the FINGER position in the viewport; 0 when the
- * finger is centred or no selected item lies beyond. The dragged row's own visual offset
- * never triggers scrolling, and a finger past the viewport edge keeps the max step. */
-internal fun folderDragEdgeScrollStep(
-    visualCentrePx: Float,
-    viewportHeightPx: Float,
-    edgePx: Float,
-    maxStepPx: Float,
-    hasSelectedAbove: Boolean,
-    hasSelectedBelow: Boolean,
-): Float {
-    if (viewportHeightPx <= 0f || edgePx <= 0f || maxStepPx <= 0f) return 0f
-    if (hasSelectedAbove && visualCentrePx < edgePx) {
-        val f = ((edgePx - visualCentrePx) / edgePx).coerceIn(0f, 1f)
-        return -maxStepPx * (0.3f + 0.7f * f)
+/** Swap decision for the folder drag, ported from ChannelOrderBody's onDragDelta
+ * (首页顶栏顺序， real-device proven): the accumulated drag offset crosses half the
+ * dragged row's height towards an adjacent selected row. Returns +1 (swap down),
+ * -1 (swap up) or 0. At most one step per call, so a single drag event can never run
+ * away to the top/bottom; a stationary finger produces no drag events at all, so
+ * nothing swaps on its own. There is deliberately no auto-scroll loop here — the
+ * channel list has none either, and the 1.0.67–1.0.70 loops that derived finger
+ * position from layout slots / accumulated deltas outside the translated layer are
+ * what self-drove to the ends on a real phone. */
+internal fun folderDragSwapDirection(
+    dragOffsetY: Float,
+    currentIndex: Int,
+    selectedSize: Int,
+    rowHeightPx: Float,
+): Int {
+    if (rowHeightPx <= 0f || currentIndex < 0 || selectedSize < 2) return 0
+    val threshold = rowHeightPx * 0.52f
+    return when {
+        dragOffsetY > threshold && currentIndex + 1 < selectedSize -> 1
+        dragOffsetY < -threshold && currentIndex - 1 >= 0 -> -1
+        else -> 0
     }
-    if (hasSelectedBelow && visualCentrePx > viewportHeightPx - edgePx) {
-        val f = ((visualCentrePx - (viewportHeightPx - edgePx)) / edgePx).coerceIn(0f, 1f)
-        return maxStepPx * (0.3f + 0.7f * f)
-    }
-    return 0f
 }
-
-/** Finger Y in list-viewport coordinates from the row-local absolute position. The drag
- * detector sits OUTSIDE the dragged row's graphicsLayer, so its local space is the row's
- * untranslated layout space; adding the row's current slot top gives the finger's viewport
- * Y on every event. Swaps and auto-scroll move the slot, never the finger, so this value
- * only changes when the finger itself moves. (1.0.65-1.0.69 accumulated detector deltas in
- * handle-local space while the translated row and the scrolling list kept shifting that
- * space, so the accumulated finger Y drifted to the viewport ends and the edge loop ran
- * away to the top/bottom on a real phone.) */
-internal fun folderDragPointerViewportY(
-    slotTopPx: Float,
-    rowLocalPointerYPx: Float,
-): Float = slotTopPx + rowLocalPointerYPx
-
-/** Dragged-row offset derived from finger travel, so swaps and auto-scroll compensate exactly
- * instead of accumulating. */
-internal fun folderDragDerivedOffset(
-    startSlotTopPx: Float,
-    startPointerYPx: Float,
-    pointerYPx: Float,
-    currentSlotTopPx: Float,
-): Float = startSlotTopPx + (pointerYPx - startPointerYPx) - currentSlotTopPx
 
 @Composable
 internal fun HomeFolderEditorDialog(
@@ -1354,108 +1319,38 @@ internal fun HomeFolderEditorDialog(
 
     var draggingFolderKey by remember { mutableStateOf<String?>(null) }
     var folderDragOffsetY by remember { mutableFloatStateOf(0f) }
-    var folderDragPointerY by remember { mutableFloatStateOf(0f) }
-    var folderDragStartPointerY by remember { mutableFloatStateOf(0f) }
-    var folderDragStartSlotTop by remember { mutableFloatStateOf(0f) }
-    val folderListState = rememberLazyListState()
-    val folderDragScope = rememberCoroutineScope()
-    var folderAutoScrollJob by remember { mutableStateOf<Job?>(null) }
+    var folderDragRowHeightPx by remember { mutableFloatStateOf(0f) }
     val folderHaptic = LocalHapticFeedback.current
-    val folderEdgePx = with(LocalDensity.current) { 64.dp.toPx() }
-    val folderMaxScrollStepPx = with(LocalDensity.current) { 22.dp.toPx() }
     val folderDragHandleZonePx = with(LocalDensity.current) { 48.dp.toPx() }
+    val folderDefaultRowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
     val latestFiltered by rememberUpdatedState(filtered)
     val latestSourceSelection by rememberUpdatedState(sourceSelection)
     val latestPendingMovePlan by rememberUpdatedState(pendingMovePlan)
 
-    fun folderDragHasSelectedBeyond(key: String): Pair<Boolean, Boolean> {
-        val display = latestFiltered
-        val idx = display.indexOfFirst { it.key == key }
-        if (idx < 0) return false to false
-        val selectedNow = latestSourceSelection.selectedKeys.toSet()
-        return display.take(idx).any { it.key in selectedNow } to
-            display.drop(idx + 1).any { it.key in selectedNow }
-    }
-
-    fun applyFolderDragSwapStep(key: String) {
+    // Ported from ChannelOrderBody.onDragDelta (首页顶栏顺序， real-device proven):
+    // accumulate the detector's dragAmount.y inside the translated layer, swap with the
+    // adjacent displayed selected row once the accumulated offset passes half the dragged
+    // row's height, then compensate by exactly one row height. Called ONLY from onDrag
+    // events — a stationary finger sends none, so nothing swaps or scrolls on its own,
+    // and one event swaps at most one row.
+    fun onFolderDragDelta(key: String, dy: Float) {
         if (latestPendingMovePlan != null || draggingFolderKey != key) return
-        val info = folderListState.layoutInfo
-        val dragged = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return
-        val selectedNow = latestSourceSelection.selectedKeys.toSet()
-        val visibleSelected = info.visibleItemsInfo.filter {
-            (it.key as? String)?.let { k -> k in selectedNow } == true && it.key != key
-        }
-        val (hasAbove0, hasBelow0) = folderDragHasSelectedBeyond(key)
-        folderDragOffsetY = clampFolderDragOffset(
-            folderDragDerivedOffset(folderDragStartSlotTop, folderDragStartPointerY, folderDragPointerY, dragged.offset.toFloat()),
-            dragged.size.toFloat(), hasAbove0, hasBelow0,
-        )
-        val visualTop = dragged.offset + folderDragOffsetY
-        val below = visibleSelected.filter { it.offset > dragged.offset }.minByOrNull { it.offset }
-        val above = visibleSelected.filter { it.offset < dragged.offset }.maxByOrNull { it.offset }
-        if (below != null && visualTop + dragged.size > below.offset + below.size / 2f) {
-            val belowKey = below.key as? String
-            if (belowKey != null) {
-                val reordered = moveHomeFolderSourceSelectionToTarget(latestSourceSelection, key, belowKey, afterTarget = true)
-                if (reordered != latestSourceSelection) {
-                    sourceSelection = reordered
-                    moveSaveMessage = null
-                    folderDragOffsetY -= below.size.toFloat()
-                    folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    return
-                }
-            }
-        }
-        if (above != null && visualTop < above.offset + above.size / 2f) {
-            val aboveKey = above.key as? String
-            if (aboveKey != null) {
-                val reordered = moveHomeFolderSourceSelectionToTarget(latestSourceSelection, key, aboveKey, afterTarget = false)
-                if (reordered != latestSourceSelection) {
-                    sourceSelection = reordered
-                    moveSaveMessage = null
-                    folderDragOffsetY += above.size.toFloat()
-                    folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    return
-                }
-            }
-        }
-        val (hasAbove, hasBelow) = folderDragHasSelectedBeyond(key)
-        folderDragOffsetY = clampFolderDragOffset(folderDragOffsetY, dragged.size.toFloat(), hasAbove, hasBelow)
-    }
-
-    fun onFolderDragPointer(key: String, rowLocalPointerY: Float) {
-        if (latestPendingMovePlan != null || draggingFolderKey != key) return
-        // Absolute row-local position from the detector outside the dragged row's graphics
-        // layer, converted with the row's CURRENT slot top. A stationary finger keeps the
-        // same viewport Y even while swaps/auto-scroll move the slot underneath it.
-        val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return
-        folderDragPointerY = folderDragPointerViewportY(dragged.offset.toFloat(), rowLocalPointerY)
-        applyFolderDragSwapStep(key)
-    }
-
-    fun startFolderAutoScroll(key: String) {
-        folderAutoScrollJob?.cancel()
-        folderAutoScrollJob = folderDragScope.launch {
-            while (draggingFolderKey == key) {
-                applyFolderDragSwapStep(key)
-                val info = folderListState.layoutInfo
-                val dragged = info.visibleItemsInfo.firstOrNull { it.key == key }
-                if (dragged != null && info.viewportSize.height > 0) {
-                    val (hasAbove, hasBelow) = folderDragHasSelectedBeyond(key)
-                    val step = folderDragEdgeScrollStep(
-                        visualCentrePx = folderDragPointerY,
-                        viewportHeightPx = info.viewportSize.height.toFloat(),
-                        edgePx = folderEdgePx,
-                        maxStepPx = folderMaxScrollStepPx,
-                        hasSelectedAbove = hasAbove,
-                        hasSelectedBelow = hasBelow,
-                    )
-                    if (step != 0f) {
-                        folderListState.scrollBy(step)
-                        applyFolderDragSwapStep(key)
-                    }
-                }
-                delay(16)
+        folderDragOffsetY += dy
+        val displaySelected = latestFiltered.filter { it.key in latestSourceSelection.selectedKeys }
+        val idx = displaySelected.indexOfFirst { it.key == key }
+        if (idx < 0) return
+        val rowHeightPx = folderDragRowHeightPx.takeIf { it > 0f } ?: folderDefaultRowHeightPx
+        val direction = folderDragSwapDirection(folderDragOffsetY, idx, displaySelected.size, rowHeightPx)
+        if (direction != 0) {
+            val neighborKey = displaySelected[idx + direction].key
+            val reordered = moveHomeFolderSourceSelectionToTarget(
+                latestSourceSelection, key, neighborKey, afterTarget = direction > 0,
+            )
+            if (reordered != latestSourceSelection) {
+                sourceSelection = reordered
+                moveSaveMessage = null
+                folderDragOffsetY -= direction * rowHeightPx
+                folderHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
     }
@@ -1464,19 +1359,13 @@ internal fun HomeFolderEditorDialog(
         if (draggingFolderKey == key) {
             draggingFolderKey = null
             folderDragOffsetY = 0f
-            folderDragPointerY = 0f
-            folderDragStartPointerY = 0f
-            folderDragStartSlotTop = 0f
         }
-        folderAutoScrollJob?.cancel()
-        folderAutoScrollJob = null
     }
 
     DisposableEffect(Unit) {
         onDispose {
             draggingFolderKey = null
             folderDragOffsetY = 0f
-            folderAutoScrollJob?.cancel()
         }
     }
 
@@ -1566,8 +1455,8 @@ internal fun HomeFolderEditorDialog(
             Text("已选在最上面，可点 ↑↓、点置顶，或长按右侧 ≡ 后拖动调整顺序", color = c.secondary, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
-        LazyColumn(state = folderListState, modifier = Modifier.heightIn(max = 220.dp).fillMaxWidth()) {
-            items(unlistedKeys, key = { "unlisted:$it" }) { key ->
+        Column(Modifier.heightIn(max = 220.dp).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            unlistedKeys.forEach { key ->
                 val previouslyConfirmed = key in confirmedKeys
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -1589,49 +1478,13 @@ internal fun HomeFolderEditorDialog(
                     }.padding(8.dp), color = c.accent, fontSize = 12.sp)
                 }
             }
-            items(filtered, key = { it.key }) { item ->
+            filtered.forEach { item ->
+                key(item.key) {
                 val checked = item.key in selectedKeys
                 val isDraggingFolder = draggingFolderKey == item.key
                 Row(
                     Modifier.fillMaxWidth()
                         .zIndex(if (isDraggingFolder) 10f else 0f)
-                        .pointerInput(item.key) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { startOffset ->
-                                    // Only the right-hand handle zone starts a drag; long
-                                    // presses on pin/arrows/label keep their tap behaviour.
-                                    // This detector is OUTSIDE the row's graphicsLayer, so
-                                    // startOffset/change positions are in the row's static
-                                    // layout space and never polluted by the row following
-                                    // the finger, swaps or list auto-scroll.
-                                    if (latestPendingMovePlan == null &&
-                                        startOffset.x >= this@pointerInput.size.width - folderDragHandleZonePx &&
-                                        item.key in latestSourceSelection.selectedKeys
-                                    ) {
-                                        draggingFolderKey = item.key
-                                        folderDragOffsetY = 0f
-                                        val dragged = folderListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.key }
-                                        if (dragged != null) {
-                                            folderDragStartSlotTop = dragged.offset.toFloat()
-                                            folderDragStartPointerY = folderDragPointerViewportY(
-                                                dragged.offset.toFloat(), startOffset.y,
-                                            )
-                                            folderDragPointerY = folderDragStartPointerY
-                                        }
-                                        folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        startFolderAutoScroll(item.key)
-                                    }
-                                },
-                                onDrag = { change, _ ->
-                                    if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
-                                        change.consume()
-                                        onFolderDragPointer(item.key, change.position.y)
-                                    }
-                                },
-                                onDragEnd = { endFolderDrag(item.key) },
-                                onDragCancel = { endFolderDrag(item.key) },
-                            )
-                        }
                         .graphicsLayer {
                             translationY = if (isDraggingFolder) folderDragOffsetY else 0f
                             scaleX = if (isDraggingFolder) 1.02f else 1f
@@ -1642,6 +1495,35 @@ internal fun HomeFolderEditorDialog(
                                 .background(c.card).border(1.5.dp, c.accent, RoundedCornerShape(8.dp))
                             else Modifier,
                         )
+                        // Same placement as ChannelOrderBody: the detector sits INSIDE the
+                        // graphicsLayer that follows the finger, so dragAmount.y is the
+                        // finger's true movement and accumulating it cannot drift/snowball.
+                        .pointerInput(item.key) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    // Only the right-hand handle zone starts a drag; long
+                                    // presses on pin/arrows/label keep their tap behaviour.
+                                    if (latestPendingMovePlan == null &&
+                                        startOffset.x >= this@pointerInput.size.width - folderDragHandleZonePx &&
+                                        item.key in latestSourceSelection.selectedKeys
+                                    ) {
+                                        draggingFolderKey = item.key
+                                        folderDragOffsetY = 0f
+                                        folderDragRowHeightPx = size.height.toFloat().takeIf { it > 0f }
+                                            ?: folderDefaultRowHeightPx
+                                        folderHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    if (latestPendingMovePlan == null && draggingFolderKey == item.key) {
+                                        change.consume()
+                                        onFolderDragDelta(item.key, dragAmount.y)
+                                    }
+                                },
+                                onDragEnd = { endFolderDrag(item.key) },
+                                onDragCancel = { endFolderDrag(item.key) },
+                            )
+                        }
                         .clickable(enabled = pendingMovePlan == null && !isDraggingFolder) {
                             sourceSelection = toggleHomeFolderSourceSelection(sourceSelection, item.key)
                             moveSaveMessage = null
@@ -1690,6 +1572,7 @@ internal fun HomeFolderEditorDialog(
                             )
                         }
                     }
+                }
                 }
             }
         }
