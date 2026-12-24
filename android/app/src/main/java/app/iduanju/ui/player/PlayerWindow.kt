@@ -270,6 +270,10 @@ private const val HINT_PIP_UNSUPPORTED = "当前设备不支持画中画"
 internal fun shouldAutoEnterPip(autoPipEnabled: Boolean, isPlaying: Boolean, playbackWanted: Boolean): Boolean =
     autoPipEnabled && (isPlaying || playbackWanted)
 
+/** 播放意愿本身：意图还在、没有错误、没播完。取流解析阶段（还没就绪）同样算意愿在内。 */
+internal fun pipIntentWanted(intentAlive: Boolean, hasError: Boolean, ended: Boolean, stateEnded: Boolean): Boolean =
+    intentAlive && !hasError && !ended && !stateEnded
+
 /**
  * 非全屏内嵌进画中画只显示播放器本身：已进画中画且内嵌播放器在场时，详情页收起
  * 标题／操作／正文与浮动栏，退出画中画原样恢复（滚动位置由既有滚动状态保留）。
@@ -279,6 +283,11 @@ internal fun inlinePipOnly(inPip: Boolean, inlinePlayerPresent: Boolean): Boolea
 
 internal class PlayerPip(private val ctx: Context, private val activity: Activity?, private val session: PlayerSession, private val ui: PlayerUi) {
 
+    /** 当前播放器认领的回桌面回调；界面每次回到前台时由调用方重新认领，防导航过渡把它清掉。 */
+    @Volatile private var leaveCallback: (() -> Unit)? = null
+
+    fun reclaim() { leaveCallback?.let { PipHost.onUserLeaveHint = it } }
+
     fun enter() {
         val act = activity ?: return
         // 画中画是 API 26 的能力，更低版本直接视为不支持
@@ -287,7 +296,15 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
         ui.panel = null
         ui.channelDrawer = false
         ui.showChrome = false
-        runCatching { act.enterPictureInPictureMode(params()) }.onFailure { session.hint = "无法开启画中画" }
+        val attempt = runCatching { act.enterPictureInPictureMode(params()) }
+        attempt.onFailure {
+            session.hint = "无法开启画中画"
+            PlayerPrefs.recordPipAttempt(ctx, "进入失败（异常）：${session.pipSnapshot()}")
+        }
+        if (attempt.isSuccess && !attempt.getOrDefault(false)) {
+            session.hint = "无法开启画中画"
+            PlayerPrefs.recordPipAttempt(ctx, "进入失败（系统未接受）：${session.pipSnapshot()}")
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -315,11 +332,19 @@ internal class PlayerPip(private val ctx: Context, private val activity: Activit
         // 回桌面回调清掉（继续观看入口切换时 PipHost 被清掉就永远没人触发自动画中画）。
         val leave = remember(session, activity) {
             val l: () -> Unit = {
-                if (shouldAutoEnterPip(PlayerPrefs.getAutoPip(ctx), session.player.isPlaying, session.autoPipWanted)) enter()
+                val enabled = PlayerPrefs.getAutoPip(ctx)
+                val playingNow = session.player.isPlaying
+                val wanted = session.autoPipWanted
+                if (shouldAutoEnterPip(enabled, playingNow, wanted)) {
+                    PlayerPrefs.recordPipAttempt(ctx, "已触发进入：${session.pipSnapshot()}")
+                    enter()
+                } else {
+                    PlayerPrefs.recordPipAttempt(ctx, "未自动进入：开关=$enabled 播放中=$playingNow 意愿=$wanted ${session.pipSnapshot()}")
+                }
             }
             l
         }
-        SideEffect { PipHost.onUserLeaveHint = leave }
+        SideEffect { leaveCallback = leave; PipHost.onUserLeaveHint = leave }
         DisposableEffect(session, activity, leave) {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {

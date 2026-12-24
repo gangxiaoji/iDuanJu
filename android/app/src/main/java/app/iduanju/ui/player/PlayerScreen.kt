@@ -168,7 +168,7 @@ private fun PlayerContent(
                         session.pauseForBackground()
                     }
                 }
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> session.syncPlayingState()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> { pip.reclaim(); session.syncPlayingState() }
                 else -> Unit
             }
         }

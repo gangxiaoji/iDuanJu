@@ -284,6 +284,9 @@ object PlayerPrefs {
     /** 回到桌面时自动开启画中画。默认开：这是内嵌播放器改版前已有行为，新开关只在老板关掉时停用。 */
     fun getAutoPip(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_pip", true)
     fun setAutoPip(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("auto_pip", on).apply()
+    /** 上次回桌面自动画中画的尝试结果，只给播放设置里的一行记录看。 */
+    fun recordPipAttempt(ctx: Context, text: String) = prefs(ctx).edit().putString("pip_last_attempt", text).apply()
+    fun getPipAttempt(ctx: Context): String? = prefs(ctx).getString("pip_last_attempt", null)
     fun getDanmaku(ctx: Context): Boolean = prefs(ctx).getBoolean("danmaku_on", true)
     fun setDanmaku(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("danmaku_on", on).apply()
     fun getAmbientMode(ctx: Context): Boolean = getAmbientLevel(ctx) > 0

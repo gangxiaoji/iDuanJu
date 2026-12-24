@@ -76,6 +76,7 @@ fun SourcesScreen(onBack: () -> Unit) {
     var autoContinueNextDrama by remember { mutableStateOf(PlayerPrefs.getAutoContinueNextDrama(ctx)) }
     var backgroundPlay by remember { mutableStateOf(PlayerPrefs.getBackgroundPlay(ctx)) }
     var autoPip by remember { mutableStateOf(PlayerPrefs.getAutoPip(ctx)) }
+    val pipAttempt = remember { mutableStateOf(PlayerPrefs.getPipAttempt(ctx)) }
     var danmakuOn by remember { mutableStateOf(PlayerPrefs.getDanmaku(ctx)) }
     var message by remember { mutableStateOf<String?>(null) }
     var renamingBottomTabKey by remember { mutableStateOf<String?>(null) }
@@ -244,6 +245,14 @@ fun SourcesScreen(onBack: () -> Unit) {
             SwitchRow("回桌面自动画中画", ProfileIcons.play, "播放中回到手机桌面时自动开启画中画；全屏里手动点画中画不受此开关影响", autoPip) {
                 autoPip = it
                 PlayerPrefs.setAutoPip(ctx, it)
+            }
+            pipAttempt.value?.let { attempt ->
+                Text(
+                    "上次回桌面记录：$attempt",
+                    color = c.secondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 10.dp),
+                )
             }
             RowDivider()
             SwitchRow("去广告", ProfileIcons.adblock, "去掉 HLS 片源里插播的广告片段（adjump、异域名短片段、重复片段）", adStrip) {

@@ -1308,11 +1308,16 @@ class PlayerSession internal constructor(
     }
 
     /**
-     * 回桌面自动画中画的播放意愿：媒体已就绪、自动播意图还在（手动暂停／后台暂停／音乐接管／定时
-     * 关闭都会清掉它）、没有错误也没播完。续播跳转与缓冲时 isPlaying 可能为假，但意愿仍在。
+     * 回桌面自动画中画的播放意愿：自动播意图还在（手动暂停／后台暂停／音乐接管／定时关闭会清掉它）、
+     * 没有错误也没播完。不要求媒体已就绪：从「继续观看」点进来还在取流解析（mediaReady 为假）时回桌面，
+     * 同样应当自动进画中画，取流继续在画中画里完成；续播跳转与缓冲时 isPlaying 为假也同理。
      */
     internal val autoPipWanted: Boolean
-        get() = mediaReady && autoplayIntent && error == null && !ended && player.playbackState != Player.STATE_ENDED
+        get() = pipIntentWanted(autoplayIntent, error != null, ended, player.playbackState == Player.STATE_ENDED)
+
+    /** 画中画尝试诊断快照（给播放设置里的上次记录看，不进聊天）。 */
+    internal fun pipSnapshot(): String =
+        "播=${player.isPlaying} 意愿=$autoplayIntent 就绪=$mediaReady 错=${error != null} 详=${detail != null} 态=${player.playbackState}"
 
     /** Background pause (screen covered, not PiP): stops playback and clears the autoplay intent. */
     internal fun pauseForBackground() {
