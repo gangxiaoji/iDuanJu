@@ -510,6 +510,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             horizontalPadding = 24.dp,
                         )
                         if (!pipOnly) {
+                        DetailTagsRow(dd, inset = 24.dp)
+                        DetailActorsRow(dd, activeSid, inset = 24.dp)
                         if (dd.relatedSeries.size > 1) {
                             SeasonRow(dd.relatedSeries, activeSid, switchSeason, inset = 24.dp)
                         }
@@ -780,8 +782,9 @@ private fun PrimaryPlayButton(
     onClick: () -> Unit,
 ) {
     val c = IdjThemeColors
-    val bg = if (c.dark) Color.White else Color(0xFF14171F)
-    val fg = if (c.dark) Color(0xFF111317) else Color.White
+    // Phase 2: primary action joins the phase-1 unified teal tokens in both themes.
+    val bg = c.accent
+    val fg = c.onAccent
     Box(
         modifier
             .height(height)
@@ -798,7 +801,7 @@ private fun PrimaryPlayButton(
             Text(title, color = fg, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (resumeFraction > 0.02f) {
-            val barColor = c.accent
+            val barColor = fg
             Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.5.dp).background(barColor.copy(alpha = 0.24f)),
             ) {
@@ -837,6 +840,21 @@ private fun DetailInlineHero(
     val displayTitle = d?.title?.takeIf { it.isNotEmpty() } ?: titleHint
     val topModifier = if (topInset) Modifier.statusBarsPadding().padding(top = 56.dp) else Modifier
 
+    Box(Modifier.fillMaxWidth().then(if (pipOnly) Modifier.fillMaxSize() else Modifier)) {
+        if (!pipOnly && coverUrl.isNotBlank()) {
+            Box(Modifier.fillMaxWidth().height(420.dp).clipToBounds()) {
+                BlurredCover(coverUrl, Modifier.fillMaxSize().scale(1.18f), alpha = if (c.dark) 0.22f else 0.10f)
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to c.bg.copy(alpha = 0.10f),
+                            0.45f to c.bg.copy(alpha = 0.55f),
+                            1f to c.bg,
+                        ),
+                    ),
+                )
+            }
+        }
     Column(
         if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
         else Modifier.fillMaxWidth().then(topModifier).padding(horizontal = horizontalPadding),
@@ -847,14 +865,14 @@ private fun DetailInlineHero(
                     seriesId = sid,
                     startEp = startEp,
                     lineId = lineId,
-                    modifier = if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
+                    modifier = if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(0.7.dp, c.hairline, RoundedCornerShape(14.dp)),
                     onSwitchSeries = onSwitchSeries,
                     onLineIndexChanged = onLineIndexChanged,
                     homeFolderOrigin = homeFolderOrigin,
                 )
             } else {
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Color.Black),
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).border(0.7.dp, c.hairline, RoundedCornerShape(14.dp)).background(Color.Black),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (coverUrl.isNotBlank()) PosterArt(coverUrl, Modifier.fillMaxSize(), corner = 14.dp)
@@ -917,6 +935,7 @@ private fun DetailInlineHero(
                 ShareButton(d.title, 48.dp)
             }
         }
+    }
     }
 }
 
@@ -1036,29 +1055,47 @@ private fun DetailHero(
     }
 }
 
-/** Frameless high-density inline metrics row (replaces orphan 1/3-width Stats card; occupies 0 dp when empty). */
+/** Structured stat items for the detail header: existing plugin fields only (rating/ratingCount/hot/favourites). */
+internal fun detailStatItems(rating: Double, ratingCount: String, hotText: String, favoriteCount: Long): List<Pair<String, String>> = buildList {
+    if (rating > 0) {
+        val v = String.format("%.1f", rating)
+        add("评分" to if (ratingCount.isNotBlank()) "$v · ${DS.spaced(ratingCount)}" else v)
+    }
+    if (hotText.isNotBlank()) add("热度" to DS.spaced(hotText))
+    if (favoriteCount > 0) add("收藏" to DS.count(favoriteCount))
+}
+
+/** Labelled stat chips under the title (occupies 0 dp when the source provides no stats). */
 @Composable
 private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier) {
     val c = IdjThemeColors
-    val hasAny = d.rating > 0 || d.hotText.isNotEmpty() || d.favoriteCount > 0
-    if (!hasAny) return
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (d.rating > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Icon(Icons.Filled.Star, null, Modifier.size(13.dp), tint = c.accentWarm)
-                Text(String.format("%.1f", d.rating), color = c.accentWarm, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    val stats = detailStatItems(d.rating, d.ratingCount, d.hotText, d.favoriteCount.toLong())
+    if (stats.isEmpty()) return
+    Row(
+        modifier.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        stats.forEach { (label, value) ->
+            val isRating = label == "评分"
+            Row(
+                Modifier.height(28.dp).clip(RoundedCornerShape(9.dp))
+                    .background(if (isRating) c.accentSoft else c.glass)
+                    .then(if (isRating) Modifier.border(0.7.dp, c.accentLine, RoundedCornerShape(9.dp)) else Modifier)
+                    .padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (isRating) Icon(Icons.Filled.Star, null, Modifier.size(12.dp), tint = c.accentWarm)
+                Text(label, color = c.secondary, fontSize = 11.5.sp, maxLines = 1)
+                Text(
+                    value,
+                    color = if (isRating) c.accentWarm else c.text,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
-        }
-        if (d.hotText.isNotEmpty()) {
-            if (d.rating > 0) Text("·", color = c.tertiary, fontSize = 12.sp)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Icon(Icons.Filled.LocalFireDepartment, null, Modifier.size(13.dp), tint = c.accentWarm)
-                Text(DS.spaced(d.hotText), color = c.secondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-        if (d.favoriteCount > 0) {
-            if (d.rating > 0 || d.hotText.isNotEmpty()) Text("·", color = c.tertiary, fontSize = 12.sp)
-            Text("${DS.count(d.favoriteCount)} 收藏", color = c.secondary, fontSize = 12.5.sp)
         }
     }
 }
@@ -1296,6 +1333,51 @@ private fun HeroStatChip(text: String) {
     }
 }
 
+/** Tag chips from plugin-provided fields only; shared by the normal body and the tablet-portrait editorial layout. */
+@Composable
+private fun DetailTagsRow(d: HGSeriesDetail, inset: Dp = 20.dp) {
+    val c = IdjThemeColors
+    val uniqueTags = remember(d.tags) { d.tags.distinct().filter { it.isNotBlank() } }
+    if (uniqueTags.isNotEmpty()) {
+        LazyRow(Modifier.padding(top = 14.dp), contentPadding = PaddingValues(horizontal = inset), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(uniqueTags, key = { it }) { t ->
+                Box(Modifier.height(24.dp).clip(RoundedCornerShape(7.dp)).background(c.glass).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+                    Text(t, color = c.secondary, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Actor name chips (only when no cast shelf data); same search route as before. */
+@Composable
+private fun DetailActorsRow(d: HGSeriesDetail, sid: String, inset: Dp = 20.dp) {
+    val c = IdjThemeColors
+    val go = app.iduanju.ui.LocalNavigate.current
+    if (d.cast.isEmpty() && d.actors.isNotEmpty()) {
+        val actors = d.actors.filter { it.isNotBlank() }.distinct()
+        if (actors.isNotEmpty()) {
+            LazyRow(
+                Modifier.padding(top = 10.dp),
+                contentPadding = PaddingValues(horizontal = inset),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                item { Text("主演", color = c.secondary, fontSize = 12.sp) }
+                items(actors, key = { it }) { actorName ->
+                    Box(
+                        Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, c.hairline, CircleShape)
+                            .clickable { go(actorSearchRoute(actorName, sid)) }.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(actorName, color = c.text, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun DetailBody(
     d: HGSeriesDetail,
@@ -1339,38 +1421,8 @@ private fun DetailBody(
     }
 
     // Unified info block: restrained tag line + actor chips + cleanly folding synopsis (no Pill Soup!)
-    val uniqueTags = remember(d.tags) { d.tags.distinct().filter { it.isNotBlank() } }
-    if (uniqueTags.isNotEmpty()) {
-        LazyRow(Modifier.padding(top = 14.dp), contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(uniqueTags, key = { it }) { t ->
-                Box(Modifier.height(24.dp).clip(RoundedCornerShape(7.dp)).background(c.glass).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
-                    Text(t, color = c.secondary, fontSize = 11.5.sp)
-                }
-            }
-        }
-    }
-    if (d.cast.isEmpty() && d.actors.isNotEmpty()) {
-        val actors = d.actors.filter { it.isNotBlank() }.distinct()
-        if (actors.isNotEmpty()) {
-            LazyRow(
-                Modifier.padding(top = 10.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                item { Text("主演", color = c.secondary, fontSize = 12.sp) }
-                items(actors, key = { it }) { actorName ->
-                    Box(
-                        Modifier.height(26.dp).clip(CircleShape).background(c.glass).border(0.6.dp, c.hairline, CircleShape)
-                            .clickable { go(actorSearchRoute(actorName, sid)) }.padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(actorName, color = c.text, fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-            }
-        }
-    }
+    DetailTagsRow(d, inset = 20.dp)
+    DetailActorsRow(d, sid, inset = 20.dp)
     if (d.relatedSeries.size > 1) {
         SeasonRow(d.relatedSeries, sid, onSwitchSeason, inset = 20.dp)
     }
@@ -1807,7 +1859,8 @@ private fun EpisodeSection(
             columns = displayCols,
             current = resume?.episodeIndex,
             textual = textual,
-            modifier = Modifier.padding(horizontal = inset).padding(top = 10.dp),
+            modifier = Modifier.padding(horizontal = inset).padding(top = 12.dp),
+            gap = 10.dp,
         ) { i -> onPlay(sid, eps[i].ep) }
     }
 }

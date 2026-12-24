@@ -293,6 +293,17 @@ private fun PortraitDock(session: PlayerSession, ui: PlayerUi, enabled: Boolean,
     )
 }
 
+/** Visible portrait-dock pill texts (phase 2): short labels so icon-only controls are identifiable at a glance. */
+internal fun portraitSpeedPillText(speedLabel: String): String = "倍速 $speedLabel"
+
+internal fun portraitDanmakuPillText(danmakuCapable: Boolean, danmakuOn: Boolean): String = when {
+    !danmakuCapable -> "弹幕"
+    danmakuOn -> "弹幕开"
+    else -> "弹幕关"
+}
+
+internal fun portraitFullscreenPillText(fullscreen: Boolean): String = if (fullscreen) "退出全屏" else "全屏"
+
 /** Measures the right cluster first so Speed / Danmaku / Fullscreen never clip off narrow screens or large font scales. */
 @Composable
 internal fun PortraitDockRow(
@@ -360,33 +371,63 @@ internal fun PortraitDockRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                speedLabel,
+                portraitSpeedPillText(speedLabel),
                 color = if (speedActive) pc.accent else Color.White,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
                 style = TextStyle(fontFeatureSettings = "tnum"),
             )
         }
-        CircleBtn(
-            icon = Icons.Filled.Subtitles,
-            label = if (danmakuOn) "关闭弹幕" else "开启弹幕",
-            enabled = enabled && danmakuCapable,
-            size = 38.dp,
-            iconSize = 19.dp,
-            tint = if (danmakuCapable && danmakuOn) pc.accent else Color.White,
-            onClick = onDanmaku,
-        )
-        if (canToggleOrientation) {
-            CircleBtn(
-                icon = if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                label = if (fullscreen) "退出全屏" else fullscreenLabel,
-                enabled = enabled,
-                size = 38.dp,
-                iconSize = 21.dp,
-                onClick = onOrientation,
+        val dmActive = danmakuCapable && danmakuOn
+        Row(
+            Modifier.height(36.dp)
+                .graphicsLayer { alpha = if (enabled && danmakuCapable) 1f else 0.4f }
+                .clip(CircleShape)
+                .background(if (dmActive) pc.accentSoft else Color.Black.copy(0.32f))
+                .border(0.7.dp, if (dmActive) pc.accentLine else Color.White.copy(0.14f), CircleShape)
+                .pressClick(0.95f, enabled = enabled && danmakuCapable, label = if (danmakuOn) "关闭弹幕" else "开启弹幕", onClick = onDanmaku)
+                .padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(Icons.Filled.Subtitles, null, tint = if (dmActive) pc.accent else Color.White, modifier = Modifier.size(18.dp))
+            Text(
+                portraitDanmakuPillText(danmakuCapable, danmakuOn),
+                color = if (dmActive) pc.accent else Color.White,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
             )
+        }
+        if (canToggleOrientation) {
+            Row(
+                Modifier.height(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(0.32f))
+                    .border(0.7.dp, Color.White.copy(0.14f), CircleShape)
+                    .pressClick(0.95f, enabled = enabled, label = if (fullscreen) "退出全屏" else fullscreenLabel, onClick = onOrientation)
+                    .padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    if (fullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    null,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    portraitFullscreenPillText(fullscreen),
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

@@ -27,6 +27,17 @@ class PlayerChromeTest {
     }
 
     @Test
+    fun portraitDockPillTextsCarryVisibleLabels() {
+        assertEquals("倍速 1.0×", portraitSpeedPillText("1.0×"))
+        assertEquals("倍速 1.5×", portraitSpeedPillText("1.5×"))
+        assertEquals("弹幕开", portraitDanmakuPillText(danmakuCapable = true, danmakuOn = true))
+        assertEquals("弹幕关", portraitDanmakuPillText(danmakuCapable = true, danmakuOn = false))
+        assertEquals("弹幕", portraitDanmakuPillText(danmakuCapable = false, danmakuOn = false))
+        assertEquals("全屏", portraitFullscreenPillText(fullscreen = false))
+        assertEquals("退出全屏", portraitFullscreenPillText(fullscreen = true))
+    }
+
+    @Test
     fun compactChromeAppliesOnlyToSmallHorizontalInlineWindow() {
         assertEquals(PlayerChromeProfile.CompactInline, playerChromeProfile(true, false, 16f / 9f, 393f, 221f))
         assertEquals(0.82f, PlayerChromeProfile.CompactInline.densityScale)
