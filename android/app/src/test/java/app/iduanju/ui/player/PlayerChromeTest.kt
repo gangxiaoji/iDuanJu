@@ -174,4 +174,71 @@ class PlayerChromeTest {
         assertEquals(1_800_400L, clock.pos)
         assertEquals(null, clock.activeSeekTargetMs(nowMs = 6_500L))
     }
+
+    @Test
+    fun embeddedStageScalesFontWithHeightAndStartsLanesAtTop() {
+        // ~202dp-tall inline stage (16:9 across a phone): the legacy window-relative
+        // top (status bar + top bar, ~76dp) must not survive as the first-lane offset.
+        val legacyTop = danmakuGeometry(
+            containerHeightDp = 202f, requestedLaneTopDp = 76f, bottomLimitDp = 210f,
+            areaFraction = 0.25f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(16f * 202f / 360f, legacyTop.fontSp, 0.05f)
+        assertEquals(202f * 0.25f, legacyTop.laneTopDp, 0.05f)
+        assertTrue(legacyTop.laneTopDp + legacyTop.laneHeightDp / 2f < 202f * 0.35f)
+        assertEquals(2, legacyTop.rows)
+
+        // The embedded caller now passes a stage-relative top: quarter area still
+        // gets multiple rows starting at the top instead of one row mid-screen.
+        val quarter = danmakuGeometry(
+            containerHeightDp = 202f, requestedLaneTopDp = 10f, bottomLimitDp = 210f,
+            areaFraction = 0.25f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(10f, quarter.laneTopDp, 0.05f)
+        assertEquals(16f * 202f / 360f, quarter.fontSp, 0.05f)
+        assertEquals(3, quarter.rows)
+
+        val half = danmakuGeometry(
+            containerHeightDp = 202f, requestedLaneTopDp = 10f, bottomLimitDp = 210f,
+            areaFraction = 0.50f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(6, half.rows)
+        assertTrue(half.rows > quarter.rows)
+    }
+
+    @Test
+    fun fullscreenStagesKeepUserFontAndRequestedTop() {
+        val landscape = danmakuGeometry(
+            containerHeightDp = 393f, requestedLaneTopDp = 16f, bottomLimitDp = 96f,
+            areaFraction = 0.34f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(16f, landscape.fontSp, 0.001f)
+        assertEquals(16f, landscape.laneTopDp, 0.001f)
+        assertEquals(5, landscape.rows)
+
+        val portrait = danmakuGeometry(
+            containerHeightDp = 851f, requestedLaneTopDp = 76f, bottomLimitDp = 210f,
+            areaFraction = 0.34f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(16f, portrait.fontSp, 0.001f)
+        assertEquals(76f, portrait.laneTopDp, 0.001f)
+        assertEquals(10, portrait.rows)
+    }
+
+    @Test
+    fun tinyOrUnknownStageHeightFallsBackSanely() {
+        val tiny = danmakuGeometry(
+            containerHeightDp = 120f, requestedLaneTopDp = 10f, bottomLimitDp = 210f,
+            areaFraction = 0.25f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(8f, tiny.fontSp, 0.001f)
+        assertEquals(2, tiny.rows)
+
+        val unknown = danmakuGeometry(
+            containerHeightDp = 0f, requestedLaneTopDp = 16f, bottomLimitDp = 96f,
+            areaFraction = 0.34f, userFontSp = 16f, avoidSubtitle = true,
+        )
+        assertEquals(16f, unknown.fontSp, 0.001f)
+        assertTrue(unknown.rows >= 1)
+    }
 }

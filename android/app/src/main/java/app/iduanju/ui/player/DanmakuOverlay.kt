@@ -392,18 +392,23 @@ fun DanmakuOverlay(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wPx = with(density) { maxWidth.toPx() }
-        val laneH = fontSp * 1.55f
-        val availableH = (maxHeight - laneTop).value.coerceAtLeast(0f)
-        val subtitleGuard = if (avoidSubtitle) maxOf(maxHeight.value * 0.18f, 72f) else 0f
-        val baseBottom = minOf(bottomLimit.value, maxHeight.value * 0.08f)
-        val bottomReserve = if (avoidSubtitle) maxOf(subtitleGuard, baseBottom) else baseBottom
-        val usableH = (availableH - bottomReserve).coerceAtLeast(laneH)
-        val maxRows = (usableH / laneH).toInt().coerceIn(1, 40)
-        val targetH = (availableH * areaFraction).coerceAtMost(usableH).coerceAtLeast(laneH)
-        val rows = (targetH / laneH).toInt().coerceIn(1, maxRows)
+        // Size from this stage: a short embedded stage scales the font down in proportion
+        // and starts its lanes at the stage top; fullscreen stages keep the user's font.
+        val geometry = danmakuGeometry(
+            containerHeightDp = maxHeight.value,
+            requestedLaneTopDp = laneTop.value,
+            bottomLimitDp = bottomLimit.value,
+            areaFraction = areaFraction,
+            userFontSp = fontSp,
+            avoidSubtitle = avoidSubtitle,
+        )
+        val effectiveFontSp = geometry.fontSp
+        val laneH = geometry.laneHeightDp
+        val effectiveLaneTop = geometry.laneTopDp.dp
+        val rows = geometry.rows
 
-        val placed = remember(prepared, maxWidth, rows, fontSp, duration, likesPriority) {
-            DanmakuLayout.layout(prepared, rows, maxWidth.value, fontSp, duration, likesPriority)
+        val placed = remember(prepared, maxWidth, rows, effectiveFontSp, duration, likesPriority) {
+            DanmakuLayout.layout(prepared, rows, maxWidth.value, effectiveFontSp, duration, likesPriority)
         }
         if (placed.isEmpty() && !previewActive) return@BoxWithConstraints
 
@@ -411,13 +416,13 @@ fun DanmakuOverlay(
             placed.map { runCatching { Color(android.graphics.Color.parseColor(it.item.color)) }.getOrDefault(Color.White) }
         }
         // Cache measured glyph layouts across frames so 60/120 Hz Canvas draws never re-run text shaping.
-        val textLayouts = remember(placed, fontSp) { arrayOfNulls<TextLayoutResult>(placed.size) }
-        val badgeLayouts = remember(placed, fontSp) { arrayOfNulls<TextLayoutResult>(placed.size) }
-        val previewLayouts = remember(fontSp, previewActive) { arrayOfNulls<TextLayoutResult>(PREVIEW_SAMPLES.size) }
+        val textLayouts = remember(placed, effectiveFontSp) { arrayOfNulls<TextLayoutResult>(placed.size) }
+        val badgeLayouts = remember(placed, effectiveFontSp) { arrayOfNulls<TextLayoutResult>(placed.size) }
+        val previewLayouts = remember(effectiveFontSp, previewActive) { arrayOfNulls<TextLayoutResult>(PREVIEW_SAMPLES.size) }
 
-        val normalStyle = remember(fontSp) { TextStyle(fontSize = fontSp.sp, fontWeight = FontWeight.SemiBold) }
-        val boldStyle = remember(fontSp) { TextStyle(fontSize = fontSp.sp, fontWeight = FontWeight.Bold) }
-        val badgeStyle = remember(fontSp) { TextStyle(fontSize = (fontSp * 0.8f).sp, fontWeight = FontWeight.Black) }
+        val normalStyle = remember(effectiveFontSp) { TextStyle(fontSize = effectiveFontSp.sp, fontWeight = FontWeight.SemiBold) }
+        val boldStyle = remember(effectiveFontSp) { TextStyle(fontSize = effectiveFontSp.sp, fontWeight = FontWeight.Bold) }
+        val badgeStyle = remember(effectiveFontSp) { TextStyle(fontSize = (effectiveFontSp * 0.8f).sp, fontWeight = FontWeight.Black) }
         val textShadow = remember(opacity) { Shadow(Color.Black.copy(alpha = 0.85f * opacity), Offset(1f, 1f), 0f) }
         val badgeColor = remember(opacity) { Color(0xFFFFB347).copy(alpha = opacity) }
 
@@ -432,7 +437,7 @@ fun DanmakuOverlay(
         }
 
         Canvas(Modifier.fillMaxSize()) {
-            val laneTopPx = laneTop.toPx()
+            val laneTopPx = effectiveLaneTop.toPx()
             val laneHPx = laneH.dp.toPx()
             val badgeGapPx = 4.dp.toPx()
 

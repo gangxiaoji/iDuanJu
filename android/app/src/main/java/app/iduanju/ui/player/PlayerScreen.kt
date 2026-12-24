@@ -303,7 +303,7 @@ private fun PlayerStage(
                 }
             }
             PlayerSurface(session, ui, enhance, aspect, height, nextDrama, Modifier.fillMaxSize())
-            DanmakuLayer(session, ui, dims, inPip)
+            DanmakuLayer(session, ui, dims, inPip, embedded = inlinePlayer && !inlineFullscreen)
         }
         GestureLayer(session, ui, hud, nextDrama, activity, inPip, dims.landscape, Modifier.fillMaxSize())
         if (inPip) return@BoxWithConstraints
@@ -368,7 +368,7 @@ private fun PlayerStage(
 
 /** Comments: lanes under the top bar / cutout, never into the bottom controls. */
 @Composable
-private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, inPip: Boolean) {
+private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimens, inPip: Boolean, embedded: Boolean = false) {
     val preview = ui.panel == PlayerPanel.Danmaku
     val ep = session.episode
     val rawTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
@@ -379,7 +379,14 @@ private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimen
         player = session.player,
         seriesId = session.seriesId,
         vid = ep?.vid.orEmpty(),
-        laneTop = if (dims.landscape) 16.dp else top + (if (dims.tablet) 60.dp else 48.dp),
+        // Embedded stages already sit below the status bar on the detail page and have no
+        // top bar overlay, so lanes start at the stage top; a window-relative offset here
+        // would push them into the middle of the short stage.
+        laneTop = when {
+            embedded -> 10.dp
+            dims.landscape -> 16.dp
+            else -> top + (if (dims.tablet) 60.dp else 48.dp)
+        },
         bottomLimit = if (dims.landscape) 96.dp else 210.dp,
         previewActive = preview,
         externalUrl = session.danmakuUrl,

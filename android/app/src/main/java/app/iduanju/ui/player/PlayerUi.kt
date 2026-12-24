@@ -77,6 +77,50 @@ internal fun playerChromeProfile(
     heightDp.isFinite() && heightDp > 0f && heightDp <= 360f
 ) PlayerChromeProfile.CompactInline else PlayerChromeProfile.Standard
 
+/** Effective danmaku sizing for one player stage, in dp / sp units (already density-normalised). */
+internal data class DanmakuGeometry(
+    val fontSp: Float,
+    val laneHeightDp: Float,
+    val laneTopDp: Float,
+    val usableHeightDp: Float,
+    val rows: Int,
+)
+
+/**
+ * Size danmaku from the stage that actually shows it.
+ *
+ * A short embedded (inline) stage must not reuse the fullscreen font: scale the user's font
+ * down in proportion to the stage height (360dp reference, never upscale, floored so text
+ * stays readable), and never let a window-relative top offset (status bar + top bar, meant
+ * for a full-screen stage) push the first lane into the middle of a short stage. For stages
+ * at least 360dp tall this returns the user's font and the requested top unchanged, so
+ * fullscreen and TV behaviour is preserved. Pure function of the inputs: switching between
+ * embedded and fullscreen recomputes it from the new stage height.
+ */
+internal fun danmakuGeometry(
+    containerHeightDp: Float,
+    requestedLaneTopDp: Float,
+    bottomLimitDp: Float,
+    areaFraction: Float,
+    userFontSp: Float,
+    avoidSubtitle: Boolean,
+): DanmakuGeometry {
+    val height = if (containerHeightDp.isFinite() && containerHeightDp > 0f) containerHeightDp else 360f
+    val fontSp = (userFontSp.coerceAtLeast(1f) * (height / 360f).coerceIn(0.5f, 1f))
+    val laneH = fontSp * 1.55f
+    val maxTop = maxOf(height * 0.25f, laneH)
+    val laneTop = requestedLaneTopDp.coerceIn(0f, maxTop).coerceAtMost((height - laneH).coerceAtLeast(0f))
+    val availableH = (height - laneTop).coerceAtLeast(0f)
+    val subtitleGuard = if (avoidSubtitle) maxOf(height * 0.18f, minOf(72f, height * 0.30f)) else 0f
+    val baseBottom = minOf(bottomLimitDp, height * 0.08f)
+    val bottomReserve = if (avoidSubtitle) maxOf(subtitleGuard, baseBottom) else baseBottom
+    val usableH = (availableH - bottomReserve).coerceAtLeast(laneH)
+    val maxRows = (usableH / laneH).toInt().coerceIn(1, 40)
+    val targetH = (availableH * areaFraction.coerceIn(0f, 1f)).coerceAtMost(usableH).coerceAtLeast(laneH)
+    val rows = (targetH / laneH).toInt().coerceIn(1, maxRows)
+    return DanmakuGeometry(fontSp = fontSp, laneHeightDp = laneH, laneTopDp = laneTop, usableHeightDp = usableH, rows = rows)
+}
+
 /** A tablet already in sensor landscape has nothing to exit; phones and portrait layouts always expose the toggle. */
 internal fun canTogglePlayerOrientation(tablet: Boolean, landscape: Boolean, manualLandscape: Boolean?): Boolean =
     !(tablet && landscape && manualLandscape != true)
