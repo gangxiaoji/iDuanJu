@@ -137,4 +137,38 @@ class HomeFolderEditorOrderTest {
         assertEquals(22f, folderDragEdgeScrollStep(300f, 220f, 64f, 22f, true, true), 0.01f)
         assertEquals(0f, folderDragEdgeScrollStep(10f, 0f, 64f, 22f, true, true), 0.001f)
     }
+
+    @Test
+    fun dragPointerViewportYIsInvariantUnderSlotMoveAndAutoScroll() {
+        // slotTop 100, size 52, handle 52, finger at handle centre -> 126
+        assertEquals(126f, folderDragPointerViewportY(100f, 52f, 26f, 52f), 0.001f)
+        // list auto-scrolled up 22px: slot moves down 22, finger local Y drops 22 -> same finger Y
+        assertEquals(126f, folderDragPointerViewportY(122f, 52f, 4f, 52f), 0.001f)
+        // swapped one row down: slot +52, finger local Y -52 relative to handle -> same finger Y
+        assertEquals(126f, folderDragPointerViewportY(152f, 52f, -26f, 52f), 0.001f)
+        // finger dragged above the viewport: local Y far negative, finger Y goes past the top
+        assertEquals(-40f, folderDragPointerViewportY(100f, 52f, -140f, 52f), 0.001f)
+    }
+
+    @Test
+    fun dragDerivedOffsetCompensatesSwapAndScrollWithoutAccumulating() {
+        // drag started slotTop 100 finger 126; finger now 160 -> visual top 134, offset 34
+        assertEquals(34f, folderDragDerivedOffset(100f, 126f, 160f, 100f), 0.001f)
+        // after swapping down one 52px row the slot top is 152; offset compensates to -18, visual stays 134
+        assertEquals(-18f, folderDragDerivedOffset(100f, 126f, 160f, 152f), 0.001f)
+        // after the list auto-scrolled down 20px the slot top is 132; offset 2, visual still 134
+        assertEquals(2f, folderDragDerivedOffset(100f, 126f, 160f, 132f), 0.001f)
+        // finger stationary (160) and slot moved by scroll: derived visual top never drifts
+        assertEquals(134f, 132f + folderDragDerivedOffset(100f, 126f, 160f, 132f), 0.001f)
+    }
+
+    @Test
+    fun dragEdgeAutoScrollFollowsFingerPositionOnly() {
+        // finger beyond the top of the viewport: max upward step, drag state itself is not ended
+        assertEquals(-22f, folderDragEdgeScrollStep(-80f, 220f, 64f, 22f, true, true), 0.01f)
+        // finger in the middle: no scrolling even though a row visual could sit at an edge
+        assertEquals(0f, folderDragEdgeScrollStep(110f, 220f, 64f, 22f, true, true), 0.001f)
+        // finger beyond the bottom: max downward step only while the finger stays there
+        assertEquals(22f, folderDragEdgeScrollStep(300f, 220f, 64f, 22f, true, true), 0.01f)
+    }
 }
