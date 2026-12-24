@@ -626,7 +626,14 @@ fun RootScreen(initialRoute: String? = null) {
                                 seriesId = e.arguments!!.getString("sid")!!,
                                 startEp = e.arguments!!.getInt("ep"),
                                 onBack = { nav.popBackStack() },
-                                onSwitchSeries = { sid -> nav.navigate(Routes.player(sid, 0, origin)) { popUpTo("player/{sid}/{ep}?folderId={folderId}&folderAdult={folderAdult}") { inclusive = true } } },
+                                onSwitchSeries = { targetSid ->
+                                    // 海报版：播放器内切季后返回详情应停在新季。若播放器下方是详情条目，
+                                    // 先以该条目 id 留一次性提示再替换播放器路由；从首页等处直进播放器则不留。
+                                    nav.previousBackStackEntry?.takeIf { it.destination.route?.startsWith("detail/") == true }?.let { prev ->
+                                        app.iduanju.ui.detail.DetailReturnHint.publish(prev.id, targetSid)
+                                    }
+                                    nav.navigate(Routes.player(targetSid, 0, origin)) { popUpTo("player/{sid}/{ep}?folderId={folderId}&folderAdult={folderAdult}") { inclusive = true } }
+                                },
                                 homeFolderOrigin = origin,
                             )
                         }

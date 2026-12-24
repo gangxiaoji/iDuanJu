@@ -82,7 +82,8 @@ import app.iduanju.ui.components.*
 import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgressForSource
 import app.iduanju.ui.home.playbackOriginForHistoryWrite
-import app.iduanju.ui.player.InlinePlayer
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.iduanju.ui.Routes
 import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -142,15 +143,23 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val lib = ia.library
-    var sourceSession by remember(seriesId, homeFolderOrigin) {
-        mutableStateOf(DetailSourceSession(seriesId, homeFolderOrigin))
+    // 海报版：详情页不再内嵌播放器。当前季 sid 与文件夹来源用 saveable 保存——进全屏
+    // 播放器后本页移出组合、返回时重建，靠它停在离开时的季；播放器内切季再靠
+    // DetailReturnHint 一次性提示带回（按本导航条目 id 只取一次，见 returnTargetSid）。
+    var activeSid by rememberSaveable(seriesId) { mutableStateOf(seriesId) }
+    val detailEntryId = androidx.navigation.compose.LocalNavBackStackEntry.current?.id
+    val returnTargetSid = remember(seriesId, detailEntryId) { DetailReturnHint.take(detailEntryId) }
+    LaunchedEffect(returnTargetSid) {
+        if (returnTargetSid != null) activeSid = returnTargetSid
     }
-    val activeSid = sourceSession.activeSid
-    val activeHomeFolderOrigin = sourceSession.homeFolderOrigin
-    var inlinePlaybackRequest by remember(seriesId) { mutableStateOf<Pair<String, Int?>>(seriesId to null) }
-    LaunchedEffect(activeSid) {
-        if (inlinePlaybackRequest.first != activeSid) inlinePlaybackRequest = activeSid to null
+    var originFolderId by rememberSaveable(seriesId) { mutableStateOf(homeFolderOrigin?.folderId.orEmpty()) }
+    var originAdult by rememberSaveable(seriesId) { mutableStateOf(homeFolderOrigin?.adult == true) }
+    val activeHomeFolderOrigin = originFolderId.takeIf { it.isNotBlank() }?.let { HomeFolderPlaybackOrigin(it, originAdult) }
+    val switchActive: (String, HomeFolderPlaybackOrigin?) -> Unit = { targetSid, targetOrigin ->
+        activeSid = targetSid
+        targetOrigin?.takeIf { it.folderId.isNotBlank() }?.let { originFolderId = it.folderId; originAdult = it.adult }
     }
+    val navigate = app.iduanju.ui.LocalNavigate.current
     var d by remember(seriesId) { mutableStateOf<HGSeriesDetail?>(null) }
     var err by remember(seriesId) { mutableStateOf<String?>(null) }
     var errorCode by remember(seriesId) { mutableStateOf<String?>(null) }
@@ -253,17 +262,13 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
 
     val resume = lib.progressForHomeFolder(activeSid, activeHomeFolderOrigin)
     var lineIndex by remember(activeSid) { mutableIntStateOf(0) }
-    // lineReady 前不要把 lineId 传给播放器：详情首帧时 lineIndex 还是初始 0，effect 还没把
-    // preferredLine 恢复进来；若此时让播放器先合成，它会拿 l0 当 startLineId 记住（之后会话
-    // remember 不再更新），重进就被压回第一条线。恢复完成前传 null，会话开播时直接按
-    // preferredLine 选线，与这里恢复的结果一致。
-    var lineReady by remember(activeSid) { mutableStateOf(false) }
+    // 本地选中线按 preferredLine（上次记住的源）恢复；真正开播在全屏会话里按同一偏好选线，
+    // 与这里恢复的结果一致，自动切源高亮跟随由全屏会话内的既有接线负责。
     LaunchedEffect(d, activeSid) {
         d?.lines?.let { ls ->
             lineIndex = app.iduanju.ui.player.StartLinePlanner.chooseIndex(
                 ls.map { it.id to it.episodes.isNotEmpty() }, null, lib.preferredLine(activeSid), false,
             )
-            lineReady = true
         }
     }
     val eps = remember(d, lineIndex) { d?.let { dd -> dd.lines.getOrNull(lineIndex)?.episodes?.takeIf { it.isNotEmpty() } ?: dd.episodes }.orEmpty() }
@@ -274,12 +279,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val selectLine: (Int) -> Unit = { i ->
         lineIndex = i
         d?.lines?.getOrNull(i)?.let { lib.setPreferredLine(activeSid, it.id) }
-    }
-    // 播放会话自动切源（或内嵌全屏里手动切线）后把当前线同步回来：高亮、选集与回传
-    // lineId 立刻跟到真正在播的源，不再停在已失败的旧源。只改本地选中态，
-    // preferredLine 由会话在切线成功时统一记住，这里不重复写。
-    val onSessionLineChanged: (Int) -> Unit = { idx ->
-        if (idx != lineIndex && d?.lines?.getOrNull(idx)?.episodes?.isNotEmpty() == true) lineIndex = idx
     }
     LaunchedEffect(eps, resume?.episodeNumber, activeSid) {
         if (eps.isEmpty() || !activeSid.all { it.isDigit() } || !IdjApp.instance.settings.prefetchEnabled) return@LaunchedEffect
@@ -323,13 +322,16 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
+    // 海报版入口：主按钮、选集、选季直达内容与富内容视频块统一走既有全屏播放器路由，
+    // 参数与旧内嵌一致（sid/集号、续播由会话按进度恢复、文件夹来源、记住的源与画质偏好）。
     val play: (String, Int) -> Unit = { s, ep ->
         if (s == activeSid && live) eps.firstOrNull { it.ep == ep }?.let { app.iduanju.data.Catalog.rememberChannel(s, app.iduanju.core.tvbox.LiveKey(ep, it.page.orEmpty(), it.title)) }
-        inlinePlaybackRequest = s to ep
-        if (s != activeSid) {
+        val origin = if (s == activeSid) activeHomeFolderOrigin else {
             val target = lib.visibleHomeProgressForSource(s, activeHomeFolderOrigin)
-            sourceSession = sourceSession.switchTo(s, target?.origin)
+            switchActive(s, target?.origin)
+            target?.origin?.takeIf { it.folderId.isNotBlank() } ?: activeHomeFolderOrigin
         }
+        navigate(Routes.player(s, ep, origin))
     }
     val switchSeason: (String) -> Unit = { targetSid ->
         if (targetSid != activeSid) {
@@ -338,12 +340,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             d = null
             err = null
             errorCode = null
-            inlinePlaybackRequest = targetSid to null
-            sourceSession = sourceSession.switchTo(targetSid, target?.origin)
+            switchActive(targetSid, target?.origin)
         }
     }
-    val inlineStartEp = if (inlinePlaybackRequest.first == activeSid) inlinePlaybackRequest.second ?: startEp else startEp
-    val inlineLineId = if (lineReady) d?.lines?.getOrNull(lineIndex)?.id else null
     val playTitle = when {
         live -> "观看直播"
         resume == null -> "开始播放"
@@ -353,8 +352,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeFraction = if (resume != null && !live) resume.fraction else 0f
 
     val detailInPip by app.iduanju.PipHost.isInPip
-    // 非全屏内嵌进画中画只显示播放器画面本身：其余详情内容在画中画期间收起，退出后原样恢复。
-    val pipOnly = app.iduanju.ui.player.inlinePipOnly(detailInPip, d != null && eps.isNotEmpty())
+    // 海报版详情页没有内嵌播放器，不再有“内嵌进画中画整页只剩画面”的模式；
+    // 画中画只发生在全屏播放器里（其接线未动）。布局分支恒走非 PiP 路径。
+    val pipOnly = false
     val useTwoPane = isTabletLandscape && d != null
     val usePortraitEditorial = !useTwoPane && isTabletPortrait && d != null
     val isTabletLayout = useTwoPane || usePortraitEditorial
@@ -421,25 +421,20 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                DetailInlineHero(
+                                DetailPosterHero(
                                     d = dd,
                                     sid = activeSid,
-                                    homeFolderOrigin = activeHomeFolderOrigin,
                                     coverHint = dd.cover,
                                     titleHint = dd.title,
-                                    startEp = inlineStartEp,
-                                    lineId = inlineLineId,
+                                    startEp = startEp,
                                     eps = eps,
                                     playTitle = playTitle,
                                     resumeFraction = resumeFraction,
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
-                                    onSwitchSeries = switchSeason,
                                     onPlay = play,
-                                    onLineIndexChanged = onSessionLineChanged,
                                     showActions = true,
                                     topInset = false,
-                                    pipOnly = pipOnly,
                                     horizontalPadding = 0.dp,
                                 )
                             }
@@ -488,26 +483,21 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             .navigationBarsPadding()
                             .padding(top = 56.dp, bottom = 48.dp),
                     ) {
-                        DetailInlineHero(
+                        DetailPosterHero(
                             d = dd,
                             sid = activeSid,
-                            homeFolderOrigin = activeHomeFolderOrigin,
                             coverHint = dd.cover,
                             titleHint = dd.title,
                             collapseProgress = if (reduceMotion) 0f else collapseProgress,
                             playTitle = playTitle,
                             resumeFraction = resumeFraction,
-                            startEp = inlineStartEp,
-                            lineId = inlineLineId,
+                            startEp = startEp,
                             eps = eps,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
-                            onSwitchSeries = switchSeason,
                             onPlay = play,
-                            onLineIndexChanged = onSessionLineChanged,
                             showActions = true,
                             topInset = false,
-                            pipOnly = pipOnly,
                             horizontalPadding = 24.dp,
                         )
                         if (!pipOnly) {
@@ -574,26 +564,21 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             .navigationBarsPadding()
                             .padding(bottom = 110.dp),
                     ) {
-                        DetailInlineHero(
+                        DetailPosterHero(
                             d = d,
                             sid = activeSid,
-                            homeFolderOrigin = activeHomeFolderOrigin,
                             coverHint = remember(activeSid) { app.iduanju.data.Catalog.peekCover(activeSid) },
                             titleHint = remember(activeSid) { app.iduanju.data.Catalog.peekTitle(activeSid) },
                             collapseProgress = if (reduceMotion) 0f else collapseProgress,
-                            startEp = inlineStartEp,
-                            lineId = inlineLineId,
+                            startEp = startEp,
                             eps = eps,
                             playTitle = playTitle,
                             resumeFraction = resumeFraction,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
-                            onSwitchSeries = switchSeason,
                             onPlay = play,
-                            onLineIndexChanged = onSessionLineChanged,
                             showActions = false,
                             topInset = true,
-                            pipOnly = pipOnly,
                             horizontalPadding = 20.dp,
                         )
                         val dd = d
@@ -766,7 +751,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 switchSourceOpen = false
                 d = null
                 err = null
-                sourceSession = sourceSession.switchTo(cand.series.seriesId, target?.origin)
+                switchActive(cand.series.seriesId, target?.origin)
             },
         )
     }
@@ -812,38 +797,41 @@ private fun PrimaryPlayButton(
     }
 }
 
-/** Detail-page video stays in the same scroll column as the synopsis, episodes and recommendations. */
+/** Poster hero (海报化): big cover art instead of an embedded player, aligned with the
+ * concept art — full-width poster, title/meta overlaid at its foot on a gradient that
+ * melts into the page ground, stats chips below, primary actions under that. Tapping
+ * the poster enters the existing fullscreen player at [startEp]. A landscape cover is
+ * center-cropped by ContentScale.Crop (never stretched); a portrait cover fills the
+ * tall phone poster the same way; no cover falls back to a plain card with the title
+ * in page colors, so nothing breaks. */
 @Composable
-private fun DetailInlineHero(
+private fun DetailPosterHero(
     d: HGSeriesDetail?,
     sid: String,
-    homeFolderOrigin: app.iduanju.data.HomeFolderPlaybackOrigin?,
     coverHint: String = "",
     titleHint: String = "",
     collapseProgress: Float = 0f,
     startEp: Int,
-    lineId: String?,
     eps: List<HGEpisode>,
     playTitle: String,
     resumeFraction: Float,
     canSwitchSource: Boolean,
     onSwitchSource: () -> Unit,
-    onSwitchSeries: (String) -> Unit,
     onPlay: (String, Int) -> Unit,
-    onLineIndexChanged: (Int) -> Unit = {},
     showActions: Boolean,
     topInset: Boolean,
-    pipOnly: Boolean = false,
     horizontalPadding: Dp,
 ) {
     val c = IdjThemeColors
     val coverUrl = d?.cover?.takeIf { it.isNotEmpty() } ?: coverHint
     val displayTitle = d?.title?.takeIf { it.isNotEmpty() } ?: titleHint
-    val topModifier = if (topInset) Modifier.statusBarsPadding().padding(top = 56.dp) else Modifier
+    val playable = d != null && eps.isNotEmpty()
+    val fullBleed = topInset // phone: edge-to-edge poster under the status bar, like the concept art
+    val onPoster = coverUrl.isNotBlank()
 
-    Box(Modifier.fillMaxWidth().then(if (pipOnly) Modifier.fillMaxSize() else Modifier)) {
-        if (!pipOnly && coverUrl.isNotBlank()) {
-            Box(Modifier.fillMaxWidth().height(420.dp).clipToBounds()) {
+    Box(Modifier.fillMaxWidth()) {
+        if (onPoster) {
+            Box(Modifier.fillMaxWidth().height(if (fullBleed) 560.dp else 420.dp).clipToBounds()) {
                 BlurredCover(coverUrl, Modifier.fillMaxSize().scale(1.18f), alpha = if (c.dark) 0.22f else 0.10f)
                 Box(
                     Modifier.fillMaxSize().background(
@@ -856,87 +844,111 @@ private fun DetailInlineHero(
                 )
             }
         }
-    Column(
-        if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
-        else Modifier.fillMaxWidth().then(topModifier).padding(horizontal = horizontalPadding),
-    ) {
-        Box((if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).testTag("detail.inline-player.$sid")) {
-            if (d != null && eps.isNotEmpty()) {
-                InlinePlayer(
-                    seriesId = sid,
-                    startEp = startEp,
-                    lineId = lineId,
-                    modifier = if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(0.7.dp, c.hairline, RoundedCornerShape(14.dp)),
-                    onSwitchSeries = onSwitchSeries,
-                    onLineIndexChanged = onLineIndexChanged,
-                    homeFolderOrigin = homeFolderOrigin,
-                )
-            } else {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).border(0.7.dp, c.hairline, RoundedCornerShape(14.dp)).background(Color.Black),
-                    contentAlignment = Alignment.Center,
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .then(if (fullBleed) Modifier.fillMaxWidth() else Modifier.padding(horizontal = horizontalPadding).fillMaxWidth())
+                    .aspectRatio(if (fullBleed) 3f / 4f else 16f / 9f)
+                    .then(if (fullBleed) Modifier else Modifier.clip(RoundedCornerShape(18.dp)).border(0.7.dp, c.hairline, RoundedCornerShape(18.dp)))
+                    .background(if (onPoster) Color.Black else c.card)
+                    .testTag("detail.poster.$sid")
+                    .then(if (playable) Modifier.pressClick(0.99f, label = playTitle) { onPlay(sid, startEp) } else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (onPoster) {
+                    AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.30f),
+                                0.22f to Color.Transparent,
+                                0.60f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.74f),
+                            ),
+                        ),
+                    )
+                }
+                Column(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = if (fullBleed) 20.dp else 18.dp)
+                        .padding(bottom = if (fullBleed) 18.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (coverUrl.isNotBlank()) PosterArt(coverUrl, Modifier.fillMaxSize(), corner = 14.dp)
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(0.12f), Color.Black.copy(0.66f)))))
+                    val srcLabel = d?.source?.takeIf { it.isNotBlank() }
+                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
+                    if (displayTitle.isNotEmpty()) {
+                        Text(
+                            displayTitle,
+                            color = if (onPoster) Color.White else c.text,
+                            fontSize = if (fullBleed) 27.sp else 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 32.sp,
+                            modifier = Modifier
+                                .continuitySharedElement("title-$sid")
+                                .graphicsLayer {
+                                    val t = collapseProgress.coerceIn(0f, 1f)
+                                    val s = 1f - 0.10f * t
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = s
+                                    scaleY = s
+                                    translationY = -10f * t
+                                    alpha = (1f - (t / 0.82f)).coerceIn(0f, 1f)
+                                }
+                                .copyOnLongPress(displayTitle),
+                        )
+                    }
+                    if (d != null) {
+                        val total = episodeCountText(d)
+                        val meta = listOfNotNull(
+                            if (d.episodeLabel.isEmpty()) total.takeIf { it.isNotEmpty() } else DS.spaced(d.episodeLabel),
+                            d.author.ifEmpty { null },
+                        ).joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                meta,
+                                color = if (onPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (!playable) {
                     Text(
                         if (d == null) "正在加载详情…" else "暂无可播放内容",
-                        color = Color.White.copy(0.88f), fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        color = if (onPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
             }
-        }
-        if (!pipOnly) Column(
-            Modifier.fillMaxWidth().padding(top = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-            if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
-            Text(
-                displayTitle,
-                color = c.text,
-                fontSize = if (horizontalPadding == 0.dp) 25.sp else 22.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 29.sp,
-                modifier = Modifier
-                    .continuitySharedElement("title-$sid")
-                    .graphicsLayer {
-                        val t = collapseProgress.coerceIn(0f, 1f)
-                        val s = 1f - 0.10f * t
-                        transformOrigin = TransformOrigin(0f, 0.5f)
-                        scaleX = s
-                        scaleY = s
-                        translationY = -10f * t
-                        alpha = (1f - (t / 0.82f)).coerceIn(0f, 1f)
-                    }
-                    .copyOnLongPress(displayTitle),
-            )
-            if (d != null) {
-                val total = episodeCountText(d)
-                val meta = listOfNotNull(
-                    if (d.episodeLabel.isEmpty()) total.takeIf { it.isNotEmpty() } else DS.spaced(d.episodeLabel),
-                    d.author.ifEmpty { null },
-                ).joinToString(" · ")
-                if (meta.isNotEmpty()) Text(meta, color = c.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                InlineStatsRow(d)
-            }
-        }
-        if (!pipOnly && showActions && d != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
-                    PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
+                if (d != null) InlineStatsRow(d)
+            }
+            if (showActions && d != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
+                        PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
+                    }
+                    Heart(sid, d, 48.dp)
+                    if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
+                    ShareButton(d.title, 48.dp)
                 }
-                Heart(sid, d, 48.dp)
-                if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
-                ShareButton(d.title, 48.dp)
             }
         }
-    }
     }
 }
 
@@ -1406,6 +1418,10 @@ private fun DetailBody(
     val c = IdjThemeColors
     val go = app.iduanju.ui.LocalNavigate.current
 
+    // 概念图版式：简介在主播放钮上方（手机版 showActions 时）；平板两栏版式仍在下方原位。
+    if (showActions && d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore && d.desc.isNotEmpty()) {
+        Intro(d.desc)
+    }
     if (showActions) {
         Row(
             Modifier.padding(horizontal = 20.dp).padding(top = 14.dp).onGloballyPositioned { onActions(it.boundsInRoot().bottom) },
@@ -1448,7 +1464,7 @@ private fun DetailBody(
             onPlay = onPlay,
         )
     } else {
-        if (d.desc.isNotEmpty()) Intro(d.desc)
+        if (d.desc.isNotEmpty() && !showActions) Intro(d.desc)
 
         val epCols = when (LocalLayoutMetrics.current.tier) { SizeTier.Compact -> 6; SizeTier.Medium -> 8; SizeTier.Expanded -> 10 }
         EpisodeSection(d, sid, resume, eps, lineIndex, onLine, picker, onPlay, onOpenAllEpisodes, inset = 20.dp, epCols = epCols, groupSize = 30)
@@ -2127,6 +2143,31 @@ private data class SwitchSourceCandidate(
     val series: HGSeries,
     val tier: Int,
 )
+
+/** 一次性内存提示：全屏播放器内切季（选集面板切季 / 下一剧自动切季走 RootScreen 的
+ * onSwitchSeries 替换播放器路由）后，返回其下方的详情条目时应停在新季，而不是详情
+ * 离开时的季。RootScreen 在替换导航前以「详情条目的 NavBackStackEntry.id」publish，
+ * 详情只在组合首次建立时按自己的条目 id take 一次（拿到即清，错配也清，不会漏进别的
+ * 详情、也不会因从别处进播放器再退回首页而残留误命中）；进程重建时无此提示，由
+ * saveable 的 activeSid 兜底（播放器内切季那一跳在进程死亡后回到旧季，可接受）。 */
+internal object DetailReturnHint {
+    private var entryId: String? = null
+    private var targetSid: String? = null
+
+    fun publish(detailEntryId: String, toSid: String) {
+        entryId = detailEntryId
+        targetSid = toSid
+    }
+
+    fun take(forEntryId: String?): String? {
+        if (forEntryId == null) return null
+        val e = entryId
+        val t = targetSid
+        entryId = null
+        targetSid = null
+        return t.takeIf { e == forEntryId && !it.isNullOrBlank() }
+    }
+}
 
 internal data class DetailSourceSession(
     val activeSid: String,
