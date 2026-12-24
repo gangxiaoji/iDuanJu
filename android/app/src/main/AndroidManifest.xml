@@ -34,12 +34,45 @@
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.Idj">
+            android:theme="@style/Theme.Idj" />
+        <!-- 桌面启动图标三选一：MAIN/LAUNCHER 入口改由别名承担，同一时刻只启用一个，默认青绿层叠。
+             MainActivity 本体保留，供 App 内音乐/小说/TV 模式的显式 Intent 直接启动。 -->
+        <activity-alias
+            android:name=".MainActivityIconTeal"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="i短剧">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityIconViolet"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_violet"
+            android:label="i短剧">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MainActivityIconCoral"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_coral"
+            android:label="i短剧">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <!-- 电视端入口：Android TV 桌面（Leanback）显示这一项，手机桌面不显示 -->
         <activity
             android:name=".ui.tv.TvActivity"

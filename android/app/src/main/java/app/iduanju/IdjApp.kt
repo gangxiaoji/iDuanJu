@@ -68,6 +68,8 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         app.iduanju.ui.components.GlassRenderSafety.init(this)
         app.iduanju.ui.components.StartupCrashLog.install(this)
         settings = SettingsStore(this)
+        // 桌面启动图标：把已保存的选择同步到启动器别名状态（与清单默认一致时不动）。
+        runCatching { app.iduanju.data.AppIconPref.applyStoredOnStartup(this) }
         app.iduanju.core.plugin.PluginHost.toolCapabilityBridge = app.iduanju.tool.ToolHostBridge::handle
         contentFilter = app.iduanju.data.ContentFilterStore(this).also { it.apply() }
         app.iduanju.core.novel.NovelSources.configureStorage(filesDir)

@@ -1,11 +1,14 @@
 package app.iduanju.ui.profile
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.outlined.Delete
@@ -23,7 +26,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +53,8 @@ import kotlin.math.roundToInt
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import app.iduanju.data.AppBackup
+import app.iduanju.data.AppIconPref
+import app.iduanju.data.AppLauncherIcon
 import app.iduanju.ui.Routes
 import app.iduanju.ui.library.FavoriteManageCell
 import java.text.SimpleDateFormat
@@ -618,6 +625,56 @@ private fun AppearanceRows() {
                 }
                 GlassSlider(strength, { GlassStylePref.updateStrength(it) }, Modifier.testTag("profile.glass.strength"),
                     label = "通透度", valueText = { "${(it * 100).roundToInt()}%" })
+            }
+        }
+        RowDivider()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("桌面图标", color = c.text, fontSize = 16.sp)
+            Text(
+                "选择手机桌面显示的启动图标，默认青绿层叠。切换后桌面图标随之变化；电视端入口保持默认图标。",
+                color = c.secondary, fontSize = 12.sp, lineHeight = 16.sp,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppLauncherIcon.entries.forEach { variant ->
+                    val isSelected = AppIconPref.selected == variant
+                    Column(
+                        Modifier.weight(1f)
+                            .pressClick(label = variant.label) {
+                                if (!isSelected) {
+                                    val ok = AppIconPref.select(ctx, variant)
+                                    GlassToast.show(
+                                        if (ok) "桌面图标已切换为${variant.label}（桌面刷新稍有延迟属正常）"
+                                        else "桌面图标切换未生效，已保存选择，下次启动会再试",
+                                        long = true,
+                                    )
+                                }
+                            }
+                            .semantics { selected = isSelected }
+                            .testTag("app-icon-${variant.storedKey}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp))
+                                .then(if (isSelected) Modifier.border(2.dp, c.accent, RoundedCornerShape(18.dp)) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painterResource(variant.previewRes),
+                                contentDescription = variant.label,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+                        Text(
+                            variant.label,
+                            color = c.text, fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(if (isSelected) "使用中" else "点击切换", color = c.secondary, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
             }
         }
         RowDivider()
