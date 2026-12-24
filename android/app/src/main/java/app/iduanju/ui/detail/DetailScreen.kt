@@ -351,6 +351,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     }
     val resumeFraction = if (resume != null && !live) resume.fraction else 0f
 
+    val detailInPip by app.iduanju.PipHost.isInPip
+    // 非全屏内嵌进画中画只显示播放器画面本身：其余详情内容在画中画期间收起，退出后原样恢复。
+    val pipOnly = app.iduanju.ui.player.inlinePipOnly(detailInPip, d != null && eps.isNotEmpty())
     val useTwoPane = isTabletLandscape && d != null
     val usePortraitEditorial = !useTwoPane && isTabletPortrait && d != null
     val isTabletLayout = useTwoPane || usePortraitEditorial
@@ -386,7 +389,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                     val dd = d!!
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                         // Ambient Glass Stage: soft optical poster halo washing into the page ground.
-                        Box(Modifier.fillMaxSize().clipToBounds()) {
+                        if (!pipOnly) Box(Modifier.fillMaxSize().clipToBounds()) {
                             BlurredCover(dd.cover, Modifier.fillMaxSize().scale(1.18f), alpha = if (c.dark) 0.28f else 0.12f)
                             Box(
                                 Modifier.fillMaxSize().background(
@@ -399,7 +402,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             )
                         }
                         Row(
-                            Modifier
+                            if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
+                            else Modifier
                                 .widthIn(max = metrics.detailMaxWidth)
                                 .fillMaxSize()
                                 .statusBarsPadding()
@@ -408,11 +412,12 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             horizontalArrangement = Arrangement.spacedBy(32.dp),
                         ) {
                             Column(
-                                Modifier
+                                if (pipOnly) Modifier.fillMaxSize()
+                                else Modifier
                                     .weight(0.38f)
                                     .widthIn(min = 320.dp, max = 420.dp)
                                     .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
+                                    .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 DetailInlineHero(
@@ -433,10 +438,11 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     onLineIndexChanged = onSessionLineChanged,
                                     showActions = true,
                                     topInset = false,
+                                    pipOnly = pipOnly,
                                     horizontalPadding = 0.dp,
                                 )
                             }
-                            Column(
+                            if (!pipOnly) Column(
                                 Modifier
                                     .weight(0.62f)
                                     .fillMaxHeight()
@@ -473,7 +479,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 usePortraitEditorial -> {
                     val dd = d!!
                     Column(
-                        Modifier
+                        if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
+                        else Modifier
                             .fillMaxSize()
                             .verticalScroll(scroll)
                             .statusBarsPadding()
@@ -499,8 +506,10 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             onLineIndexChanged = onSessionLineChanged,
                             showActions = true,
                             topInset = false,
+                            pipOnly = pipOnly,
                             horizontalPadding = 24.dp,
                         )
+                        if (!pipOnly) {
                         if (dd.relatedSeries.size > 1) {
                             SeasonRow(dd.relatedSeries, activeSid, switchSeason, inset = 24.dp)
                         }
@@ -549,11 +558,13 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         if (dd.recommendations.isNotEmpty()) {
                             RecommendationsShelf(dd.recommendations, dd.seriesId, onOpenSeries, inset = 24.dp)
                         }
+                        }
                     }
                 }
                 else -> {
                     Column(
-                        Modifier
+                        if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
+                        else Modifier
                             .then(if (metrics.detailMaxWidth != Dp.Unspecified) Modifier.widthIn(max = metrics.detailMaxWidth) else Modifier)
                             .fillMaxSize()
                             .verticalScroll(scroll)
@@ -579,10 +590,11 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             onLineIndexChanged = onSessionLineChanged,
                             showActions = false,
                             topInset = true,
+                            pipOnly = pipOnly,
                             horizontalPadding = 20.dp,
                         )
                         val dd = d
-                        when {
+                        if (!pipOnly) when {
                             dd != null -> DetailBody(
                                 d = dd,
                                 sid = activeSid,
@@ -623,6 +635,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 repeat(3) { i -> SkeletonBlock(Modifier.fillMaxWidth(if (i == 2) 0.6f else 1f).height(15.dp), 4.dp) }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -634,7 +647,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             reduceMotion -> if (pinned) 1f else 0f
             else -> ((collapseProgress - 0.48f) / 0.42f).coerceIn(0f, 1f)
         }
-        Box(Modifier.fillMaxWidth().dsPinned(pinned || useTwoPane, haze)) {
+        if (!detailInPip) Box(Modifier.fillMaxWidth().dsPinned(pinned || useTwoPane, haze)) {
             DSNavBar(
                 d?.title ?: "",
                 Modifier.statusBarsPadding().padding(bottom = 6.dp),
@@ -653,7 +666,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
 
         // Smooth floating bottom play bar once primary CTA scrolls out of view (phone only)
         AnimatedVisibility(
-            !isTabletLayout && d?.blocks.isNullOrEmpty() && d?.nestedItems.isNullOrEmpty() && eps.isNotEmpty() && actionsOut,
+            !detailInPip && !isTabletLayout && d?.blocks.isNullOrEmpty() && d?.nestedItems.isNullOrEmpty() && eps.isNotEmpty() && actionsOut,
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 6.dp),
             enter = Motion.riseEnter(reduceMotion),
             exit = Motion.riseExit(reduceMotion),
@@ -672,7 +685,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
 
     // Full episode drawer sheet (when >12 episodes)
     val dd = d
-    if (episodeDrawerOpen && dd != null && eps.isNotEmpty()) {
+    if (episodeDrawerOpen && dd != null && eps.isNotEmpty() && !detailInPip) {
         val drawerCols = when (metrics.tier) { SizeTier.Compact -> 5; SizeTier.Medium -> 8; SizeTier.Expanded -> 10 }
         val textual = remember(eps, activeSid) { !activeSid.all { it.isDigit() } && EpisodeNames.textual(eps) }
         val ranges = remember(eps.size, epGroupSize) { EpisodeGroups.ranges(eps.size, epGroupSize) }
@@ -722,7 +735,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
         }
     }
 
-    if (switchSourceOpen) {
+    if (switchSourceOpen && !detailInPip) {
         val currentTitle = (d?.title?.takeIf { it.isNotBlank() } ?: app.iduanju.data.Catalog.peekTitle(activeSid)).trim()
         val currentEpCount = d?.let { maxOf(it.totalEps, it.episodes.size) } ?: 0
         SwitchSourceSheet(
@@ -817,6 +830,7 @@ private fun DetailInlineHero(
     onLineIndexChanged: (Int) -> Unit = {},
     showActions: Boolean,
     topInset: Boolean,
+    pipOnly: Boolean = false,
     horizontalPadding: Dp,
 ) {
     val c = IdjThemeColors
@@ -824,14 +838,17 @@ private fun DetailInlineHero(
     val displayTitle = d?.title?.takeIf { it.isNotEmpty() } ?: titleHint
     val topModifier = if (topInset) Modifier.statusBarsPadding().padding(top = 56.dp) else Modifier
 
-    Column(Modifier.fillMaxWidth().then(topModifier).padding(horizontal = horizontalPadding)) {
-        Box(Modifier.fillMaxWidth().testTag("detail.inline-player.$sid")) {
+    Column(
+        if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
+        else Modifier.fillMaxWidth().then(topModifier).padding(horizontal = horizontalPadding),
+    ) {
+        Box((if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).testTag("detail.inline-player.$sid")) {
             if (d != null && eps.isNotEmpty()) {
                 InlinePlayer(
                     seriesId = sid,
                     startEp = startEp,
                     lineId = lineId,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
+                    modifier = if (pipOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)),
                     onSwitchSeries = onSwitchSeries,
                     onLineIndexChanged = onLineIndexChanged,
                     homeFolderOrigin = homeFolderOrigin,
@@ -850,7 +867,7 @@ private fun DetailInlineHero(
                 }
             }
         }
-        Column(
+        if (!pipOnly) Column(
             Modifier.fillMaxWidth().padding(top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -887,7 +904,7 @@ private fun DetailInlineHero(
                 InlineStatsRow(d)
             }
         }
-        if (showActions && d != null) {
+        if (!pipOnly && showActions && d != null) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 7.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

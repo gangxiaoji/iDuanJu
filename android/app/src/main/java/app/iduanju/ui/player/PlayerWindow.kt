@@ -266,6 +266,13 @@ private const val HINT_PIP_UNSUPPORTED = "当前设备不支持画中画"
 /** 回桌面自动进画中画只在开关开且正在播放时触发；开关只管自动进，手动点画中画按钮不受影响。 */
 internal fun shouldAutoEnterPip(autoPipEnabled: Boolean, isPlaying: Boolean): Boolean = autoPipEnabled && isPlaying
 
+/**
+ * 非全屏内嵌进画中画只显示播放器本身：已进画中画且内嵌播放器在场时，详情页收起
+ * 标题／操作／正文与浮动栏，退出画中画原样恢复（滚动位置由既有滚动状态保留）。
+ * 全屏（独立播放页／内嵌全屏）整窗本来就只有播放器，不走这条。
+ */
+internal fun inlinePipOnly(inPip: Boolean, inlinePlayerPresent: Boolean): Boolean = inPip && inlinePlayerPresent
+
 internal class PlayerPip(private val ctx: Context, private val activity: Activity?, private val session: PlayerSession, private val ui: PlayerUi) {
 
     fun enter() {
