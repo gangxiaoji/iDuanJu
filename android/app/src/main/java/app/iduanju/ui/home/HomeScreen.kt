@@ -1090,6 +1090,9 @@ private fun HomeUpdateSheet(
                     "上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)} · 已检测 ${snap.subscriptionsChecked} 个订阅",
                     color = c.secondary, fontSize = 12.sp,
                 )
+                app.iduanju.update.UpdateHubLogic.appStatusLine(snap)?.let { line ->
+                    Text(line, color = c.secondary, fontSize = 12.sp)
+                }
                 if (snap.hasAppUpdate) {
                     HomeUpdateRow(
                         title = "App 本身",

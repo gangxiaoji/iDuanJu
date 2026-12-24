@@ -22,12 +22,13 @@ class UpdateHubLogicTest {
 
     private fun snapshot(
         appNew: String? = null,
+        appLatest: String? = null,
         plugins: List<PluginUpdateItem> = emptyList(),
         failures: List<UpdateHubFailure> = emptyList(),
         checkedAt: Long = 1_000_000L,
     ) = UpdateHubSnapshot(
         checkedAtMs = checkedAt, appTag = if (appNew != null) "v$appNew-android" else null,
-        appCurrentVersion = "1.0.48", appNewVersion = appNew,
+        appCurrentVersion = "1.0.48", appNewVersion = appNew, appLatestVersion = appLatest,
         pluginUpdates = plugins, failures = failures, subscriptionsChecked = 1,
     )
 
@@ -211,5 +212,36 @@ class UpdateHubLogicTest {
                 ),
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun `app status line states latest when app has no update and no failure`() {
+        assertEquals(
+            "App 本身 v1.0.48，已是最新",
+            UpdateHubLogic.appStatusLine(snapshot(appLatest = "1.0.48")),
+        )
+        // Legacy snapshot persisted before appLatest existed: still states current as latest.
+        assertEquals(
+            "App 本身 v1.0.48，已是最新",
+            UpdateHubLogic.appStatusLine(snapshot()),
+        )
+        assertEquals(
+            "App 本身 v1.0.48，已是最新（最新 v1.0.50）",
+            UpdateHubLogic.appStatusLine(snapshot(appLatest = "1.0.50")),
+        )
+    }
+
+    @Test
+    fun `app status line stays hidden when selectable row or failure line covers app`() {
+        // Updatable App is shown by the selectable row.
+        assertEquals(null, UpdateHubLogic.appStatusLine(snapshot(appNew = "1.0.49", appLatest = "1.0.49")))
+        // Failed App check is shown by the failure line; the status line must not duplicate it.
+        val failed = snapshot(failures = listOf(UpdateHubFailure(UpdateHubLogic.APP_FAILURE_LABEL, "HTTP 403")))
+        assertTrue(UpdateHubLogic.hasAppFailure(failed))
+        assertEquals(null, UpdateHubLogic.appStatusLine(failed))
+        // A plugin failure does not hide the App status.
+        val pluginFailed = snapshot(failures = listOf(UpdateHubFailure("订阅S", "HTTP 403")))
+        assertFalse(UpdateHubLogic.hasAppFailure(pluginFailed))
+        assertEquals("App 本身 v1.0.48，已是最新", UpdateHubLogic.appStatusLine(pluginFailed))
     }
 }

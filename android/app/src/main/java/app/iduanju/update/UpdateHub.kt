@@ -40,6 +40,7 @@ data class UpdateHubSnapshot(
     val appTag: String?,
     val appCurrentVersion: String,
     val appNewVersion: String?,
+    val appLatestVersion: String? = null,
     val pluginUpdates: List<PluginUpdateItem>,
     val failures: List<UpdateHubFailure>,
     val subscriptionsChecked: Int,
@@ -55,6 +56,7 @@ data class UpdateHubSnapshot(
         .put("appTag", appTag)
         .put("appCurrent", appCurrentVersion)
         .put("appNew", appNewVersion)
+        .put("appLatest", appLatestVersion)
         .put("subsChecked", subscriptionsChecked)
         .put("plugins", JSONArray(pluginUpdates.map {
             JSONObject().put("id", it.pluginId).put("name", it.name)
@@ -75,6 +77,7 @@ data class UpdateHubSnapshot(
                 appTag = o.optString("appTag").takeIf { it.isNotEmpty() },
                 appCurrentVersion = o.optString("appCurrent"),
                 appNewVersion = o.optString("appNew").takeIf { it.isNotEmpty() },
+                appLatestVersion = o.optString("appLatest").takeIf { it.isNotEmpty() },
                 pluginUpdates = (0 until ps.length()).map { i ->
                     val p = ps.getJSONObject(i)
                     PluginUpdateItem(
@@ -102,6 +105,7 @@ object UpdateHubLogic {
     /** How long a persisted detection result stays valid on the home entry. */
     const val TTL_MS: Long = 6L * 60 * 60 * 1000
     const val APP_KEY = "app"
+    const val APP_FAILURE_LABEL = "App 本身"
 
     fun isExpired(checkedAtMs: Long, nowMs: Long): Boolean =
         checkedAtMs <= 0L || nowMs < checkedAtMs || nowMs - checkedAtMs >= TTL_MS
@@ -172,6 +176,27 @@ object UpdateHubLogic {
         return pluginsLeft + appLeft
     }
 
+    fun hasAppFailure(snapshot: UpdateHubSnapshot): Boolean =
+        snapshot.failures.any { it.label == APP_FAILURE_LABEL }
+
+    /**
+     * One-line App status for the detection sheet when App is neither updatable
+     * (the selectable App row shows it) nor failed (the failure line shows it),
+     * so a detection result always states the App outcome explicitly instead of
+     * leaving its absence ambiguous. Null when there is nothing to add.
+     */
+    fun appStatusLine(snapshot: UpdateHubSnapshot): String? {
+        if (snapshot.hasAppUpdate || hasAppFailure(snapshot)) return null
+        val current = snapshot.appCurrentVersion.ifBlank { snapshot.appLatestVersion.orEmpty() }
+        if (current.isBlank()) return null
+        val latest = snapshot.appLatestVersion
+        return if (!latest.isNullOrBlank() && latest != current) {
+            "App 本身 v$current，已是最新（最新 v$latest）"
+        } else {
+            "App 本身 v$current，已是最新"
+        }
+    }
+
     fun withoutUpgraded(snapshot: UpdateHubSnapshot, upgradedPluginIds: Set<String>): UpdateHubSnapshot =
         snapshot.copy(pluginUpdates = snapshot.pluginUpdates.filterNot { it.pluginId in upgradedPluginIds })
 }
@@ -219,11 +244,15 @@ class UpdateHubController(
             val failures = mutableListOf<UpdateHubFailure>()
             progressText = "正在检测 App 更新…"
             var appRelease: AppRelease? = null
-            runCatching { updater.checkNewerRelease() }
-                .onSuccess { appRelease = it }
+            var appNewest: AppRelease? = null
+            runCatching { updater.checkNewestRelease() }
+                .onSuccess { newest ->
+                    appNewest = newest
+                    appRelease = newest?.takeIf { AppRelease.compare(it.version, updater.currentVersion) > 0 }
+                }
                 .onFailure {
                     failures += UpdateHubFailure(
-                        "App 本身",
+                        UpdateHubLogic.APP_FAILURE_LABEL,
                         (it as? PluginException)?.friendly ?: it.message ?: it.javaClass.simpleName,
                     )
                 }
@@ -261,6 +290,7 @@ class UpdateHubController(
                 appTag = appRelease?.tag,
                 appCurrentVersion = updater.currentVersion.joinToString("."),
                 appNewVersion = appRelease?.versionName,
+                appLatestVersion = appNewest?.versionName,
                 pluginUpdates = pluginUpdates,
                 failures = failures,
                 subscriptionsChecked = subs.size,

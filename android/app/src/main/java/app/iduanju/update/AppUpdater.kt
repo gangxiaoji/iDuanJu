@@ -114,6 +114,14 @@ class AppUpdater(private val ctx: Context) {
         return r
     }
 
+    /** Unified-detection check: returns the newest eligible release (newer or not), same channel rules as [checkNewerRelease]. */
+    suspend fun checkNewestRelease(): AppRelease? {
+        if (!isIndependentPackage) return null
+        val r = AppRelease.newestAndroid(fetchReleasesJson())
+        sp.edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
+        return r
+    }
+
     fun ignore(r: AppRelease) { sp.edit().putString(KEY_IGNORED, r.tag).apply(); dismiss() }
     fun dismiss() { offer = null; if (phase !is Phase.Downloading) phase = Phase.Idle }
 
