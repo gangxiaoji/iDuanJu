@@ -1,6 +1,7 @@
 package app.iduanju.ui.detail
 
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /** Poster-foot dynamic palette (boss, 2026-12-25): derive the melt into the
  * page ground and the title/meta/stats text colours from the poster's own
@@ -273,25 +274,55 @@ object PosterContrast {
         )
     }
 
-    /** Gradient stop fractions for the immersive poster melt with the dynamic
-     * zone: 9 stops, strictly increasing, ending at the page ground.
+    /** Gradient stop fractions for the poster-foot background wash: 8 stops,
+     * strictly increasing for normal poster heights, ending at the page ground.
      * Layout: top shade, clear art, zone ramp inside the poster foot, solid
      * zone at the nominal poster bottom, then the sampled-theme extension
-     * wash held below the poster (strong, then soft) before melting into the
-     * page ground across the blend — the area under the poster keeps the
-     * poster hue instead of snapping to near-white. */
-    fun posterZoneStops(posterHeight: Float, blendHeight: Float): List<Float> {
-        val total = (posterHeight + blendHeight).coerceAtLeast(1f)
+     * immediately below the poster (strong at +10 units, soft at 75% of the
+     * stats area) before melting into the page ground at the hero bottom.
+     * The [statsAreaHeight] is only the compact title/stats area below the
+     * art; the wash is drawn behind that existing content and never needs
+     * extra layout height of its own. */
+    fun posterBackgroundStops(posterHeight: Float, statsAreaHeight: Float): List<Float> {
+        val poster = posterHeight.coerceAtLeast(0f)
+        val area = statsAreaHeight.coerceAtLeast(0f)
+        val total = (poster + area).coerceAtLeast(1f)
         return listOf(
             0f,
             0.20f,
-            posterHeight * 0.62f / total,
-            posterHeight * 0.82f / total,
-            posterHeight / total,
-            (posterHeight + blendHeight * 0.12f) / total,
-            (posterHeight + blendHeight * 0.45f) / total,
-            (posterHeight + blendHeight * 0.75f) / total,
+            poster * 0.62f / total,
+            poster * 0.82f / total,
+            poster / total,
+            (poster + minOf(10f, area * 0.25f)) / total,
+            (poster + area * 0.75f) / total,
             1f,
         )
+    }
+
+    /** Interpolate the ARGB colour at [fraction] through paired [stops] and
+     * [colors] (same length, stops ascending). Fractions outside the stop
+     * range clamp to the end colours; a zero-length segment returns its end
+     * colour. Dimensionless counterpart of Brush.verticalGradient, used by
+     * the regression tests to read the exact colour under the stats row. */
+    fun colorAt(stops: List<Float>, colors: List<Int>, fraction: Float): Int {
+        val n = minOf(stops.size, colors.size)
+        if (n == 0) return 0
+        val f = if (fraction.isNaN()) stops.first() else fraction.coerceIn(stops.first(), stops.last())
+        if (f <= stops.first()) return colors.first()
+        if (f >= stops.last()) return colors[n - 1]
+        for (i in 0 until n - 1) {
+            val start = stops[i]
+            val end = stops[i + 1]
+            if (f > end) continue
+            if (end <= start) return colors[i + 1]
+            val t = ((f - start) / (end - start)).coerceIn(0f, 1f)
+            fun channel(shift: Int): Int {
+                val from = (colors[i] shr shift) and 0xFF
+                val to = (colors[i + 1] shr shift) and 0xFF
+                return (from + (to - from) * t).roundToInt().coerceIn(0, 255)
+            }
+            return (channel(24) shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+        }
+        return colors[n - 1]
     }
 }

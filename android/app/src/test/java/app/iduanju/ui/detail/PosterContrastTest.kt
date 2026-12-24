@@ -103,29 +103,86 @@ class PosterContrastTest {
     }
 
     @Test
-    fun zoneStopsAreMonotonicAndMeltEndsAtGround() {
+    fun backgroundStopsAreMonotonicAndMeltEndsAtGround() {
         for (posterH in listOf(300f, 480f, 640f, 900f)) {
-            val stops = PosterContrast.posterZoneStops(posterH, 128f)
-            assertEquals(9, stops.size)
+            val stops = PosterContrast.posterBackgroundStops(posterH, 56f)
+            assertEquals(8, stops.size)
             assertEquals(0f, stops.first(), 0.0001f)
             assertEquals(1f, stops.last(), 0.0001f)
             assertTrue(
                 "stops must strictly increase for posterH=$posterH: $stops",
                 stops.zipWithNext().all { (a, b) -> b > a },
             )
-            // Zone is solid at the nominal poster bottom; below it the extension
-            // wash holds (stops 5-6) before melting into the ground (stop 8).
-            val total = posterH + 128f
+            // Zone is solid at the nominal poster bottom; below it the strong
+            // extension lands 10 units under the poster and the soft step at
+            // 75% of the compact stats area, then the ground at the hero bottom.
+            val total = posterH + 56f
             assertTrue(stops[4] == posterH / total)
-            assertTrue(stops[5] > posterH / total && stops[7] < 1f)
-            // 1.0.91: strong extension starts right below the poster bottom
-            // (within the first fifth of the blend, where the stats row sits)
-            // and is still holding at mid-blend, not already faded out.
-            assertTrue("stop5 within first fifth of blend", stops[5] <= (posterH + 128f * 0.20f) / total)
-            assertTrue("stop6 at or before mid-blend", stops[6] <= (posterH + 128f * 0.50f) / total)
+            assertTrue(stops[5] == (posterH + 10f) / total)
+            assertTrue(stops[6] == (posterH + 42f) / total)
+            assertTrue(stops[5] > posterH / total && stops[6] > stops[5] && stops[7] == 1f)
         }
         assertEquals(rgb(10, 20, 30), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 0f))
         assertEquals(rgb(200, 210, 220), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 1f))
+    }
+
+    @Test
+    fun backgroundAtStatsRowCarriesPosterThemeNotNearWhite() {
+        // 1.0.92 boss recheck: the wash must actually land on the background
+        // under the title/stats content (poster bottom -> hero bottom), not
+        // stop inside the poster blend. Read the exact colour at the stats
+        // row centre (10dp top padding + half the 28dp chip = 24 units below
+        // the poster bottom) through the same stops the UI draws.
+        val posterH = 480f
+        val area = 56f
+        val total = posterH + area
+        val stops = PosterContrast.posterBackgroundStops(posterH, area)
+        val statsCenter = (posterH + 24f) / total
+        val bg = rgb(0xF6, 0xF5, 0xF1)
+        val groundLum = PosterContrast.luminance(bg)
+        fun washColors(p: PosterTextPalette): List<Int> = listOf(
+            bg, bg, p.zoneArgb, p.zoneArgb, p.zoneArgb,
+            p.extensionArgb, p.extensionSoftArgb, bg,
+        )
+        // Light-pink poster in the light theme (the 《心野》 phone case).
+        val pink = PosterContrast.paletteFor(
+            sampledArgb = rgb(0xF0, 0xCB, 0xD0),
+            darkTheme = false,
+            pageBgArgb = bg,
+            pageTextArgb = rgb(0x1A, 0x1C, 0x20),
+            warmArgb = rgb(0xD5, 0x85, 0x14),
+        )
+        val pinkWash = PosterContrast.colorAt(stops, washColors(pink), statsCenter)
+        val pinkLum = PosterContrast.luminance(pinkWash)
+        assertTrue("pink wash at stats row tinted: $pinkLum", pinkLum <= groundLum - 0.28f)
+        assertTrue("pink wash is not the page ground", pinkWash != bg)
+        val pr = (pinkWash shr 16) and 0xFF
+        val pg = (pinkWash shr 8) and 0xFF
+        val pb = pinkWash and 0xFF
+        assertTrue("pink wash keeps hue: $pr,$pg,$pb", pr > pg && pg >= pb)
+        assertTrue("pink wash separation visible: r-g=${pr - pg}", pr - pg >= 15)
+        assertTrue(
+            "stats ink readable on pink wash",
+            PosterContrast.contrastRatio(pink.chipValueArgb, pinkWash) >= 4.5f,
+        )
+        assertEquals(pink.extensionArgb, PosterContrast.colorAt(stops, washColors(pink), stops[5]))
+        assertEquals(bg, PosterContrast.colorAt(stops, washColors(pink), 2f))
+        // Dark poster in the light theme: wash under the stats row must carry
+        // the dark sampled hue instead of the white ground, white ink on it.
+        val dark = PosterContrast.paletteFor(
+            sampledArgb = rgb(0x20, 0x24, 0x2E),
+            darkTheme = false,
+            pageBgArgb = bg,
+            pageTextArgb = rgb(0x1A, 0x1C, 0x20),
+            warmArgb = rgb(0xD5, 0x85, 0x14),
+        )
+        val darkWash = PosterContrast.colorAt(stops, washColors(dark), statsCenter)
+        assertTrue("dark wash at stats row tinted: ${PosterContrast.luminance(darkWash)}", PosterContrast.luminance(darkWash) <= 0.25f)
+        assertTrue("dark wash is not the page ground", darkWash != bg)
+        assertTrue(
+            "white stats ink readable on dark wash",
+            PosterContrast.contrastRatio(PosterContrast.WHITE, darkWash) >= 4.5f,
+        )
     }
 
     @Test
