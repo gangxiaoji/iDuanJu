@@ -214,4 +214,5 @@ internal object ProfileIcons {
     val cloud = Icons.Outlined.CloudSync
     val backup = Icons.Outlined.Backup
     val restore = Icons.Outlined.SettingsBackupRestore
+    val crash = Icons.Outlined.BugReport
 }

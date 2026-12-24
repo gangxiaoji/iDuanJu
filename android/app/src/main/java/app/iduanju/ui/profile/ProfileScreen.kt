@@ -294,6 +294,8 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             }
             RowDivider()
             ActRow("清空播放缓存", ProfileIcons.trash, scope, notify) { withContext(Dispatchers.IO) { java.io.File(ctx.cacheDir, "hg-play").deleteRecursively() }; "播放缓存已清空" }
+            RowDivider()
+            LinkRow("崩溃日志（诊断）", ProfileIcons.crash, sub = "查看 last_crash.txt、渲染诊断与插件索引摘要") { go("crash-log") }
         }
     }
 
