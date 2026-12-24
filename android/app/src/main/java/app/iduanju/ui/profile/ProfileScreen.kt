@@ -190,7 +190,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
             RowDivider()
             LinkRow("RSS 阅读", Icons.Outlined.RssFeed, sub = "订阅 RSS / Atom 与阅读插件") { go("rss") }
             RowDivider()
-            LinkRow("工具", ProfileIcons.plugin, sub = "运行已启用工具插件中的 Recipe 工具") { go("tools") }
+            LinkRow("工具", ProfileIcons.plugin, sub = "运行已启用工具插件提供的工具") { go("tools") }
             RowDivider()
             val loggedMusic = ia.musicStore.sourcePrefs.count { !it.customCookie.isNullOrBlank() }
             val totalMusicSrc = ia.musicStore.enabledOnlineSources.size + ia.musicStore.nasConfigs.size

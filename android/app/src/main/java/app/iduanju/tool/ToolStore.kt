@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Minimal persistence port keeps the portable merge logic JVM-testable. */
-internal interface ToolPrefs {
+interface ToolPrefs {
     fun read(): String
     fun write(value: String)
 }
@@ -32,14 +32,27 @@ data class ToolPortableItem(
         .put("updatedAtMs", updatedAtMs)
 }
 
-/** Only favorites and recent ordering are portable; transient inputs/results/history bodies stay local. */
-class ToolStore internal constructor(private val prefs: ToolPrefs) {
+data class ToolHistoryEntry(
+    val key: String,
+    val summary: String,
+    val createdAtMs: Long,
+)
+
+/**
+ * Fork ToolStore (favorites/recent, LWW portable merge, unknown-field
+ * preservation) merged with upstream tool history/state support.
+ * Favorites and recent ordering are portable; history/state stay local.
+ */
+class ToolStore(private val prefs: ToolPrefs) {
     constructor(context: Context) : this(AndroidToolPrefs(context))
 
     var favorites by mutableStateOf<Set<String>>(emptySet())
         private set
     var recent by mutableStateOf<List<String>>(emptyList())
         private set
+    var history by mutableStateOf<List<ToolHistoryEntry>>(emptyList())
+        private set
+    private var states = mutableMapOf<String, JSONObject>()
     private val updated = LinkedHashMap<String, Long>()
     private var unknownFields = JSONObject()
 
@@ -47,11 +60,15 @@ class ToolStore internal constructor(private val prefs: ToolPrefs) {
 
     fun isFavorite(pluginId: String, toolId: String): Boolean = key(pluginId, toolId) in favorites
 
-    fun setFavorite(pluginId: String, toolId: String, enabled: Boolean) {
-        val itemKey = key(pluginId, toolId)
-        favorites = if (enabled) favorites + itemKey else favorites - itemKey
-        updated[itemKey] = System.currentTimeMillis()
+    fun setFavorite(key: String, enabled: Boolean) {
+        if (!validKey(key)) return
+        favorites = if (enabled) favorites + key else favorites - key
+        updated[key] = System.currentTimeMillis()
         persist()
+    }
+
+    fun setFavorite(pluginId: String, toolId: String, enabled: Boolean) {
+        setFavorite(key(pluginId, toolId), enabled)
     }
 
     fun recordOpen(pluginId: String, toolId: String) {
@@ -61,12 +78,31 @@ class ToolStore internal constructor(private val prefs: ToolPrefs) {
         persist()
     }
 
+    fun recordResult(pluginId: String, toolId: String, summary: String, state: Map<String, Any?>, persistKeys: Set<String>) {
+        val itemKey = key(pluginId, toolId)
+        history = (listOf(ToolHistoryEntry(itemKey, summary.take(2000), System.currentTimeMillis())) + history)
+            .filter { it.key == itemKey || it.key.startsWith("$pluginId:") }.let { own ->
+                own.take(100) + history.filter { !it.key.startsWith("$pluginId:") }
+            }.sortedByDescending { it.createdAtMs }.take(1000)
+        val saved = JSONObject()
+        state.filterKeys { it in persistKeys }.forEach { (stateKey, value) -> saved.put(stateKey.take(200), value) }
+        states[itemKey] = saved
+        persist()
+    }
+
+    fun stateFor(pluginId: String, toolId: String): Map<String, Any?> {
+        val value = states[key(pluginId, toolId)] ?: return emptyMap()
+        return value.keys().asSequence().associateWith { value.opt(it) }
+    }
+
     fun portableItems(): List<ToolPortableItem> {
-        val keys = (updated.keys + favorites + recent).distinct()
+        val keys = (updated.keys + favorites + recent + states.keys).distinct()
         return keys.map { itemKey ->
             ToolPortableItem(itemKey, itemKey in favorites, recent.indexOf(itemKey), updated[itemKey] ?: 0L)
         }.sortedBy { it.key }
     }
+
+    fun applyPortable(item: ToolPortableItem) = applyPortable(listOf(item))
 
     /** LWW per tool; a missing archive field never clears local state. */
     fun applyPortable(items: List<ToolPortableItem>) {
@@ -114,25 +150,67 @@ class ToolStore internal constructor(private val prefs: ToolPrefs) {
         applyPortable(items)
     }
 
+    fun replacePortableKeys(keys: Set<String>) {
+        favorites = favorites.filter { it in keys }.toSet()
+        recent = recent.filter { it in keys }
+        val kept = updated.filterKeys { it in keys }
+        updated.clear()
+        updated.putAll(kept)
+        persist()
+    }
+
+    fun clearHistory() {
+        history = emptyList()
+        persist()
+    }
+
+    fun clearRecent() {
+        recent = emptyList()
+        persist()
+    }
+
+    fun clearPlugin(pluginId: String) {
+        favorites = favorites.filterNot { it.startsWith("$pluginId:") }.toSet()
+        recent = recent.filterNot { it.startsWith("$pluginId:") }
+        history = history.filterNot { it.key.startsWith("$pluginId:") }
+        states.keys.filter { it.startsWith("$pluginId:") }.forEach(states::remove)
+        updated.keys.filter { it.startsWith("$pluginId:") }.forEach(updated::remove)
+        persist()
+    }
+
     private fun load() {
         val root = runCatching { JSONObject(prefs.read().ifBlank { "{}" }) }.getOrElse { JSONObject() }
         favorites = strings(root.optJSONArray("favorites")).filter(::validKey).toSet()
         recent = strings(root.optJSONArray("recent")).filter(::validKey).take(MAX_RECENT)
+        val historyArray = root.optJSONArray("history") ?: JSONArray()
+        history = (0 until minOf(historyArray.length(), 1000)).mapNotNull { index ->
+            val row = historyArray.optJSONObject(index) ?: return@mapNotNull null
+            val itemKey = row.optString("key")
+            if (!validKey(itemKey)) null else ToolHistoryEntry(itemKey, row.optString("summary").take(2000), row.optLong("createdAtMs"))
+        }
+        val stateObject = root.optJSONObject("states") ?: JSONObject()
+        stateObject.keys().forEach { itemKey ->
+            if (validKey(itemKey)) stateObject.optJSONObject(itemKey)?.let { states[itemKey] = it }
+        }
         root.optJSONObject("updated")?.let { source ->
             source.keys().forEach { itemKey ->
                 if (validKey(itemKey)) updated[itemKey] = source.optLong(itemKey, 0L).coerceAtLeast(0L)
             }
         }
-        // Preserve future compatible fields (e.g. a newer app's local-only history/state) on writes.
+        // Preserve future compatible fields on writes; history/states are owned above.
         unknownFields = JSONObject(root.toString()).apply {
-            remove("favorites"); remove("recent"); remove("updated")
+            remove("favorites"); remove("recent"); remove("updated"); remove("history"); remove("states")
         }
     }
 
     private fun persist() {
+        val stateJson = JSONObject()
+        states.forEach { (itemKey, value) -> stateJson.put(itemKey, value) }
         val root = JSONObject(unknownFields.toString())
             .put("favorites", JSONArray(favorites.sorted()))
             .put("recent", JSONArray(recent))
+            .put("history", JSONArray(history.map { row -> JSONObject().put("key", row.key).put("summary", row.summary).put("createdAtMs", row.createdAtMs) }))
+            .put("states", stateJson)
             .put("updated", JSONObject().apply { updated.forEach { (itemKey, at) -> put(itemKey, at) } })
         prefs.write(root.toString())
     }
@@ -157,9 +235,4 @@ class ToolStore internal constructor(private val prefs: ToolPrefs) {
         const val MAX_PORTABLE_ITEMS = 5000
         const val MAX_KEY_LENGTH = 400
     }
-}
-
-class ToolBackup(private val store: ToolStore) {
-    fun exportJson(): JSONArray = store.exportPortableJson()
-    fun importJson(value: JSONArray?) = store.importPortableJson(value)
 }

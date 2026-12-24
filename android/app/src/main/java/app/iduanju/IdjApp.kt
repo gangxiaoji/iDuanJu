@@ -45,6 +45,9 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         private set
     lateinit var musicPlayer: app.iduanju.music.MusicPlayerController
         private set
+    val toolStore by lazy { app.iduanju.tool.ToolStore(this) }
+    val toolFiles by lazy { app.iduanju.tool.ToolFileBridge(this) }
+    val toolStreams by lazy { app.iduanju.tool.ToolStreamBridge() }
 
     /** Covers: 黄果 CDNs obfuscate images (AES / XOR) — decoded in an OkHttp interceptor; TVBox covers carry request headers. */
     override fun newImageLoader(): coil.ImageLoader = coil.ImageLoader.Builder(this)
@@ -65,6 +68,7 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         app.iduanju.ui.components.GlassRenderSafety.init(this)
         app.iduanju.ui.components.StartupCrashLog.install(this)
         settings = SettingsStore(this)
+        app.iduanju.core.plugin.PluginHost.toolCapabilityBridge = app.iduanju.tool.ToolHostBridge::handle
         contentFilter = app.iduanju.data.ContentFilterStore(this).also { it.apply() }
         app.iduanju.core.novel.NovelSources.configureStorage(filesDir)
         HGPlayerDevice.storageDir = filesDir

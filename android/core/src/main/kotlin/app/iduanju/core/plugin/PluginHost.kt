@@ -374,9 +374,12 @@ class PluginHost(
             is Map<*, *> -> JSONObject(v).toString(); is List<*> -> JSONArray(v).toString()
             else -> JSONObject.quote(v.toString())
         }
+        if (name.startsWith("file.") || name.startsWith("stream.") || name.startsWith("web.") || name.startsWith("tool.")) {
+            return out(callToolHost(name, a))
+        }
         return when (name) {
             "host.version" -> out(JSONObject().put("app", PluginManifest.APP_VERSION).put("spec", "idj1"))
-            "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url"))
+            "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url", "files", "streams", "web"))
             "http.request" -> out(httpRequest(a, deadlineNanos))
             "http.allowed" -> out(allowed(str("url")))
             "cookie.get" -> out(cookieGet(a))
@@ -435,6 +438,18 @@ class PluginHost(
             "log" -> { log("📝 " + str("m").take(500)); null }
             else -> throw PluginException("E_UNSUPPORTED", "未知的宿主能力 $name")
         }
+    }
+
+    private fun callToolHost(name: String, args: JSONObject): Any? {
+        val allowed = when {
+            name.startsWith("file.") -> if (name == "file.write") manifest.files && manifest.downloads else manifest.files
+            name.startsWith("stream.") -> manifest.streams
+            name.startsWith("web.") -> manifest.web
+            else -> manifest.type == PluginType.tool
+        }
+        if (!allowed) throw PluginException("E_PERMISSION", "manifest 没有声明 $name 所需权限")
+        val bridge = toolCapabilityBridge ?: throw PluginException("E_UNSUPPORTED", "当前平台未实现 $name")
+        return bridge.invoke(manifest, name, args)
     }
 
     private fun needStorage() { if (!manifest.storage) throw PluginException("E_PERMISSION", "manifest 没有声明 permissions.storage") }
@@ -649,6 +664,8 @@ class PluginHost(
         const val MAX_NODES = 300_000
         val FORBIDDEN_HEADERS = setOf("cookie", "cookie2", "host", "proxy-authorization", "connection",
             "content-length", "transfer-encoding", "te", "upgrade", "proxy-connection", "keep-alive")
+
+        @Volatile var toolCapabilityBridge: ((PluginManifest, String, JSONObject) -> Any?)? = null
 
         fun fail(m: String) = PluginException("E_INTERNAL", m)
 

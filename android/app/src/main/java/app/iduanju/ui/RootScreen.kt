@@ -81,7 +81,9 @@ import app.iduanju.ui.search.SearchScreen
 import app.iduanju.ui.rss.RssArticleScreen
 import app.iduanju.ui.rss.RssHomeScreen
 import app.iduanju.ui.rss.RssSettingsScreen
-import app.iduanju.tool.RecipeToolScreen
+import app.iduanju.ui.tool.ToolLibraryScreen
+import app.iduanju.ui.tool.ToolMarketScreen
+import app.iduanju.ui.tool.ToolWorkspaceScreen
 import app.iduanju.ui.theme.IdjThemeColors
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -410,7 +412,28 @@ fun RootScreen(initialRoute: String? = null) {
                             )
                         }
                         composable("rss/settings") { RssSettingsScreen(onBack = { nav.popBackStack() }) }
-                        composable("tools") { RecipeToolScreen(onBack = { nav.popBackStack() }) }
+                        composable("tools") {
+                            ToolLibraryScreen(
+                                onOpen = { pluginId, toolId ->
+                                    nav.navigate("tool/${android.net.Uri.encode(pluginId)}/${android.net.Uri.encode(toolId)}")
+                                },
+                                onMarket = { nav.navigate("tools/market") },
+                            )
+                        }
+                        composable("tools/market") { ToolMarketScreen(onBack = { nav.popBackStack() }) }
+                        composable(
+                            "tool/{pluginId}/{toolId}",
+                            arguments = listOf(
+                                navArgument("pluginId") { type = NavType.StringType },
+                                navArgument("toolId") { type = NavType.StringType },
+                            ),
+                        ) { entry ->
+                            ToolWorkspaceScreen(
+                                pluginId = android.net.Uri.decode(entry.arguments?.getString("pluginId").orEmpty()),
+                                toolId = android.net.Uri.decode(entry.arguments?.getString("toolId").orEmpty()),
+                                onBack = { nav.popBackStack() },
+                            )
+                        }
                         composable("tg/tdlib") {
                             app.iduanju.tg.TDLibSettingsScreen(
                                 onBack = { nav.popBackStack() },

@@ -489,7 +489,10 @@ private fun AppBackup.mergePortable(ctx: Context, app: IdjApp, portable: JSONObj
     }
 
     // Legacy archives without toolItems leave local tool preferences untouched.
-    portable.optJSONArray("toolItems")?.let { ToolBackup(ToolStore(ctx)).importJson(it) }
+    when (val toolItems = portable.opt("toolItems")) {
+        is JSONArray -> ToolBackup(ToolStore(ctx)).importJson(toolItems)
+        is JSONObject -> ToolBackup(ToolStore(ctx)).importJson(toolItems)
+    }
 
     // TG channels
     portable.optJSONArray("tgChannels")?.let { arr ->

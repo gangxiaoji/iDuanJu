@@ -53,6 +53,12 @@ data class PluginManifest(
     val integrityHash: String? = null,
     val loginUrl: String? = null,
     val cookieShare: List<CookieShareRule> = emptyList(),
+    val toolApiVersion: Int? = null,
+    val web: Boolean = false,
+    val webNetwork: Boolean = false,
+    val streams: Boolean = false,
+    val files: Boolean = false,
+    val downloads: Boolean = false,
     val raw: JSONObject,
 ) {
     val httpDomains get() = http
@@ -156,6 +162,12 @@ data class PluginManifest(
                 integrityHash = integHash,
                 loginUrl = o.optString("loginUrl").ifEmpty { null },
                 cookieShare = cookieShare,
+                toolApiVersion = if (o.has("toolApiVersion")) o.optInt("toolApiVersion", 0) else null,
+                web = perms.optBoolean("web"),
+                webNetwork = perms.optBoolean("webNetwork"),
+                streams = perms.optBoolean("streams"),
+                files = perms.optBoolean("files"),
+                downloads = perms.optBoolean("downloads"),
                 raw = o,
             )
         }
