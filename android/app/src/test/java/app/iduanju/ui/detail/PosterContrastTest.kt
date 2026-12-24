@@ -184,9 +184,13 @@ class PosterContrastTest {
         val dtail = PosterContrast.mix(dark.extensionArgb, bg, 0.35f)
         assertTrue("dark tail tinted below ground", PosterContrast.luminance(dtail) < ground)
         assertTrue("dark tail is not the plain ground", dtail != bg)
+        // Stats ink sits on the chip's own solid zone background
+        // (chipBackgroundArgb = zone, drawn at 0.92 alpha over the tail),
+        // not directly on the gradient tail -- assert the rendered pair.
         assertTrue(
-            "white stats ink readable on dark tail",
-            PosterContrast.contrastRatio(PosterContrast.WHITE, dtail) >= 4.5f,
+            "white stats ink readable on dark chip background",
+            PosterContrast.contrastRatio(dark.chipLabelArgb, dark.chipBackgroundArgb) >= 4.5f &&
+                PosterContrast.contrastRatio(PosterContrast.WHITE, dark.chipBackgroundArgb) >= 4.5f,
         )
         // Dark theme: mixes sit strictly between the extension and the dark
         // ground, so the tail melts down into the page instead of blocking.
