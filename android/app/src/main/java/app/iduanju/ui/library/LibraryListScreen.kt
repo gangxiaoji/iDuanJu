@@ -39,6 +39,7 @@ import app.iduanju.ui.components.*
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.home.visibleHomeProgress
+import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.profile.SubPage
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
@@ -125,7 +126,7 @@ fun LibraryListScreen(
                         GridCells.Fixed(LocalLayoutMetrics.current.posterCols),
                         Modifier.fillMaxSize(),
                         grid,
-                        PaddingValues(start = 16.dp, end = 16.dp, top = top + 8.dp, bottom = bottom),
+                        PaddingValues(start = SettingsListTokens.pageHorizontalPadding, end = SettingsListTokens.pageHorizontalPadding, top = top + 8.dp, bottom = bottom),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -209,7 +210,7 @@ fun LibraryListScreen(
                 GridCells.Fixed(LocalLayoutMetrics.current.listCols),
                 Modifier.fillMaxSize(),
                 grid,
-                PaddingValues(start = 16.dp, end = 8.dp, top = top + 8.dp, bottom = bottom),
+                PaddingValues(start = SettingsListTokens.pageHorizontalPadding, end = SettingsListTokens.pageHorizontalPadding, top = top + 8.dp, bottom = bottom),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -302,7 +303,9 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
     var menu by remember { mutableStateOf(false) }
     Box(modifier) {
         Row(
-            Modifier.fillMaxWidth().pressLongClick(0.98f, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
+            Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
+                .pressLongClick(0.98f, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) }
+                .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(Modifier.size(64.dp, 86.dp).continuitySharedElement("poster-${p.seriesId}").clip(RoundedCornerShape(8.dp)).background(c.glass)) {

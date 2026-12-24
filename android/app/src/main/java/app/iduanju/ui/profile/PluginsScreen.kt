@@ -865,7 +865,7 @@ private fun LazyListScope.channelWorkbenchItems(
             if (!isCollapsed) {
                 itemsIndexed(bucketList, key = { _, p -> "pl_${p.id}" }, contentType = { _, _ -> "plugin_row" }) { idx, p ->
                     val isLast = idx == bucketList.lastIndex
-                    val rowShape = if (isLast) RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp) else RoundedCornerShape(0.dp)
+                    val rowShape = if (isLast) RoundedCornerShape(bottomStart = SettingsListTokens.cardCorner, bottomEnd = SettingsListTokens.cardCorner) else RoundedCornerShape(0.dp)
                     val manifest = remember(p.id, p.version) { store.manifest(p.id) }
                     val allowsLogin = manifest?.login == true
                     val prof = accounts.profile(p.id)
@@ -1050,7 +1050,7 @@ private fun LazyListScope.subscriptionListItems(
 
     item("sub_auto_refresh_card") {
         val settings = IdjApp.instance.settings
-        Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).dsCard(16.dp)) {
+        Box(Modifier.fillMaxWidth().padding(bottom = SettingsListTokens.cardBottomPadding).dsCard(SettingsListTokens.cardCorner)) {
             SwitchRow(
                 title = "自动更新订阅源",
                 icon = Icons.Outlined.Sync,
@@ -1193,7 +1193,7 @@ private fun LazyListScope.macCmsListItems(
         }
     } else {
         items(filteredCms, key = { "cms_${it.key}" }, contentType = { "cms_row" }) { s ->
-            Box(Modifier.fillMaxWidth().padding(bottom = 8.dp).dsCard(16.dp)) {
+            Box(Modifier.fillMaxWidth().padding(bottom = SettingsListTokens.cardBottomPadding).dsCard(SettingsListTokens.cardCorner)) {
                 SourceRow(
                     ProfileIcons.server,
                     s.name,

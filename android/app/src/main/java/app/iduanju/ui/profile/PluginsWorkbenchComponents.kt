@@ -217,7 +217,7 @@ internal fun SubscriptionDetailContent(
                     if (dupCount > 1) "同时存在于 $dupCount 个订阅" else null,
                     e.description?.takeIf { it.isNotBlank() },
                 ).joinToString(" · ")
-                Box(Modifier.fillMaxWidth().dsCard(15.dp)) {
+                Box(Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)) {
                     EntryRow(
                         title = e.name,
                         tags = listOfNotNull(
@@ -242,7 +242,7 @@ internal fun SubscriptionDetailContent(
             val uniqueSubCms = subVisibleCms.distinctBy { it.api }
             items(uniqueSubCms, key = { "subc_${it.api}" }) { e ->
                 val added = cms.sites.any { st -> runCatching { app.iduanju.core.cms.MacCMS.normalize(e.api) == st.api }.getOrDefault(false) }
-                Box(Modifier.fillMaxWidth().dsCard(15.dp)) {
+                Box(Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)) {
                     EntryRow(
                         title = e.name,
                         tags = listOfNotNull("MacCMS", if (e.adult == true) "18+" else null),
@@ -425,7 +425,7 @@ internal fun BucketHeaderRow(
     onToggleBucketEnabled: () -> Unit,
 ) {
     val c = IdjThemeColors
-    val shape = if (collapsed) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    val shape = if (collapsed) RoundedCornerShape(SettingsListTokens.cardCorner) else RoundedCornerShape(topStart = SettingsListTokens.cardCorner, topEnd = SettingsListTokens.cardCorner)
     Row(
         Modifier.fillMaxWidth()
             .padding(top = 6.dp)
@@ -497,7 +497,7 @@ internal fun SubscriptionSummaryCard(
         else -> c.ok
     }
     Row(
-        Modifier.fillMaxWidth().padding(bottom = 10.dp).dsCard(16.dp).rowClick(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(bottom = SettingsListTokens.cardBottomPadding).dsCard(SettingsListTokens.cardCorner).rowClick(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(9.dp).clip(CircleShape).background(dotColor))
@@ -702,7 +702,7 @@ internal fun SourceRow(
 ) {
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = SettingsListTokens.rowHorizontalPadding, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = if (on) c.accent else c.secondary, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {

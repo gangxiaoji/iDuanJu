@@ -59,6 +59,19 @@ import dev.chrisbanes.haze.hazeSource
 
 /** Shared building blocks for 我的 / 片源管理 / 插件 — iOS grouped rows (ProfileView.link, SourcesView.group). */
 
+/** Phase-3 list tokens shared by 我的 / 设置 / 插件 / 收藏库 rows and cards. */
+internal object SettingsListTokens {
+    val pageHorizontalPadding: Dp = 16.dp
+    val sectionSpacing: Dp = 18.dp
+    val groupGap: Dp = 8.dp
+    val cardCorner: Dp = 18.dp
+    val cardBottomPadding: Dp = 10.dp
+    val rowMinHeight: Dp = 50.dp
+    val rowHorizontalPadding: Dp = 14.dp
+    val rowVerticalPadding: Dp = 12.dp
+    val dividerStart: Dp = 50.dp
+}
+
 /**
  * Sub-page frame: [content] fills the page and scrolls under one pinned header, a [DSNavBar] on the iOS pinned glass
  * (page colour over a single blur + hairline) that fades in once [pinned]. [content] gets the header height as its top
@@ -95,9 +108,9 @@ internal fun SettingsPage(title: String, onBack: () -> Unit, content: @Composabl
     val scroll = rememberScrollState()
     SubPage(title, onBack, { scroll.value > 4 }) { top ->
         Column(
-            Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = 16.dp).padding(top = top + 12.dp, bottom = 40.dp)
+            Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = SettingsListTokens.pageHorizontalPadding).padding(top = top + 12.dp, bottom = 40.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(SettingsListTokens.sectionSpacing),
             content = content,
         )
     }
@@ -105,12 +118,12 @@ internal fun SettingsPage(title: String, onBack: () -> Unit, content: @Composabl
 
 /** [SettingsPage] for pages with many groups: each group is one lazy item. */
 @Composable
-internal fun SettingsListPage(title: String, onBack: () -> Unit, spacing: Dp = 18.dp, content: LazyListScope.() -> Unit) {
+internal fun SettingsListPage(title: String, onBack: () -> Unit, spacing: Dp = SettingsListTokens.sectionSpacing, content: LazyListScope.() -> Unit) {
     val list = rememberLazyListState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     SubPage(title, onBack, { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 4 }) { top ->
         LazyColumn(
-            Modifier.fillMaxSize().imePadding(), list, PaddingValues(start = 16.dp, end = 16.dp, top = top + 12.dp, bottom = bottom + 40.dp),
+            Modifier.fillMaxSize().imePadding(), list, PaddingValues(start = SettingsListTokens.pageHorizontalPadding, end = SettingsListTokens.pageHorizontalPadding, top = top + 12.dp, bottom = bottom + 40.dp),
             verticalArrangement = Arrangement.spacedBy(spacing), content = content,
         )
     }
@@ -120,21 +133,21 @@ internal fun SettingsListPage(title: String, onBack: () -> Unit, spacing: Dp = 1
 @Composable
 internal fun Group(title: String? = null, footer: String? = null, rows: @Composable ColumnScope.() -> Unit) {
     val c = IdjThemeColors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(SettingsListTokens.groupGap)) {
         title?.let { Text(it, color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp).semantics { heading() }) }
-        Column(Modifier.fillMaxWidth().dsCard(18.dp), content = rows)
+        Column(Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner), content = rows)
         footer?.let { Text(it, color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 4.dp)) }
     }
 }
 
 @Composable
-internal fun RowDivider() = Hairline(Modifier.padding(start = 50.dp))
+internal fun RowDivider() = Hairline(Modifier.padding(start = SettingsListTokens.dividerStart))
 
 /** iOS ProfileView.link: icon · title · trailing secondary text · chevron. */
 @Composable
 internal fun LinkRow(title: String, icon: ImageVector?, trailing: String? = null, sub: String? = null, tint: Color? = null, onClick: () -> Unit) {
     val c = IdjThemeColors
-    Row(Modifier.fillMaxWidth().rowClick(onClick = onClick).heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().rowClick(onClick = onClick).heightIn(min = SettingsListTokens.rowMinHeight).padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) { Icon(icon, null, tint = tint ?: c.text, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
             Text(title, color = tint ?: c.text, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -153,7 +166,7 @@ internal fun SwitchRow(title: String, icon: ImageVector?, sub: String?, on: Bool
     val src = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().pressWash(src).toggleable(on, src, null, role = Role.Switch) { haptics.toggle(it); onChange(it) }
-            .heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+            .heightIn(min = SettingsListTokens.rowMinHeight).padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) { Icon(icon, null, tint = c.text, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(14.dp)) }

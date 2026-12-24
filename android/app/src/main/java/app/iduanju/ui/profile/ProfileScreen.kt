@@ -479,7 +479,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
 /** [Group] with the page gutter. */
 @Composable
 private fun GroupItem(title: String? = null, rows: @Composable ColumnScope.() -> Unit) =
-    Box(Modifier.padding(horizontal = 16.dp)) { Group(title, rows = rows) }
+    Box(Modifier.padding(horizontal = SettingsListTokens.pageHorizontalPadding)) { Group(title, rows = rows) }
 
 /** Generic account cards for every installed enabled plugin with `permissions.login: true`. */
 @Composable
@@ -497,7 +497,7 @@ private fun PluginAccountsBlock(
         if (plugins.size > 1) {
             val logged = plugins.count { accounts.profile(it.id) != null }
             Row(
-                Modifier.padding(horizontal = 16.dp).fillMaxWidth().dsCard(18.dp)
+                Modifier.padding(horizontal = 16.dp).fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
                     .rowClick(onClick = { expanded = !expanded }).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -520,7 +520,7 @@ private fun PluginAccountsBlock(
             val isSyncing = pid in accounts.syncing
             val supportsQr = accounts.supportsQrLogin(pid)
             Row(
-                Modifier.padding(horizontal = 16.dp).fillMaxWidth().dsCard(18.dp)
+                Modifier.padding(horizontal = 16.dp).fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
                     .then(if (prof == null) Modifier.rowClick(onClick = { onLogin(pid) }) else Modifier).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
