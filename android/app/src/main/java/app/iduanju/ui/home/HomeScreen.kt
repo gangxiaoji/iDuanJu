@@ -560,7 +560,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         Spacer(Modifier.width(10.dp))
                         Box(
                             Modifier
-                                .size(42.dp)
+                                .size(44.dp)
                                 .testTag("home.filter")
                                 .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true },
                             contentAlignment = Alignment.Center,
@@ -598,7 +598,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         Row(
                             Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(44.dp)
                                 .continuitySharedBounds(
                                     key = "search-bar-capsule",
                                     durationMs = Motion.MENU_DRAWER,
@@ -626,7 +626,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         HomeUpdateHubButton(updateHub, onUpdateHubClick)
                         Box(
                             Modifier
-                                .size(42.dp)
+                                .size(44.dp)
                                 .testTag("home.filter")
                                 .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true },
                             contentAlignment = Alignment.Center,
@@ -986,7 +986,7 @@ private fun HomeUpdateHubButton(
     }
     Box(
         Modifier
-            .size(42.dp)
+            .size(44.dp)
             .testTag("home.update")
             .pressClick(label = desc, enabled = !detecting) { onClick() },
     ) {

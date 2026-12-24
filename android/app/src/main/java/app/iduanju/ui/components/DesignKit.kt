@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
+import app.iduanju.ui.theme.IdjAccentDark
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import dev.chrisbanes.haze.HazeState
@@ -416,7 +417,7 @@ fun Modifier.ymDockSurface(
             shadow = shadowElevation > 0.dp,
             shadowRadius = shadowElevation,
             strength = GlassStylePref.strength,
-            veil = 0f,
+            veil = dockVeilFor(c.dark),
         )
     }
     val fill = if (c.dark) Color(0xE60E0E12) else Color(0xF2FAF9F6)
@@ -796,7 +797,7 @@ fun CapsuleButton(title: String, icon: ImageVector? = null, trailing: ImageVecto
 /** [Play]: the primary 播放 action — the same saturated brand-blue capsule in light and dark (never theme-inverted). */
 enum class PillTone { Accent, Ink, White, Play }
 
-private val PlayGradient = Brush.linearGradient(listOf(Color(0xFFC8F542), Color(0xFFA8DF28)))
+private val PlayGradient = Brush.linearGradient(listOf(IdjAccentDark, Color(0xFF14B8A6)))
 
 /** `.btn`: 48 dp accent / ink / white / play capsule (32 dp small). */
 @Composable

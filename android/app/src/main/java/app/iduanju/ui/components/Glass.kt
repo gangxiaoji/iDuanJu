@@ -159,9 +159,11 @@ fun Modifier.glassSurface(
     fallbackAlpha = fallbackAlpha,
 )
 
-/** Tint floor of the tab bar and the rail. */
+/** Tint floor of the tab bar and the rail (pure, so phase-1 guard tests can pin it without Compose). */
+fun dockVeilFor(dark: Boolean): Float = if (dark) 0.86f else 0.90f
+
 @Composable
-fun dockVeil(): Float = if (IdjThemeColors.dark) 0.50f else 0.62f
+fun dockVeil(): Float = dockVeilFor(IdjThemeColors.dark)
 
 /** Unselected tab: stronger than secondary, as pictures move under the glass. */
 @Composable

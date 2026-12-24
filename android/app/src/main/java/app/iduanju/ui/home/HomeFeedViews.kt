@@ -122,6 +122,7 @@ import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.data.WatchProgress
 import app.iduanju.plugin.PluginStore
 import app.iduanju.ui.Routes
+import app.iduanju.ui.theme.IdjAccentDark
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
@@ -493,8 +494,8 @@ private val HeroKicker = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWei
 private val HeroTitle = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, platformStyle = NoFontPadding)
 private val HeroMeta = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, platformStyle = NoFontPadding)
 private val HeroButton = TextStyle(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, platformStyle = NoFontPadding)
-private val HeroScrim = Brush.linearGradient(listOf(Color.Black.copy(0.18f), Color.Black.copy(0.62f)))
-private val HeroSideScrim = Brush.linearGradient(listOf(Color.Black.copy(0.42f), Color.Black.copy(0.70f)))
+private val HeroScrim = Brush.linearGradient(listOf(Color.Black.copy(0.25f), Color.Black.copy(0.74f)))
+private val HeroSideScrim = Brush.linearGradient(listOf(Color.Black.copy(0.48f), Color.Black.copy(0.76f)))
 private const val HERO_CTA = "查看详情"
 private val CtaPad = 14.dp
 private val CtaIcon = 14.dp
@@ -604,8 +605,8 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f).fillMaxHeight().padding(top = 3.dp, bottom = 1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                app.iduanju.ui.components.DoodleSparkle(Color(0xFFC8F542), size = 9.dp)
-                Text(heroKicker(board, i), Modifier.testTag("home.hero.kicker.$i"), color = Color(0xFFC8F542), style = HeroKicker, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                app.iduanju.ui.components.DoodleSparkle(IdjAccentDark, size = 9.dp)
+                Text(heroKicker(board, i), Modifier.testTag("home.hero.kicker.$i"), color = IdjAccentDark, style = HeroKicker, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(s.title, Modifier.padding(top = 6.dp).testTag("home.hero.title.$i"), color = Color.White, style = HeroTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
             heroMeta(s).forEachIndexed { j, line ->
@@ -640,8 +641,8 @@ private fun HeroCta(i: Int, m: HeroMetrics, style: TextStyle, resumeFraction: Fl
                     Text(HERO_CTA, Modifier.weight(1f).testTag("home.hero.ctaText.$i"), color = Color(0xFF111317), style = style, maxLines = 1, softWrap = false)
                 }
                 if (resumeFraction > 0.01f) {
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.5.dp).background(Color(0xFFC8F542).copy(alpha = 0.24f))) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(resumeFraction.coerceIn(0.06f, 1f)).background(Color(0xFFC8F542)))
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.5.dp).background(IdjAccentDark.copy(alpha = 0.24f))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(resumeFraction.coerceIn(0.06f, 1f)).background(IdjAccentDark))
                     }
                 }
             }
@@ -665,7 +666,7 @@ private fun HeroDots(i: Int, count: Int, pager: PagerState) {
     Row(Modifier.testTag("home.hero.dots.$i").semantics { contentDescription = "第 ${current + 1} 部，共 $count 部" }, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(count) { n ->
             val w by animateDpAsState(if (n == current) 16.dp else 5.dp, DS.select(), label = "dot")
-            Box(Modifier.size(w, 5.dp).clip(CircleShape).background(if (n == current) Color(0xFFC8F542) else Color.White.copy(0.38f)))
+            Box(Modifier.size(w, 5.dp).clip(CircleShape).background(if (n == current) IdjAccentDark else Color.White.copy(0.38f)))
         }
     }
 }
