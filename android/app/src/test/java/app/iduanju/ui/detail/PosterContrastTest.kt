@@ -124,6 +124,41 @@ class PosterContrastTest {
     }
 
     @Test
+    fun hardwareBitmapConfigNeedsSoftwareCopy() {
+        // Real-device crash (1.0.88, nubia NX712J): Coil returned a HARDWARE
+        // bitmap and getPixel() threw. HARDWARE must take the copy path;
+        // ordinary software configs must not.
+        assertTrue(PosterContrast.needsSoftwareCopy("HARDWARE"))
+        assertFalse(PosterContrast.needsSoftwareCopy("ARGB_8888"))
+        assertFalse(PosterContrast.needsSoftwareCopy("RGB_565"))
+        assertFalse(PosterContrast.needsSoftwareCopy(null))
+    }
+
+    @Test
+    fun samplingFallsBackToNullWhenPixelReadThrows() {
+        // Any pixel-read failure (e.g. HARDWARE getPixel) must degrade to the
+        // default palette via a null sample, never propagate and crash.
+        val sampled = PosterContrast.sampleBottomAverage(24, 100) { _, _ ->
+            throw IllegalStateException("unable to getPixel(), pixel access is not supported on Config#HARDWARE bitmaps")
+        }
+        assertEquals(null, sampled)
+    }
+
+    @Test
+    fun samplingReturnsNullForEmptyBitmapAndAveragesBottomBand() {
+        assertEquals(null, PosterContrast.sampleBottomAverage(0, 100) { _, _ -> rgb(1, 2, 3) })
+        assertEquals(null, PosterContrast.sampleBottomAverage(24, 0) { _, _ -> rgb(1, 2, 3) })
+        assertEquals(
+            rgb(100, 0, 0),
+            PosterContrast.sampleBottomAverage(24, 100) { _, _ -> rgb(100, 0, 0) },
+        )
+        assertEquals(
+            null,
+            PosterContrast.sampleBottomAverage(24, 100) { _, _ -> 0x00112233 },
+        )
+    }
+
+    @Test
     fun ensureContrastKeepsReadableColourUnchanged() {
         assertEquals(PosterContrast.WHITE, PosterContrast.ensureContrast(PosterContrast.WHITE, rgb(0, 0, 0), 4.5f))
         val fixed = PosterContrast.ensureContrast(rgb(0xD5, 0x85, 0x14), rgb(0xF7, 0xF4, 0xEE), 4.5f)

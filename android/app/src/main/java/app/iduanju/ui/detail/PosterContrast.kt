@@ -102,6 +102,35 @@ object PosterContrast {
         return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 
+    /** True when [configName] denotes a HARDWARE bitmap, whose pixels cannot
+     * be read with getPixel() (throws IllegalStateException on devices such as
+     * nubia NX712J); such bitmaps must be copied to a software bitmap first. */
+    fun needsSoftwareCopy(configName: String?): Boolean = configName == "HARDWARE"
+
+    /** Sample the bottom band (24x10 grid from 70% height) through [pixelAt]
+     * and average it. Returns null for empty bitmaps or when any pixel read
+     * fails, so callers fall back to the default page-colour palette instead
+     * of crashing the detail page. */
+    fun sampleBottomAverage(width: Int, height: Int, pixelAt: (Int, Int) -> Int): Int? {
+        if (width <= 0 || height <= 0) return null
+        return try {
+            val cols = 24
+            val rows = 10
+            val y0 = (height * 0.70f).toInt().coerceIn(0, height - 1)
+            val pixels = ArrayList<Int>(cols * rows)
+            for (r in 0 until rows) {
+                val y = (y0 + (height - 1 - y0) * r / (rows - 1)).coerceIn(0, height - 1)
+                for (col in 0 until cols) {
+                    val x = (width * (col + 0.5f) / cols).toInt().coerceIn(0, width - 1)
+                    pixels += pixelAt(x, y)
+                }
+            }
+            averageBottom(pixels)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun adjustLuminance(color: Int, toward: Int, meets: (Float) -> Boolean): Int {
         if (meets(luminance(color))) return color
         var step = 0.05f

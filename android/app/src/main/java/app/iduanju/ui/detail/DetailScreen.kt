@@ -1,6 +1,8 @@
 package app.iduanju.ui.detail
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -864,20 +866,30 @@ private fun DetailPosterHero(
     val posterTitleColor = Color(posterPalette.titleArgb)
     val posterMetaColor = Color(posterPalette.metaArgb)
     val onPosterImageSuccess: (AsyncImagePainter.State.Success) -> Unit = { state ->
+        // Coil may hand back a HARDWARE bitmap (real-device crash on nubia
+        // NX712J, 1.0.88): getPixel() on it throws IllegalStateException.
+        // Copy HARDWARE bitmaps to a software ARGB_8888 bitmap before reading
+        // pixels, and never let sampling crash the detail page: any failure
+        // leaves the sample null and paletteFor falls back to page colours.
         val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-            val cols = 24
-            val rows = 10
-            val y0 = (bmp.height * 0.70f).toInt().coerceIn(0, bmp.height - 1)
-            val pixels = ArrayList<Int>(cols * rows)
-            for (r in 0 until rows) {
-                val y = (y0 + (bmp.height - 1 - y0) * r / (rows - 1)).coerceIn(0, bmp.height - 1)
-                for (col in 0 until cols) {
-                    val x = (bmp.width * (col + 0.5f) / cols).toInt().coerceIn(0, bmp.width - 1)
-                    pixels += bmp.getPixel(x, y)
+            var ownedCopy: Bitmap? = null
+            val sampled = try {
+                val source = if (PosterContrast.needsSoftwareCopy(bmp.config?.name)) {
+                    val copy = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+                    ownedCopy = copy
+                    Canvas(copy).drawBitmap(bmp, 0f, 0f, null)
+                    copy
+                } else {
+                    bmp
                 }
+                PosterContrast.sampleBottomAverage(source.width, source.height) { x, y -> source.getPixel(x, y) }
+            } catch (e: Exception) {
+                null
+            } finally {
+                ownedCopy?.recycle()
             }
-            sampledPosterArgb = PosterContrast.averageBottom(pixels)
+            if (sampled != null) sampledPosterArgb = sampled
         }
     }
 
