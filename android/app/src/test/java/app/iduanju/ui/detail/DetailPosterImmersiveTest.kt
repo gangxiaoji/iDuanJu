@@ -5,18 +5,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Poster immersive melt: the sampled-theme wash is a background-only layer
- * behind the art foot and the compact stats area — it resolves the 1.0.85
- * hard edge without ever occupying layout height, so the synopsis below the
- * stats row keeps its compact 1.0.89 spacing (1.0.91's 176dp blend Spacer
- * pushed it down and left a large blank gap). */
+/** Immersive poster melt (restored after 1.0.92 rejection): the art extends
+ * past its nominal 3:4 box and dissolves into the page ground in one
+ * continuous gradient -- the accepted 1.0.86 geometry. No colour rectangle
+ * under the stats row (1.0.92), no layout-height spacer pushing the synopsis
+ * down into a blank gap (1.0.91's 176dp band). */
 class DetailPosterImmersiveTest {
 
     @Test
-    fun backgroundStopsAreMonotonicAndEndAtPageGround() {
-        for (posterH in listOf(427f, 480f, 640f, 900f)) {
-            val stops = PosterContrast.posterBackgroundStops(posterH, posterStatsAreaHeight.value)
-            assertEquals(8, stops.size)
+    fun meltStopsAreMonotonicAndEndAtGround() {
+        for (posterH in listOf(300f, 480f, 640f, 900f)) {
+            val stops = posterBlendStops(posterH, posterBlendHeight.value)
+            assertEquals(7, stops.size)
             assertEquals(0f, stops.first(), 0.0001f)
             assertEquals(1f, stops.last(), 0.0001f)
             assertTrue(
@@ -27,25 +27,28 @@ class DetailPosterImmersiveTest {
     }
 
     @Test
-    fun washCoversBelowPosterWithoutOccupyingLayoutHeight() {
+    fun heroHeightIsNominalPosterPlusBlendOnly() {
         val posterH = 480.dp
-        // Layout: hero is exactly the nominal poster plus the compact stats
-        // area only. The colour band adds no height of its own.
-        assertEquals(10.dp, posterStatsTopPadding)
-        assertEquals(28.dp, posterStatsRowHeight)
-        assertEquals(18.dp, posterStatsBottomPadding)
-        assertEquals(56.dp, posterStatsAreaHeight)
-        assertEquals(posterH + posterStatsAreaHeight, posterHeroHeight(posterH))
+        assertEquals(96.dp, posterBlendHeight)
+        assertEquals(posterH + posterBlendHeight, posterHeroHeight(posterH))
+        // The 1.0.91 failure was a 176dp layout band; the melt must stay a
+        // compact 96dp tail so rating-to-synopsis spacing stays tight.
         assertTrue(posterHeroHeight(posterH) - posterH < 176.dp)
-        // The wash itself still straddles the nominal poster bottom and lands
-        // below it, inside the stats area, before melting to the ground.
-        val total = posterH.value + posterStatsAreaHeight.value
-        val posterBottom = posterH.value / total
-        val stops = PosterContrast.posterBackgroundStops(posterH.value, posterStatsAreaHeight.value)
-        assertTrue(stops[3] < posterBottom)
-        assertEquals(posterBottom, stops[4], 0.0001f)
-        assertEquals((posterH.value + 10f) / total, stops[5], 0.0001f)
-        assertEquals((posterH.value + 42f) / total, stops[6], 0.0001f)
-        assertTrue(stops[5] > posterBottom && stops[6] > stops[5] && stops[6] < 1f)
+        assertTrue(posterHeroHeight(posterH) - posterH <= 96.dp)
+    }
+
+    @Test
+    fun meltTailStraddlesNominalPosterBottom() {
+        // Zone ramp lands inside the art foot, the muted tail lands below the
+        // nominal poster bottom, and the gradient ends at the page ground --
+        // one continuous melt, never a rectangle with a hard bottom edge.
+        for (posterH in listOf(300f, 480f, 640f, 900f)) {
+            val total = posterH + posterBlendHeight.value
+            val posterBottom = posterH / total
+            val stops = posterBlendStops(posterH, posterBlendHeight.value)
+            assertTrue("zone inside art foot: $stops", stops[3] < posterBottom)
+            assertTrue("tail below poster bottom: $stops", stops[4] > posterBottom)
+            assertTrue("tail well above ground end: $stops", stops[5] < 1f && stops[5] > stops[4])
+        }
     }
 }

@@ -274,30 +274,6 @@ object PosterContrast {
         )
     }
 
-    /** Gradient stop fractions for the poster-foot background wash: 8 stops,
-     * strictly increasing for normal poster heights, ending at the page ground.
-     * Layout: top shade, clear art, zone ramp inside the poster foot, solid
-     * zone at the nominal poster bottom, then the sampled-theme extension
-     * immediately below the poster (strong at +10 units, soft at 75% of the
-     * stats area) before melting into the page ground at the hero bottom.
-     * The [statsAreaHeight] is only the compact title/stats area below the
-     * art; the wash is drawn behind that existing content and never needs
-     * extra layout height of its own. */
-    fun posterBackgroundStops(posterHeight: Float, statsAreaHeight: Float): List<Float> {
-        val poster = posterHeight.coerceAtLeast(0f)
-        val area = statsAreaHeight.coerceAtLeast(0f)
-        val total = (poster + area).coerceAtLeast(1f)
-        return listOf(
-            0f,
-            0.20f,
-            poster * 0.62f / total,
-            poster * 0.82f / total,
-            poster / total,
-            (poster + minOf(10f, area * 0.25f)) / total,
-            (poster + area * 0.75f) / total,
-            1f,
-        )
-    }
 
     /** Interpolate the ARGB colour at [fraction] through paired [stops] and
      * [colors] (same length, stops ascending). Fractions outside the stop

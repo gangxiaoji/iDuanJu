@@ -8,6 +8,7 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 class FrontendPhase1TokensTest {
 
@@ -39,6 +40,19 @@ class FrontendPhase1TokensTest {
     @Test
     fun darkThemeUsesUnifiedTealAccentToken() {
         assertEquals(IdjAccentDark, IdjDarkColors.accent)
+    }
+
+    @Test
+    fun lightBackgroundIsNeutralGreyNotWarm() {
+        // Mixed-scheme remainder: the light page ground was warm grey
+        // (0xFFF6F5F1, r noticeably above b). The neutral token keeps all
+        // channels within 2/255 of each other so poster washes, not the
+        // page colour, supply the warmth.
+        val bg = IdjLightColors.bg
+        val r = (bg.red * 255f).roundToInt()
+        val g = (bg.green * 255f).roundToInt()
+        val b = (bg.blue * 255f).roundToInt()
+        assertTrue("light bg r=$r g=$g b=$b is not neutral", abs(r - b) <= 2 && abs(r - g) <= 2)
     }
 
     @Test

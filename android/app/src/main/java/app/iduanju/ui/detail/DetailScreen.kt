@@ -367,6 +367,51 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val isTabletLayout = useTwoPane || usePortraitEditorial
     val haze = remember { HazeState() }
     val detailBackdrop = rememberGlassBackdrop(c.bg)
+    // Whole-page immersive wash (boss correction after 1.0.92): sample the
+    // poster once at screen level so the same palette can tint the whole
+    // detail page very softly behind the scrolling content, instead of the
+    // abrupt colour rectangle 1.0.92 drew under the rating strip. Reuses the
+    // small software-bitmap request + HARDWARE copy fallback; any failure
+    // leaves page colours (solid bg), never a crash.
+    val posterCoverUrl = d?.cover?.takeIf { it.isNotEmpty() }
+        ?: app.iduanju.data.Catalog.peekCover(activeSid)
+    var sampledPosterArgb by remember(posterCoverUrl) { mutableStateOf<Int?>(null) }
+    val pagePosterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
+        PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
+    }
+    val posterSampleContext = LocalContext.current
+    LaunchedEffect(posterCoverUrl) {
+        if (posterCoverUrl.isBlank()) return@LaunchedEffect
+        val sampled = try {
+            withContext(Dispatchers.IO) {
+                val appContext = posterSampleContext.applicationContext
+                val request = ImageRequest.Builder(appContext)
+                    .data(posterCoverUrl)
+                    .size(96, 128)
+                    .scale(Scale.FIT)
+                    .allowHardware(false)
+                    .build()
+                val drawable = (appContext.imageLoader.execute(request) as? SuccessResult)?.drawable
+                    ?: return@withContext null
+                val bmp = (drawable as? BitmapDrawable)?.bitmap
+                if (bmp != null) {
+                    samplePosterBitmap(bmp)
+                } else {
+                    val owned = drawable.toBitmap(96, 128)
+                    try {
+                        samplePosterBitmap(owned)
+                    } finally {
+                        owned.recycle()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (sampled != null) sampledPosterArgb = sampled
+    }
 
     val backCorner = if (reduceMotion) 0.dp else (24.dp * predictiveBackProgress.value)
     Box(
@@ -392,6 +437,19 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 .then(if (app.iduanju.ui.components.GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier),
             contentAlignment = Alignment.TopCenter,
         ) {
+            // Whole-page soft wash: the sampled immersive colour continues
+            // very softly behind the entire scrolling page and melts into
+            // c.bg toward the bottom -- no hard edge, no rectangle, and the
+            // background layer occupies no layout height.
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color(PosterContrast.mix(pagePosterPalette.extensionArgb, c.bg.toArgb(), 0.62f)),
+                        0.45f to Color(PosterContrast.mix(pagePosterPalette.extensionArgb, c.bg.toArgb(), 0.85f)),
+                        1f to c.bg,
+                    ),
+                ),
+            )
             when {
                 useTwoPane -> {
                     val dd = d!!
@@ -443,6 +501,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     showActions = true,
                                     topInset = false,
                                     horizontalPadding = 0.dp,
+                                    pagePalette = pagePosterPalette,
                                 )
                             }
                             if (!pipOnly) Column(
@@ -506,6 +565,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             showActions = true,
                             topInset = false,
                             horizontalPadding = 24.dp,
+                            pagePalette = pagePosterPalette,
                         )
                         if (!pipOnly) {
                         DetailTagsRow(dd, inset = 24.dp)
@@ -587,6 +647,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             showActions = false,
                             topInset = true,
                             horizontalPadding = 20.dp,
+                            pagePalette = pagePosterPalette,
                         )
                         val dd = d
                         if (!pipOnly) when {
@@ -805,20 +866,29 @@ private fun PrimaryPlayButton(
 }
 
 
-/** Compact stats area below the phone poster (1.0.92): the sampled-theme wash
- * is a background-only layer behind the art foot and this existing area. It
- * must never occupy layout height of its own — the old 176dp blend Spacer
- * pushed the synopsis down and left a large blank gap under the stats row
- * (1.0.91 phone recheck). Hero height is therefore exactly the nominal poster
- * height plus this 56dp stats area, so rating-to-synopsis spacing stays as
- * compact as in the verified 1.0.89 layout. */
-internal val posterStatsTopPadding: Dp = 10.dp
-internal val posterStatsRowHeight: Dp = 28.dp
-internal val posterStatsBottomPadding: Dp = 18.dp
-internal val posterStatsAreaHeight: Dp =
-    posterStatsTopPadding + posterStatsRowHeight + posterStatsBottomPadding
+/** Immersive poster melt (restored after 1.0.92 rejection): the phone poster
+ * art extends [posterBlendHeight] below its nominal 3:4 box and dissolves into
+ * the page ground with one long multi-stop gradient -- the accepted 1.0.86
+ * immersive geometry, now driven by the sampled palette's muted extension
+ * mixes so the lower stops carry poster colour without ever forming the
+ * 1.0.92 colour block or the 1.0.91 blank gap. Stops are fractions of the
+ * extended height (poster + blend), strictly increasing, ending at c.bg. */
+internal val posterBlendHeight: Dp = 96.dp
 
-internal fun posterHeroHeight(posterHeight: Dp): Dp = posterHeight + posterStatsAreaHeight
+internal fun posterBlendStops(posterHeight: Float, blendHeight: Float): List<Float> {
+    val total = (posterHeight + blendHeight).coerceAtLeast(1f)
+    return listOf(
+        0f,
+        0.22f,
+        ((posterHeight - posterHeight * 0.34f) / total).coerceIn(0.30f, 0.70f),
+        ((posterHeight - posterHeight * 0.09f) / total).coerceIn(0.50f, 0.85f),
+        ((posterHeight + blendHeight * 0.45f) / total).coerceIn(0.70f, 0.97f),
+        ((posterHeight + blendHeight * 0.85f) / total).coerceIn(0.80f, 0.99f),
+        1f,
+    )
+}
+
+internal fun posterHeroHeight(posterHeight: Dp): Dp = posterHeight + posterBlendHeight
 
 /** Sample [source] for the dynamic poster palette, converting HARDWARE
  * bitmaps to a readable software copy first (getPixel() throws on HARDWARE
@@ -872,6 +942,7 @@ private fun DetailPosterHero(
     showActions: Boolean,
     topInset: Boolean,
     horizontalPadding: Dp,
+    pagePalette: PosterTextPalette? = null,
 ) {
     val c = IdjThemeColors
     val coverUrl = d?.cover?.takeIf { it.isNotEmpty() } ?: coverHint
@@ -887,9 +958,10 @@ private fun DetailPosterHero(
     val posterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
         PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
     }
-    val posterZone = Color(posterPalette.zoneArgb)
-    val posterTitleColor = Color(posterPalette.titleArgb)
-    val posterMetaColor = Color(posterPalette.metaArgb)
+    val effectivePalette = pagePalette ?: posterPalette
+    val posterZone = Color(effectivePalette.zoneArgb)
+    val posterTitleColor = Color(effectivePalette.titleArgb)
+    val posterMetaColor = Color(effectivePalette.metaArgb)
     // Sample through a dedicated small software-bitmap request instead of the
     // displayed AsyncImage's onSuccess: on real devices that callback may not
     // deliver a readable bitmap at all, which silently left the wash at page
@@ -932,30 +1004,35 @@ private fun DetailPosterHero(
     }
 
     if (fullBleed && onPoster) {
-        // Immersive melt (1.0.92): the art stays inside its nominal 3:4 box and
-        // the sampled-theme wash is a matchParentSize background layer behind
-        // the title/stats content. It draws over the art foot, continues below
-        // the poster bottom through the stats area, then melts into c.bg at
-        // the hero bottom — with no layout height beyond poster + the compact
-        // stats area, so the synopsis is never pushed down (1.0.91 gap).
+        // Immersive melt restored (1.0.86 geometry; boss correction after
+        // 1.0.92): the art extends 96dp past its nominal box and dissolves in
+        // one continuous gradient -- sampled zone at the art foot, then
+        // muted extension mixes melting to the exact page ground. No
+        // rectangle, no hard bottom edge; stats chips keep solid palette
+        // backgrounds so text stays readable on the tail in both themes.
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val posterH = maxWidth * 4f / 3f
-            val backgroundStops = PosterContrast.posterBackgroundStops(posterH.value, posterStatsAreaHeight.value)
-            AsyncImage(coverUrl, null, Modifier.fillMaxWidth().height(posterH), contentScale = ContentScale.Crop)
-            Box(
-                Modifier.matchParentSize().background(
-                    Brush.verticalGradient(
-                        backgroundStops[0] to Color.Black.copy(alpha = 0.30f),
-                        backgroundStops[1] to Color.Transparent,
-                        backgroundStops[2] to Color.Transparent,
-                        backgroundStops[3] to posterZone.copy(alpha = 0.55f),
-                        backgroundStops[4] to posterZone.copy(alpha = 0.97f),
-                        backgroundStops[5] to Color(posterPalette.extensionArgb),
-                        backgroundStops[6] to Color(posterPalette.extensionSoftArgb),
-                        backgroundStops[7] to c.bg,
+            val blendH = posterBlendHeight
+            val stops = posterBlendStops(posterH.value, blendH.value)
+            val groundArgb = c.bg.toArgb()
+            Box(Modifier.fillMaxWidth().height(posterH + blendH).clipToBounds()) {
+                AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(
+                                stops[0] to Color.Black.copy(alpha = 0.30f),
+                                stops[1] to Color.Transparent,
+                                stops[2] to Color.Transparent,
+                                stops[3] to posterZone.copy(alpha = 0.55f),
+                                stops[4] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.35f)),
+                                stops[5] to Color(PosterContrast.mix(effectivePalette.extensionArgb, groundArgb, 0.70f)),
+                                stops[6] to c.bg,
+                            ),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
             Column(Modifier.fillMaxWidth()) {
                 Box(
                     Modifier
@@ -974,7 +1051,7 @@ private fun DetailPosterHero(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, posterPalette)
+                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, effectivePalette)
                         if (displayTitle.isNotEmpty()) {
                             Text(
                                 displayTitle,
@@ -1028,13 +1105,11 @@ private fun DetailPosterHero(
                 Column(
                     Modifier.fillMaxWidth()
                         .padding(horizontal = horizontalPadding)
-                        .padding(
-                            top = posterStatsTopPadding,
-                            bottom = if (d != null) posterStatsBottomPadding else 0.dp,
-                        ),
+                        .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    if (d != null) InlineStatsRow(d, posterPalette = posterPalette)
+                    if (d != null) InlineStatsRow(d, posterPalette = effectivePalette)
+                    Spacer(Modifier.height((blendH - 38.dp).coerceAtLeast(0.dp)))
                 }
             }
         }
@@ -1089,7 +1164,7 @@ private fun DetailPosterHero(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, if (onPoster) posterPalette else null)
+                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, if (onPoster) effectivePalette else null)
                     if (displayTitle.isNotEmpty()) {
                         Text(
                             displayTitle,

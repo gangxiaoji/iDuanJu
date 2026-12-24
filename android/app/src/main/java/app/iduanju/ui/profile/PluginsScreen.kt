@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
@@ -1002,13 +1003,39 @@ private fun LazyListScope.channelWorkbenchItems(
     }
 
     item("sandbox_footer") {
-        Text(
-            "插件运行在 QuickJS 沙箱中，仅能访问 manifest 声明的域名；未成年相关内容一律过滤。",
-            color = c.tertiary,
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
-        )
+        var aboutExpanded by remember { mutableStateOf(false) }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .dsCard()
+                .clickable { aboutExpanded = !aboutExpanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "关于插件",
+                    color = c.text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = if (aboutExpanded) "收起" else "展开",
+                    tint = c.tertiary,
+                    modifier = Modifier.graphicsLayer { rotationZ = if (aboutExpanded) 90f else 0f },
+                )
+            }
+            AnimatedVisibility(aboutExpanded) {
+                Text(
+                    "插件运行在 QuickJS 沙箱中，仅能访问 manifest 声明的域名；未成年相关内容一律过滤。",
+                    color = c.tertiary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
     }
 }
 

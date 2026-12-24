@@ -927,7 +927,7 @@ fun SearchScreen(
                             val starred = ia.settings.isPinnedSearch(id)
                             val sel = source == id
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                                     .background(if (sel) c.accentSoft else c.card)
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -965,7 +965,7 @@ fun SearchScreen(
                                 HomeFmt.meta(item).takeIf { it.isNotBlank() },
                             ).distinct().joinToString(" · ")
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                                     .background(c.card)
                                     .pressClick(0.98f, label = srcName) {
                                         pickedGroup = null
@@ -1017,9 +1017,9 @@ private fun GroupedSearchPosterCard(
     Column(Modifier.pressClick(0.97f, onClick = onClick)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(3f / 4f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .background(c.glass)
-                .border(0.6.dp, c.text.copy(0.12f), RoundedCornerShape(10.dp)),
+                .border(0.6.dp, c.text.copy(0.12f), RoundedCornerShape(18.dp)),
         ) {
             AsyncImage(series.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             if (badgeLabel.isNotEmpty()) {
@@ -1275,7 +1275,7 @@ private fun SearchSuggestionsList(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (s.cover.isNotEmpty()) {
-                        Box(Modifier.size(42.dp, 56.dp).clip(RoundedCornerShape(6.dp)).background(c.glass)) {
+                        Box(Modifier.size(42.dp, 56.dp).clip(RoundedCornerShape(10.dp)).background(c.glass)) {
                             AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         }
                     } else {
@@ -1313,7 +1313,7 @@ private fun SearchSuggestionsList(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.size(42.dp, 56.dp).clip(RoundedCornerShape(6.dp)).background(c.glass)) {
+                    Box(Modifier.size(42.dp, 56.dp).clip(RoundedCornerShape(10.dp)).background(c.glass)) {
                         AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1334,7 +1334,8 @@ private fun SearchChip(text: String, badge: String?, removable: Boolean, modifie
         modifier
             .pressClick(0.97f, label = if (removable) "删除 $text" else null, onClick = onClick)
             .clip(CircleShape)
-            .background(c.glass)
+            .background(c.card)
+            .border(0.7.dp, c.cardBorder, CircleShape)
             .heightIn(min = 36.dp)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1371,7 +1372,7 @@ private fun TopRankCard(s: HGSeries, rank: Int, onOpen: (String) -> Unit) {
                 app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
                 onOpen(s.seriesId)
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(IdjThemeColors.glass),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -1404,7 +1405,7 @@ private fun CompactRankRow(s: HGSeries, rank: Int, onOpen: (String) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(46.dp, 62.dp).clip(RoundedCornerShape(6.dp)).background(c.glass)) {
+        Box(Modifier.size(46.dp, 62.dp).clip(RoundedCornerShape(12.dp)).background(c.glass)) {
             AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Text(
                 "$rank",

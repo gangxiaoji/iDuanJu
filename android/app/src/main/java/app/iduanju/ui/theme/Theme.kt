@@ -104,9 +104,9 @@ private val Dark = IdjColors(
 
 private val Light = IdjColors(
     dark = false,
-    bg = Color(0xFFF6F5F1),
+    bg = Color(0xFFF5F5F6),
     surface = Color(0xFFFFFFFF),
-    elevated = Color(0xFFEBEAE6),
+    elevated = Color(0xFFE9E9EC),
     text = Color(0xFF141416),
     secondary = Color(0xFF64666E),
     accent = IdjAccentLight,
@@ -124,13 +124,13 @@ private val Light = IdjColors(
     card = Color(0xFFFFFFFF),
     cardBorder = Color(0x17141416),
     thumb = Color(0xFFFFFFFF),
-    bar = Color(0xD6F6F5F1),
-    sheet = Color(0xFFF6F5F1),
+    bar = Color(0xD6F5F5F6),
+    sheet = Color(0xFFF5F5F6),
     rail = Color(0x09141416),
     gold = Color(0xFFDB9A00),
     silver = Color(0xFF8793AD),
     bronze = Color(0xFFC5733A),
-    pin = Color(0xD6F6F5F1),
+    pin = Color(0xD6F5F5F6),
     dim = Color(0x57141416),
     shadowSoft = Color(0x0F141416),
     shadowThumb = Color(0x1A141416),
@@ -169,3 +169,4 @@ val IdjThemeColors: IdjColors
 
 /** The player always renders on black with the dark palette (spec `.pl`), whatever the app theme is. */
 val IdjDarkColors: IdjColors get() = Dark
+val IdjLightColors: IdjColors get() = Light
