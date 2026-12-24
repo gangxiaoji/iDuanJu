@@ -47,6 +47,7 @@ import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.ui.home.HomeFmt
 import app.iduanju.ui.home.rootBottomInset
+import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -427,7 +428,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
 private fun FilterPanel(p: HGPanel, selected: Map<String, String>, picks: List<Pair<String, String>>, onSelect: (HGFilterRow, String) -> Unit,
                         onRemove: (String) -> Unit, onReset: () -> Unit) {
     val c = IdjThemeColors
-    Column(Modifier.fillMaxWidth().dsCard(20.dp).padding(start = 14.dp, top = 14.dp)) {
+    Column(Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(start = 14.dp, top = 14.dp)) {
         p.rows.firstOrNull { it.type == "genre" }?.let { row ->
             val opts = listOf(HGFilterOption("", "全部")) + row.items
             SegmentedTabs(opts, opts.firstOrNull { it.id == (selected["genre"] ?: "") } ?: opts[0], { it.name }, { onSelect(row, it.id) },
@@ -485,10 +486,10 @@ private fun FilterPanel(p: HGPanel, selected: Map<String, String>, picks: List<P
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (picks.isEmpty()) Text("全部剧集", color = c.tertiary, fontSize = 13.sp)
                 picks.forEach { (t, name) ->
-                    Row(Modifier.heightIn(min = 28.dp).clip(CircleShape).background(c.glass).testTag("filter.pick.$name").pressClick(label = "移除 $name") { onRemove(t) }
+                    Row(Modifier.heightIn(min = 28.dp).clip(CircleShape).background(c.accentSoft).testTag("filter.pick.$name").pressClick(label = "移除 $name") { onRemove(t) }
                         .padding(start = 9.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(name, color = c.text, fontSize = 12.sp)
-                        Icon(Icons.Rounded.Close, null, Modifier.size(10.dp), tint = c.tertiary)
+                        Text(name, color = c.accent, fontSize = 12.sp)
+                        Icon(Icons.Rounded.Close, null, Modifier.size(10.dp), tint = c.accent)
                     }
                 }
             }

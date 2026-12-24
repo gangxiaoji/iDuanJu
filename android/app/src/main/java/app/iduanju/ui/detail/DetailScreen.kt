@@ -1,6 +1,7 @@
 package app.iduanju.ui.detail
 
 import android.content.Intent
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -52,6 +53,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.toArgb
+import coil.compose.AsyncImagePainter
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -848,6 +852,34 @@ private fun DetailPosterHero(
     val playable = d != null && eps.isNotEmpty()
     val fullBleed = topInset // phone: edge-to-edge poster under the status bar, like the concept art
     val onPoster = coverUrl.isNotBlank()
+    // Dynamic poster-foot palette (boss 2026-12-25): sample the displayed poster's
+    // bottom band once Coil delivers it, normalise it to a contrast-safe zone
+    // colour, and drive the melt gradient + title/meta/stats colours from it.
+    // Falls back to page colours until the sample lands (or if it never can).
+    var sampledPosterArgb by remember(coverUrl) { mutableStateOf<Int?>(null) }
+    val posterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
+        PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
+    }
+    val posterZone = Color(posterPalette.zoneArgb)
+    val posterTitleColor = Color(posterPalette.titleArgb)
+    val posterMetaColor = Color(posterPalette.metaArgb)
+    val onPosterImageSuccess: (AsyncImagePainter.State) -> Unit = { state ->
+        val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
+        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+            val cols = 24
+            val rows = 10
+            val y0 = (bmp.height * 0.70f).toInt().coerceIn(0, bmp.height - 1)
+            val pixels = ArrayList<Int>(cols * rows)
+            for (r in 0 until rows) {
+                val y = (y0 + (bmp.height - 1 - y0) * r / (rows - 1)).coerceIn(0, bmp.height - 1)
+                for (col in 0 until cols) {
+                    val x = (bmp.width * (col + 0.5f) / cols).toInt().coerceIn(0, bmp.width - 1)
+                    pixels += bmp.getPixel(x, y)
+                }
+            }
+            sampledPosterArgb = PosterContrast.averageBottom(pixels)
+        }
+    }
 
     if (fullBleed && onPoster) {
         // Immersive melt: art extends past the nominal poster box and dissolves into
@@ -856,19 +888,20 @@ private fun DetailPosterHero(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val posterH = maxWidth * 4f / 3f
             val blendH = posterBlendHeight
-            val stops = posterBlendStops(posterH.value, blendH.value)
+            val zoneStops = PosterContrast.posterZoneStops(posterH.value, blendH.value)
             Box(Modifier.fillMaxWidth().height(posterH + blendH).clipToBounds()) {
-                AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = onPosterImageSuccess)
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
-                            stops[0] to Color.Black.copy(alpha = 0.30f),
-                            stops[1] to Color.Transparent,
-                            stops[2] to Color.Transparent,
-                            stops[3] to Color.Black.copy(alpha = 0.62f),
-                            stops[4] to c.bg.copy(alpha = 0.55f),
-                            stops[5] to c.bg.copy(alpha = 0.88f),
-                            stops[6] to c.bg,
+                            zoneStops[0] to Color.Black.copy(alpha = 0.30f),
+                            zoneStops[1] to Color.Transparent,
+                            zoneStops[2] to Color.Transparent,
+                            zoneStops[3] to posterZone.copy(alpha = 0.55f),
+                            zoneStops[4] to posterZone.copy(alpha = 0.85f),
+                            zoneStops[5] to posterZone.copy(alpha = 0.97f),
+                            zoneStops[6] to lerpColor(posterZone, c.bg, 0.45f),
+                            zoneStops[7] to c.bg,
                         ),
                     ),
                 )
@@ -891,11 +924,11 @@ private fun DetailPosterHero(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
+                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, posterPalette)
                         if (displayTitle.isNotEmpty()) {
                             Text(
                                 displayTitle,
-                                color = Color.White,
+                                color = posterTitleColor,
                                 fontSize = 27.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 2,
@@ -924,7 +957,7 @@ private fun DetailPosterHero(
                             if (meta.isNotEmpty()) {
                                 Text(
                                     meta,
-                                    color = Color.White.copy(alpha = 0.88f),
+                                    color = posterMetaColor.copy(alpha = 0.88f),
                                     fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -935,7 +968,7 @@ private fun DetailPosterHero(
                     if (!playable) {
                         Text(
                             if (d == null) "正在加载详情…" else "暂无可播放内容",
-                            color = Color.White.copy(alpha = 0.88f),
+                            color = posterMetaColor.copy(alpha = 0.88f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.align(Alignment.Center),
@@ -946,7 +979,7 @@ private fun DetailPosterHero(
                     Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    if (d != null) InlineStatsRow(d)
+                    if (d != null) InlineStatsRow(d, posterPalette = posterPalette)
                     Spacer(Modifier.height((blendH - 38.dp).coerceAtLeast(0.dp)))
                 }
             }
@@ -981,14 +1014,14 @@ private fun DetailPosterHero(
                 contentAlignment = Alignment.Center,
             ) {
                 if (onPoster) {
-                    AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = onPosterImageSuccess)
                     Box(
                         Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
                                 0f to Color.Black.copy(alpha = 0.30f),
-                                0.22f to Color.Transparent,
-                                0.60f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.74f),
+                                0.55f to Color.Transparent,
+                                0.78f to posterZone.copy(alpha = 0.55f),
+                                1f to posterZone.copy(alpha = 0.92f),
                             ),
                         ),
                     )
@@ -1002,11 +1035,11 @@ private fun DetailPosterHero(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource)
+                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, if (onPoster) posterPalette else null)
                     if (displayTitle.isNotEmpty()) {
                         Text(
                             displayTitle,
-                            color = if (onPoster) Color.White else c.text,
+                            color = if (onPoster) posterTitleColor else c.text,
                             fontSize = if (fullBleed) 27.sp else 22.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
@@ -1035,7 +1068,7 @@ private fun DetailPosterHero(
                         if (meta.isNotEmpty()) {
                             Text(
                                 meta,
-                                color = if (onPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
+                                color = if (onPoster) posterMetaColor.copy(alpha = 0.88f) else c.secondary,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1046,7 +1079,7 @@ private fun DetailPosterHero(
                 if (!playable) {
                     Text(
                         if (d == null) "正在加载详情…" else "暂无可播放内容",
-                        color = if (onPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
+                        color = if (onPoster) posterMetaColor.copy(alpha = 0.88f) else c.secondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.align(Alignment.Center),
@@ -1205,7 +1238,7 @@ internal fun detailStatItems(rating: Double, ratingCount: String, hotText: Strin
 
 /** Labelled stat chips under the title (occupies 0 dp when the source provides no stats). */
 @Composable
-private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier) {
+private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier, posterPalette: PosterTextPalette? = null) {
     val c = IdjThemeColors
     val stats = detailStatItems(d.rating, d.ratingCount, d.hotText, d.favoriteCount.toLong())
     if (stats.isEmpty()) return
@@ -1216,19 +1249,37 @@ private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier) {
     ) {
         stats.forEach { (label, value) ->
             val isRating = label == "评分"
+            // On the immersive poster the stats sit on the sampled melt zone, so
+            // every chip colour comes from the poster palette (contrast-safe vs
+            // the zone) instead of the page theme. Null palette = page colours.
+            val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
+                else if (isRating) c.accentSoft else c.glass
+            val chipBorder = if (posterPalette != null) Color(posterPalette.chipLabelArgb).copy(alpha = 0.35f) else c.accentLine
             Row(
                 Modifier.height(28.dp).clip(RoundedCornerShape(9.dp))
-                    .background(if (isRating) c.accentSoft else c.glass)
-                    .then(if (isRating) Modifier.border(0.7.dp, c.accentLine, RoundedCornerShape(9.dp)) else Modifier)
+                    .background(chipBg)
+                    .then(if (isRating) Modifier.border(0.7.dp, chipBorder, RoundedCornerShape(9.dp)) else Modifier)
                     .padding(horizontal = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (isRating) Icon(Icons.Filled.Star, null, Modifier.size(12.dp), tint = c.accentWarm)
-                Text(label, color = c.secondary, fontSize = 11.5.sp, maxLines = 1)
+                if (isRating) Icon(
+                    Icons.Filled.Star, null, Modifier.size(12.dp),
+                    tint = if (posterPalette != null) Color(posterPalette.chipRatingArgb) else c.accentWarm,
+                )
+                Text(
+                    label,
+                    color = if (posterPalette != null) Color(posterPalette.chipLabelArgb) else c.secondary,
+                    fontSize = 11.5.sp, maxLines = 1,
+                )
                 Text(
                     value,
-                    color = if (isRating) c.accentWarm else c.text,
+                    color = when {
+                        posterPalette != null && isRating -> Color(posterPalette.chipRatingArgb)
+                        posterPalette != null -> Color(posterPalette.chipValueArgb)
+                        isRating -> c.accentWarm
+                        else -> c.text
+                    },
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1274,26 +1325,31 @@ private fun Heart(sid: String, d: HGSeriesDetail, size: Dp, floating: Boolean = 
 }
 
 @Composable
-private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () -> Unit) {
-    if (!switchable) {
+private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () -> Unit, posterPalette: PosterTextPalette? = null) {
+    val c = IdjThemeColors
+    if (!switchable && posterPalette == null) {
         DSStatus(source, StatusTone.Accent)
         return
     }
-    val c = IdjThemeColors
+    // On-poster variant: zone background with title-colour text, both from the
+    // sampled poster palette, so the pill stays readable on any poster foot.
+    val bg = if (posterPalette != null) Color(posterPalette.zoneArgb).copy(alpha = 0.92f) else c.accentSoft
+    val fg = if (posterPalette != null) Color(posterPalette.titleArgb) else c.accent
+    val line = if (posterPalette != null) Color(posterPalette.titleArgb).copy(alpha = 0.35f) else c.accent.copy(alpha = 0.35f)
     Row(
         Modifier
             .height(22.dp)
             .clip(CircleShape)
-            .background(c.accentSoft)
-            .border(0.6.dp, c.accent.copy(alpha = 0.35f), CircleShape)
-            .pressClick(label = "$source，点击换源", onClick = onSwitch)
+            .background(bg)
+            .border(0.6.dp, line, CircleShape)
+            .then(if (switchable) Modifier.pressClick(label = "$source，点击换源", onClick = onSwitch) else Modifier)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(Modifier.size(5.dp).clip(CircleShape).background(c.accent))
-        Text(source, color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Icon(Icons.Rounded.SwapHoriz, null, Modifier.size(12.dp), tint = c.accent)
+        Box(Modifier.size(5.dp).clip(CircleShape).background(fg))
+        Text(source, color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (switchable) Icon(Icons.Rounded.SwapHoriz, null, Modifier.size(12.dp), tint = fg)
     }
 }
 

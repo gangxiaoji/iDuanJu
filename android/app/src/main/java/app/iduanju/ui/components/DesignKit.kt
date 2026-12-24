@@ -691,18 +691,19 @@ fun <T> SegmentedTabs(items: List<T>, selected: T, label: (T) -> String, onSelec
         val w = maxWidth / items.size.coerceAtLeast(1)
         val x by animateDpAsState(w * idx, DS.select(), label = "seg")
         val thumbMod = if (liquid) {
-            Modifier.glassPill(thumbShape, selected = true, dark = c.dark, neutralSelected = true)
+            // Phase 4: selected thumb takes the accent tint (non-neutral glassPill).
+            Modifier.glassPill(thumbShape, selected = true, dark = c.dark, accent = c.accent, neutralSelected = false)
         } else {
             Modifier
                 .then(if (!c.dark) Modifier.shadow(2.dp, thumbShape, ambientColor = c.shadowThumb, spotColor = c.shadowThumb) else Modifier)
                 .clip(thumbShape)
-                .background(c.text)
+                .background(c.accent)
         }
         Box(Modifier.offset(x = x).width(w).fillMaxHeight().then(thumbMod))
         Row(Modifier.fillMaxSize()) {
             items.forEachIndexed { i, it ->
                 val on = i == idx
-                val activeInk = if (liquid) c.text else c.bg
+                val activeInk = if (liquid) c.accent else c.onAccent
                 val col by animateColorAsState(if (on) activeInk else c.secondary, label = "segc")
                 Box(Modifier.weight(1f).fillMaxHeight().selectable(on, remember { MutableInteractionSource() }, null, role = Role.Tab) { onSelect(it) }
                     .semantics { contentDescription = "seg.${label(it)}" }, contentAlignment = Alignment.Center) {
@@ -718,8 +719,9 @@ fun <T> SegmentedTabs(items: List<T>, selected: T, label: (T) -> String, onSelec
 @Composable
 fun ToneChip(title: String, on: Boolean, neutral: Boolean = false, small: Boolean = false, count: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
     val c = IdjThemeColors
-    val fill by animateColorAsState(if (on) c.text else c.glass, label = "chip")
-    val ink by animateColorAsState(if (on) c.bg else c.secondary, label = "chipInk")
+    // Phase 4: the selected chip is solid accent with on-accent ink (was monochrome text/bg).
+    val fill by animateColorAsState(if (on) c.accent else c.glass, label = "chip")
+    val ink by animateColorAsState(if (on) c.onAccent else c.secondary, label = "chipInk")
     val borderCol = when {
         on && !neutral -> c.accent.copy(alpha = 0.55f)
         on -> Color.Transparent
