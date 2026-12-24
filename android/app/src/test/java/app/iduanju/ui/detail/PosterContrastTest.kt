@@ -95,22 +95,26 @@ class PosterContrastTest {
         assertEquals(bg, p.zoneArgb)
         assertEquals(text, p.titleArgb)
         assertEquals(null, p.sampledArgb)
+        assertEquals(bg, p.extensionArgb)
+        assertEquals(bg, p.extensionSoftArgb)
     }
 
     @Test
     fun zoneStopsAreMonotonicAndMeltEndsAtGround() {
         for (posterH in listOf(300f, 480f, 640f, 900f)) {
-            val stops = PosterContrast.posterZoneStops(posterH, 96f)
-            assertEquals(8, stops.size)
+            val stops = PosterContrast.posterZoneStops(posterH, 128f)
+            assertEquals(9, stops.size)
             assertEquals(0f, stops.first(), 0.0001f)
             assertEquals(1f, stops.last(), 0.0001f)
             assertTrue(
                 "stops must strictly increase for posterH=$posterH: $stops",
                 stops.zipWithNext().all { (a, b) -> b > a },
             )
-            // Zone is solid at the nominal poster bottom, then melts across the blend.
-            val total = posterH + 96f
-            assertTrue(stops[5] == posterH / total)
+            // Zone is solid at the nominal poster bottom; below it the extension
+            // wash holds (stops 5-6) before melting into the ground (stop 8).
+            val total = posterH + 128f
+            assertTrue(stops[4] == posterH / total)
+            assertTrue(stops[5] > posterH / total && stops[7] < 1f)
         }
         assertEquals(rgb(10, 20, 30), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 0f))
         assertEquals(rgb(200, 210, 220), PosterContrast.mix(rgb(10, 20, 30), rgb(200, 210, 220), 1f))
@@ -156,6 +160,70 @@ class PosterContrastTest {
             null,
             PosterContrast.sampleBottomAverage(24, 100) { _, _ -> 0x00112233 },
         )
+    }
+
+    @Test
+    fun lightPinkPosterExtensionCarriesThemeTintBelowPoster() {
+        // Boss 1.0.89 phone feedback: text readable, but below a pale-pink poster
+        // everything stayed near-white. The extension must keep the sampled hue
+        // in a mid luminance band instead of washing out to the page ground.
+        val bg = rgb(0xF7, 0xF4, 0xEE)
+        val p = PosterContrast.paletteFor(
+            sampledArgb = rgb(0xF0, 0xCB, 0xD0),
+            darkTheme = false,
+            pageBgArgb = bg,
+            pageTextArgb = rgb(0x1A, 0x1C, 0x20),
+            warmArgb = rgb(0xD5, 0x85, 0x14),
+        )
+        assertTrue(p.darkTextOnZone)
+        val lum = PosterContrast.luminance(p.extensionArgb)
+        assertTrue("extension lum in tint band: $lum", lum >= 0.50f && lum <= 0.68f)
+        assertTrue("extension much darker than page ground", lum < PosterContrast.luminance(bg))
+        val r = (p.extensionArgb shr 16) and 0xFF
+        val g = (p.extensionArgb shr 8) and 0xFF
+        assertTrue("pink hue kept: r=$r g=$g", r > g)
+        assertTrue("extension differs from near-white zone", p.extensionArgb != p.zoneArgb)
+        // Soft step sits between the extension and the page ground.
+        val softLum = PosterContrast.luminance(p.extensionSoftArgb)
+        assertTrue("soft between extension and ground: $softLum", softLum > lum && softLum < PosterContrast.luminance(bg))
+        assertReadable(p)
+    }
+
+    @Test
+    fun darkPosterExtensionInLightThemeIsTintedWashNotWhite() {
+        val bg = rgb(0xF7, 0xF4, 0xEE)
+        val p = PosterContrast.paletteFor(
+            sampledArgb = rgb(0x20, 0x24, 0x2E),
+            darkTheme = false,
+            pageBgArgb = bg,
+            pageTextArgb = rgb(0x1A, 0x1C, 0x20),
+            warmArgb = rgb(0xD5, 0x85, 0x14),
+        )
+        assertFalse(p.darkTextOnZone)
+        val lum = PosterContrast.luminance(p.extensionArgb)
+        assertTrue("extension lum in dark tint band: $lum", lum >= 0.16f && lum <= 0.30f)
+        assertTrue("extension is not the white ground", p.extensionArgb != bg)
+        val softLum = PosterContrast.luminance(p.extensionSoftArgb)
+        assertTrue("soft lightens toward ground: $softLum", softLum > lum && softLum < PosterContrast.luminance(bg))
+        assertReadable(p)
+    }
+
+    @Test
+    fun darkThemeExtensionKeepsSampledHue() {
+        val p = PosterContrast.paletteFor(
+            sampledArgb = rgb(0xF2, 0xE7, 0xD3),
+            darkTheme = true,
+            pageBgArgb = rgb(0x0E, 0x10, 0x12),
+            pageTextArgb = rgb(0xF2, 0xF3, 0xF5),
+            warmArgb = rgb(0xF2, 0xB5, 0x5C),
+        )
+        val lum = PosterContrast.luminance(p.extensionArgb)
+        assertTrue("extension lum in dark-theme band: $lum", lum >= 0.16f && lum <= 0.30f)
+        val r = (p.extensionArgb shr 16) and 0xFF
+        val g = (p.extensionArgb shr 8) and 0xFF
+        val b = p.extensionArgb and 0xFF
+        assertTrue("warm hue kept: $r,$g,$b", r > g && g > b)
+        assertReadable(p)
     }
 
     @Test

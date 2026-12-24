@@ -18,6 +18,8 @@ data class PosterTextPalette(
     val chipLabelArgb: Int,
     val chipValueArgb: Int,
     val chipRatingArgb: Int,
+    val extensionArgb: Int,
+    val extensionSoftArgb: Int,
     val darkTextOnZone: Boolean,
     val sampledArgb: Int?,
 )
@@ -31,6 +33,15 @@ object PosterContrast {
     private const val DARK_ZONE_MAX_LUMINANCE = 0.10f
     private const val LIGHT_ZONE_MIN_LUMINANCE = 0.82f
     private const val DARK_TEXT_SAMPLE_MIN_LUMINANCE = 0.28f
+    // Extension wash below the poster (boss 2026-12-25 follow-up on 1.0.89):
+    // the sampled hue carried downward must stay visibly tinted instead of
+    // washing out to the near-white page ground, so it is normalised into a
+    // mid luminance band (never the extreme zone luminance used for text).
+    private const val LIGHT_EXTENSION_MIN_LUMINANCE = 0.50f
+    private const val LIGHT_EXTENSION_MAX_LUMINANCE = 0.68f
+    private const val DARK_EXTENSION_MIN_LUMINANCE = 0.16f
+    private const val DARK_EXTENSION_MAX_LUMINANCE = 0.30f
+    private const val EXTENSION_SOFT_MIX = 0.55f
 
     private fun srgbToLinear(c: Float): Float =
         if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
@@ -142,6 +153,17 @@ object PosterContrast {
         return blendToward(color, toward, 1f)
     }
 
+    /** Bring [color] into the [min]..[max] luminance band by blending toward
+     * white (too dark) or black (too light) in 5% steps, keeping the hue. */
+    private fun adjustToLuminanceRange(color: Int, min: Float, max: Float): Int {
+        val lum = luminance(color)
+        return when {
+            lum > max -> adjustLuminance(color, BLACK) { it <= max }
+            lum < min -> adjustLuminance(color, WHITE) { it >= min }
+            else -> color
+        }
+    }
+
     fun paletteFor(
         sampledArgb: Int?,
         darkTheme: Boolean,
@@ -159,6 +181,8 @@ object PosterContrast {
                 chipLabelArgb = pageTextArgb,
                 chipValueArgb = pageTextArgb,
                 chipRatingArgb = ensureContrast(warmArgb, zone, 4.5f),
+                extensionArgb = zone,
+                extensionSoftArgb = zone,
                 darkTextOnZone = luminance(zone) >= 0.5f,
                 sampledArgb = null,
             )
@@ -176,6 +200,12 @@ object PosterContrast {
         } else {
             WHITE
         }
+        val extension = if (darkText) {
+            adjustToLuminanceRange(sampled, LIGHT_EXTENSION_MIN_LUMINANCE, LIGHT_EXTENSION_MAX_LUMINANCE)
+        } else {
+            adjustToLuminanceRange(sampled, DARK_EXTENSION_MIN_LUMINANCE, DARK_EXTENSION_MAX_LUMINANCE)
+        }
+        val extensionSoft = mix(extension, pageBgArgb, EXTENSION_SOFT_MIX)
         return PosterTextPalette(
             zoneArgb = zone,
             titleArgb = title,
@@ -184,25 +214,31 @@ object PosterContrast {
             chipLabelArgb = title,
             chipValueArgb = chipValue,
             chipRatingArgb = ensureContrast(warmArgb, zone, 4.5f),
+            extensionArgb = extension,
+            extensionSoftArgb = extensionSoft,
             darkTextOnZone = darkText,
             sampledArgb = sampled,
         )
     }
 
     /** Gradient stop fractions for the immersive poster melt with the dynamic
-     * zone: 8 stops, strictly increasing, ending at the page ground.
+     * zone: 9 stops, strictly increasing, ending at the page ground.
      * Layout: top shade, clear art, zone ramp inside the poster foot, solid
-     * zone at the nominal poster bottom, then zone -> ground across the blend. */
+     * zone at the nominal poster bottom, then the sampled-theme extension
+     * wash held below the poster (strong, then soft) before melting into the
+     * page ground across the blend — the area under the poster keeps the
+     * poster hue instead of snapping to near-white. */
     fun posterZoneStops(posterHeight: Float, blendHeight: Float): List<Float> {
         val total = (posterHeight + blendHeight).coerceAtLeast(1f)
         return listOf(
             0f,
             0.20f,
             posterHeight * 0.62f / total,
-            posterHeight * 0.78f / total,
-            posterHeight * 0.92f / total,
+            posterHeight * 0.82f / total,
             posterHeight / total,
-            (posterHeight + blendHeight * 0.45f) / total,
+            (posterHeight + blendHeight * 0.32f) / total,
+            (posterHeight + blendHeight * 0.58f) / total,
+            (posterHeight + blendHeight * 0.82f) / total,
             1f,
         )
     }
