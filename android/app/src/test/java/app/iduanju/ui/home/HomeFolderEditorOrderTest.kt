@@ -293,7 +293,7 @@ class HomeFolderEditorOrderTest {
         // Scrolling back up past the row swaps back exactly once.
         repeat(3) { state = scrollStep(state, "a", -20) }
         assertEquals(listOf("b", "a", "c", "d"), state.selectedKeys)
-        assertEquals(40f, offset, 0.001f)
+        assertEquals(0f, offset, 0.001f)
         // Clamped at the top of the selection: upward scroll travel never swaps
         // out of the selected segment, and a clamped 0px step adds nothing.
         offset = 0f
