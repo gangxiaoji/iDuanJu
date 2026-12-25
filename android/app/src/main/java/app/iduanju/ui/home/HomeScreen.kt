@@ -330,8 +330,10 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     LaunchedEffect(homeToast) {
         if (homeToast != null) { delay(2200); homeToast = null }
     }
+    var pendingExplicitJumpPage by remember { mutableIntStateOf(-1) }
     LaunchedEffect(pages.size) {
         if (pages.isNotEmpty() && pager.currentPage >= pages.size) {
+            pendingExplicitJumpPage = pages.lastIndex
             pager.scrollToPage(pages.lastIndex)
         }
     }
@@ -343,6 +345,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             val owner = homeFolderEntryForPageKey(topEntries, picked.key)?.folder
                 ?: settings.homeFolders.firstOrNull { picked.key in it.sourceKeys }
             if (owner != null) settings.setFolderLastActive(owner.id, picked.key)
+            pendingExplicitJumpPage = i
             pager.scrollToPage(i); HomeJump.label = null
         }
     }
@@ -350,6 +353,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     var tabScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val jumpToPage: (Int) -> Unit = { target ->
         val clamped = target.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        pendingExplicitJumpPage = clamped
         tabScrollJob?.cancel()
         tabScrollJob = scope.launch {
             // Direct jump across >1 tab prevents sweeping intermediate plugin tabs and cancelled-animation snap-backs.
@@ -374,11 +378,17 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             if (scrolling || pageIndex == lastSettledPageIndex) return@collect
             val fromIndex = lastSettledPageIndex
             val pagesNow = latestPages
-            val redirect = homeGroupEntryRedirectIndex(pagesNow, latestTopEntries, fromIndex, pageIndex)
-            if (redirect != null) {
-                lastSettledPageIndex = redirect
-                pager.scrollToPage(redirect)
-                return@collect
+            if (pendingExplicitJumpPage == pageIndex) {
+                // Selector / channel / member jumps target an exact plugin:
+                // never swipe-redirect those.
+                pendingExplicitJumpPage = -1
+            } else {
+                val redirect = homeSwipeRedirectIndex(pagesNow, latestTopEntries, fromIndex, pageIndex)
+                if (redirect != null) {
+                    lastSettledPageIndex = redirect
+                    pager.scrollToPage(redirect)
+                    return@collect
+                }
             }
             lastSettledPageIndex = pageIndex
             val settledPage = pagesNow.getOrNull(pageIndex) ?: return@collect
@@ -513,17 +523,18 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         if (!immersive) {
             if (headerOnPoster) {
                 Box(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeightDp + 36.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent))),
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeightDp + 56.dp)
+                        .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.58f), 0.55f to Color.Black.copy(alpha = 0.30f), 1f to Color.Transparent)),
                 )
             }
             if (pinned) {
                 val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
-                val meltTotal = headerHeightDp + statusTop + 28.dp
-                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.3f, 0.9f) else 0.72f
+                val meltTotal = headerHeightDp + statusTop + 96.dp
+                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.35f, 0.65f) else 0.6f
+                val meltFade = (meltSolid + 0.20f).coerceAtMost(0.88f)
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
-                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg, 1f to c.bg.copy(alpha = 0f))),
+                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg.copy(alpha = 0.94f), meltFade to c.bg.copy(alpha = 0.45f), 1f to c.bg.copy(alpha = 0f))),
                 )
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
@@ -679,66 +690,61 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 } else {
                     val selectorLabel = current.label
                     Row(
-                        Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth().height(44.dp)
+                            .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
                             Modifier
-                                .height(44.dp)
-                                .widthIn(max = 100.dp)
-                                .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
+                                .widthIn(max = 92.dp)
                                 .testTag("home.sourceSelector")
                                 .pressClick(0.98f, label = "选择分组与片源") { showSourceSelector = true }
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Filled.KeyboardArrowDown, null, tint = if (headerOnPoster) Color.White else c.secondary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(selectorLabel, color = if (headerOnPoster) Color.White else c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Filled.KeyboardArrowDown, null, tint = if (headerOnPoster) Color.White else c.secondary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(selectorLabel, color = if (headerOnPoster) Color.White else c.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                         }
+                        Box(Modifier.width(1.dp).height(20.dp).background(if (headerOnPoster) Color.White.copy(alpha = 0.28f) else c.hairline))
                         Row(
                             Modifier
                                 .weight(1f)
-                                .height(44.dp)
                                 .continuitySharedBounds(
                                     key = "search-bar-capsule",
                                     durationMs = Motion.MENU_DRAWER,
                                 )
-                                .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
                                 .testTag("home.search")
                                 .pressClick(0.98f, label = "搜索") {
                                     SearchFolderJump.folderId = activeFolderEntry?.folder?.id
                                     SearchFolderJump.sourceKey = current.key.takeIf { it.startsWith("plugin:") || it.startsWith("cms:") }
                                     onSearch()
                                 }
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Filled.Search, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Filled.Search, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
                                 color = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
+                                letterSpacing = (-0.2).sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
                             )
                         }
-                        HomeUpdateHubButton(updateHub, onUpdateHubClick, onMedia = headerOnPoster)
+                        HomeUpdateHubButton(updateHub, onUpdateHubClick, onMedia = headerOnPoster, bare = true)
                         Box(
                             Modifier
-                                .size(44.dp)
+                                .size(36.dp)
                                 .testTag("home.filter")
                                 .pressClick(label = "筛选与全部频道") { HomeChannelSheetOpen.value = true },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Box(
-                                Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Filled.FilterList, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.95f) else if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
-                            }
+                            Icon(Icons.Filled.FilterList, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.95f) else if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(18.dp))
                         }
                     }
                     if (showSourceSelector) {
@@ -761,7 +767,6 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             onSearchFolder = { fid -> SearchFolderJump.folderId = fid; SearchFolderJump.sourceKey = null; onSearch() },
                             onToggleFolderLock = toggleFolderLockAction,
                             onToast = { homeToast = it },
-                            onOpenChannelManager = { HomeChannelSheetOpen.value = true },
                         )
                     }
                 }
@@ -1036,6 +1041,7 @@ private fun HomeUpdateHubButton(
     hub: app.iduanju.update.UpdateHubController,
     onClick: () -> Unit,
     onMedia: Boolean = false,
+    bare: Boolean = false,
 ) {
     val c = IdjThemeColors
     val snap = hub.snapshot
@@ -1048,12 +1054,12 @@ private fun HomeUpdateHubButton(
     }
     Box(
         Modifier
-            .size(44.dp)
+            .size(if (bare) 36.dp else 44.dp)
             .testTag("home.update")
             .pressClick(label = desc, enabled = !detecting) { onClick() },
     ) {
         Box(
-            Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = onMedia, floating = true),
+            Modifier.fillMaxSize().then(if (bare) Modifier else Modifier.ymControlSurface(CircleShape, onMedia = onMedia, floating = true)),
             contentAlignment = Alignment.Center,
         ) {
             if (detecting) {

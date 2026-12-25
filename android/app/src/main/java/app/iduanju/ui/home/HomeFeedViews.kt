@@ -516,7 +516,7 @@ private fun FeedHero(board: BoardSpec?, onOpen: (String) -> Unit) {
     when {
         picks.isNotEmpty() -> PosterHero(board!!.title, picks, onOpen)
         items == null && failed != null -> ErrorState("加载失败", note = failed) { BoardCache.load(board, force = true) }
-        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) LocalLayoutMetrics.current.heightDp.dp * 0.46f else 248.dp), 22.dp)
+        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) LocalLayoutMetrics.current.heightDp.dp * 0.52f else 248.dp), 22.dp)
     }
 }
 
@@ -617,8 +617,10 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
                     10.dp + footerHeight
             }.maxOrNull() ?: 149.dp
             val cardH = if (edgeToEdge && metrics.tier == SizeTier.Compact) {
-                // Immersive phone hero: big poster pinned to the top, filling the upper half of the screen.
-                maxOf(metrics.heightDp.dp * 0.46f, infoHeight + 36.dp)
+                // Immersive phone hero (design A / boss T452): big poster pinned
+                // to the top, filling the upper half of the screen; extra foot
+                // room lets the poster melt into the page below (T453).
+                maxOf(metrics.heightDp.dp * 0.52f, infoHeight + 104.dp)
             } else {
                 maxOf(minOf(heroWidth * 9f / 16f, 260.dp), infoHeight + 36.dp)
             }
@@ -629,7 +631,7 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
             Box(Modifier.width(heroWidth).height(m.cardHeight)
                 .then(if (edgeToEdge && !withSide) Modifier else Modifier.shadow(15.dp, HeroShape, ambientColor = Color.Black.copy(0.22f), spotColor = Color.Black.copy(0.22f)))
                 .clip(heroShape).background(Color(0xFF241A1A))) {
-                HorizontalPager(pager, Modifier.fillMaxSize().testTag("home.hero.pager")) { i -> picks.getOrNull(i)?.let { HeroPage(i, it, board, picks.size, pager, m, buttonStyle, onOpen) } }
+                HorizontalPager(pager, Modifier.fillMaxSize().testTag("home.hero.pager")) { i -> picks.getOrNull(i)?.let { HeroPage(i, it, board, picks.size, pager, m, buttonStyle, onOpen, meltToBg = edgeToEdge && metrics.tier == SizeTier.Compact) } }
             }
             if (withSide) HeroSideStack(board, picks, pager, Modifier.weight(1f).height(m.cardHeight), onOpen) { i ->
                 scope.launch { heroScrollTo(pager, i) }
@@ -641,7 +643,7 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
 private suspend fun heroScrollTo(pager: PagerState, page: Int) = pager.animateScrollToPage(page, animationSpec = DS.panel())
 
 @Composable
-private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: PagerState, m: HeroMetrics, buttonStyle: TextStyle, onOpen: (String) -> Unit) {
+private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: PagerState, m: HeroMetrics, buttonStyle: TextStyle, onOpen: (String) -> Unit, meltToBg: Boolean = false) {
     // Design A on-image hero: the poster itself fills the banner edge to edge
     // and the kicker/title/meta/CTA sit on its bottom gradient -- no inset
     // thumbnail card beside the text. BoardSpec, picks, rotation and the
@@ -654,9 +656,22 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
         }) {
         AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(HeroScrim))
+        if (meltToBg) {
+            // Boss T453: the poster's lower edge must melt DOWN into the page
+            // ground (and the category chips below it) with no hard line.
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(88.dp)
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.28f to IdjThemeColors.bg.copy(alpha = 0.10f), 0.62f to IdjThemeColors.bg.copy(alpha = 0.38f), 0.85f to IdjThemeColors.bg.copy(alpha = 0.72f), 1f to IdjThemeColors.bg)),
+            )
+            // Darken the very top so status-bar icons stay readable over busy art.
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(104.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.38f), Color.Transparent))),
+            )
+        }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = if (meltToBg) 64.dp else 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 app.iduanju.ui.components.DoodleSparkle(IdjAccentDark, size = 9.dp)
