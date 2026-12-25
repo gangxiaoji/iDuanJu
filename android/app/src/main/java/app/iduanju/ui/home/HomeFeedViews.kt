@@ -630,8 +630,8 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
             val heroShape = if (edgeToEdge && !withSide) RoundedCornerShape(bottomStart = 0.dp, bottomEnd = 0.dp) else HeroShape
             Box(Modifier.width(heroWidth).height(m.cardHeight)
                 .then(if (edgeToEdge && !withSide) Modifier else Modifier.shadow(15.dp, HeroShape, ambientColor = Color.Black.copy(0.22f), spotColor = Color.Black.copy(0.22f)))
-                .clip(heroShape).background(Color(0xFF241A1A))) {
-                HorizontalPager(pager, Modifier.fillMaxSize().testTag("home.hero.pager")) { i -> picks.getOrNull(i)?.let { HeroPage(i, it, board, picks.size, pager, m, buttonStyle, onOpen, meltToBg = edgeToEdge && metrics.tier == SizeTier.Compact) } }
+                .clip(heroShape).background(IdjThemeColors.bg)) {
+                HorizontalPager(pager, Modifier.fillMaxSize().testTag("home.hero.pager"), beyondViewportPageCount = 1) { i -> picks.getOrNull(i)?.let { HeroPage(i, it, board, picks.size, pager, m, buttonStyle, onOpen, meltToBg = edgeToEdge && metrics.tier == SizeTier.Compact) } }
             }
             if (withSide) HeroSideStack(board, picks, pager, Modifier.weight(1f).height(m.cardHeight), onOpen) { i ->
                 scope.launch { heroScrollTo(pager, i) }
@@ -649,19 +649,19 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
     // thumbnail card beside the text. BoardSpec, picks, rotation and the
     // pager equations are unchanged; measured height still comes from the
     // tallest pick so pages never jump (HomeHeroLayoutTest pins).
-    Box(Modifier.fillMaxSize().testTag("home.hero.page.$i").graphicsLayer { alpha = 1f - kotlin.math.abs(pager.getOffsetDistanceInPages(i)).coerceIn(0f, 1f) * 1.6f }
+    Box(Modifier.fillMaxSize().testTag("home.hero.page.$i")/* opaque pages during swipe (boss 1.0.98 verdict): old alpha formula faded both pages mid-transition, exposing a straight black strip */
         .pressClick(0.98f, label = "${heroKicker(board, i)}，${s.title}") {
             app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
             onOpen(s.seriesId)
         }) {
-        AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = if (meltToBg) Alignment(0.5f, 0.30f) else Alignment.Center)
         Box(Modifier.fillMaxSize().background(HeroScrim))
         if (meltToBg) {
             // Boss T453: the poster's lower edge must melt DOWN into the page
             // ground (and the category chips below it) with no hard line.
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(88.dp)
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.28f to IdjThemeColors.bg.copy(alpha = 0.10f), 0.62f to IdjThemeColors.bg.copy(alpha = 0.38f), 0.85f to IdjThemeColors.bg.copy(alpha = 0.72f), 1f to IdjThemeColors.bg)),
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(150.dp)
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to IdjThemeColors.bg.copy(alpha = 0.04f), 0.65f to IdjThemeColors.bg.copy(alpha = 0.10f), 0.78f to IdjThemeColors.bg.copy(alpha = 0.22f), 0.88f to IdjThemeColors.bg.copy(alpha = 0.42f), 0.95f to IdjThemeColors.bg.copy(alpha = 0.68f), 1f to IdjThemeColors.bg)),
             )
             // Darken the very top so status-bar icons stay readable over busy art.
             Box(

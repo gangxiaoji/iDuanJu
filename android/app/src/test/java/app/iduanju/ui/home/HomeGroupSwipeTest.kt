@@ -199,4 +199,36 @@ class HomeGroupSwipeTest {
         assertEquals("adult", adultRow.homeGroupId)
         assertTrue(adultRow.homeGroupAdult)
     }
+
+    // Boss 1.0.98 verdict: the top-bar plugin name must never flash the
+    // transient edge plugin during a group swipe; it switches once, at
+    // settle, to the landing group's remembered plugin.
+    @Test
+    fun settledLabelSkipsTransientEdgePlugin() {
+        val (pages, entries) = fixture()
+        // From A remembered a2 (1) settling on B edge b1 (3): label is
+        // B remembered b2 (4), never the transient b1.
+        assertEquals(4, homeSettledLabelIndex(pages, entries, fromIndex = 1, toIndex = 3))
+        // From B remembered b2 (4) settling on A edge a3 (2): label is a2 (1).
+        assertEquals(1, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 2))
+        // Inside-group swipe settle steps to the adjacent group's
+        // remembered plugin (same rule as the pager landing).
+        assertEquals(4, homeSettledLabelIndex(pages, entries, fromIndex = 1, toIndex = 2))
+        // Landing exactly on the remembered plugin keeps it.
+        assertEquals(4, homeSettledLabelIndex(pages, entries, fromIndex = 1, toIndex = 4))
+        // Standalone target keeps its own index.
+        assertEquals(5, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 5))
+    }
+
+    @Test
+    fun settledLabelExplicitJumpAndCancelledSwipe() {
+        val (pages, entries) = fixture()
+        // Selector jump pre-set the pending page: label is the picked
+        // plugin even where a swipe settle would have redirected.
+        assertEquals(2, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 2, pendingExplicitJumpPage = 2))
+        // Cancelled swipe settles back on the start page: label holds it.
+        assertEquals(1, homeSettledLabelIndex(pages, entries, fromIndex = 1, toIndex = 1))
+        // Out-of-range settle falls back to the last settled page.
+        assertEquals(4, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 99))
+    }
 }

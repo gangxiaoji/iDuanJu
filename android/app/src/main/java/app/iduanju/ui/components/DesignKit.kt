@@ -488,7 +488,7 @@ fun Modifier.ymControlSurface(
         .then(if (shadowElev > 0.dp) Modifier.shadow(shadowElev, shape, ambientColor = shadowCol, spotColor = shadowCol) else Modifier)
         .clip(shape)
         .background(fill)
-        .ymDashedRim(shape, rim, strokeWidth = 1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp)
+        .then(if (onMedia) Modifier.ymSolidRim(shape, rim, 1.dp) else Modifier.ymDashedRim(shape, rim, strokeWidth = 1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp))
 }
 
 /** Draws an inset dashed sketch border along any Compose [Shape]. */
@@ -521,6 +521,29 @@ fun Modifier.ymDashedRim(
     }
 }
 
+/** Solid inset rim for controls sitting on poster art (boss 1.0.98 verdict:
+ * the dashed sketch rim read as a stray line around the search bar). */
+fun Modifier.ymSolidRim(
+    shape: Shape,
+    color: Color,
+    strokeWidth: Dp = 1.dp,
+): Modifier = this.drawWithContent {
+    drawContent()
+    val sw = strokeWidth.toPx()
+    val innerSize = androidx.compose.ui.geometry.Size(
+        (size.width - sw).coerceAtLeast(1f),
+        (size.height - sw).coerceAtLeast(1f),
+    )
+    val outline = shape.createOutline(innerSize, layoutDirection, this)
+    translate(sw / 2f, sw / 2f) {
+        drawOutline(
+            outline = outline,
+            color = color,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw),
+        )
+    }
+}
+
 /** Floating glass bar (tab bar, sticky strip, play bar). Real blur on API 31+ through Haze. */
 @Composable
 fun Modifier.dsBar(radius: Dp, haze: HazeState? = null): Modifier {
@@ -536,7 +559,7 @@ fun Modifier.dsBar(radius: Dp, haze: HazeState? = null): Modifier {
 
 /** Pinned header: page colour 80 % over blur + bottom hairline; fades in with [on]. */
 @Composable
-fun Modifier.dsPinned(on: Boolean, haze: HazeState? = null): Modifier {
+fun Modifier.dsPinned(on: Boolean, haze: HazeState? = null, bottomHairline: Boolean = true): Modifier {
     val c = IdjThemeColors
     val a by animateFloatAsState(if (on) 1f else 0f, label = "pin")
     val blur = haze != null && GlassRenderSafety.canUseHazeBlur && on
@@ -545,7 +568,7 @@ fun Modifier.dsPinned(on: Boolean, haze: HazeState? = null): Modifier {
         .drawWithContent {
             drawRect(if (blur) Color.Transparent else c.bg.copy(alpha = a))
             drawRect(c.pin.copy(alpha = c.pin.alpha * a))
-            drawRect(c.hairline.copy(alpha = c.hairline.alpha * a), topLeft = Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
+            if (bottomHairline) drawRect(c.hairline.copy(alpha = c.hairline.alpha * a), topLeft = Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
             drawContent()
         }
 }
