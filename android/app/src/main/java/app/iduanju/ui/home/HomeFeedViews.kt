@@ -654,7 +654,7 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
             app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
             onOpen(s.seriesId)
         }) {
-        AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = if (meltToBg) Alignment(0.5f, 0.30f) else Alignment.Center)
+        AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = if (meltToBg) Alignment.BiasAlignment(horizontalBias = 0f, verticalBias = -0.4f) else Alignment.Center)
         Box(Modifier.fillMaxSize().background(HeroScrim))
         if (meltToBg) {
             // Boss T453: the poster's lower edge must melt DOWN into the page

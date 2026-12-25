@@ -555,14 +555,14 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 val meltTail = 1f - meltSolid
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
-                        .background(Brush.verticalGradient(listOf(
+                        .background(Brush.verticalGradient(
                             0f to c.bg,
                             meltSolid to c.bg.copy(alpha = 0.96f),
                             (meltSolid + meltTail * 0.25f) to c.bg.copy(alpha = 0.70f),
                             (meltSolid + meltTail * 0.50f) to c.bg.copy(alpha = 0.42f),
                             (meltSolid + meltTail * 0.75f) to c.bg.copy(alpha = 0.16f),
                             1f to c.bg.copy(alpha = 0f),
-                        ))),
+                        )),
                 )
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
