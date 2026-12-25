@@ -41,6 +41,8 @@ import android.view.ViewGroup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.roundToPx
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.HGEpisode
@@ -811,6 +813,46 @@ class FrontendScreenshotTest {
                 }
                 items(6) { i ->
                     PosterCell(shotSeries("shot-grido-$i", "网格剧目 $i", bluePoster(), 60, 10_000_000L), rank = null, subtitle = "更新至7集", onOpen = {})
+                }
+            }
+        }
+    }
+
+    /** Diagnostic variant D for the grid hero bleed: same +3*padding measure
+     * as production fullBleedWidth, but the layout reports only the slot
+     * width while placing the child shifted left. Compared against scene A
+     * (production modifier, reports the measured width) on the right-edge
+     * probe; whichever fills the width wins. */
+    @Test
+    fun homeGridHeroSlotReportLight() {
+        capture("home-grid-hero-slotreport-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val c = IdjThemeColors
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize().background(c.bg),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(
+                        Modifier.layout { measurable, constraints ->
+                            val padPx = 16.dp.roundToPx()
+                            val wide = constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + padPx * 3)
+                            val placeable = measurable.measure(wide)
+                            layout(constraints.maxWidth, placeable.height) {
+                                placeable.placeRelative(-padPx, 0)
+                            }
+                        }
+                    ) {
+                        PosterHero(board = "梦影资源", picks = heroPicks(), onOpen = {}, horizontalPadding = 0.dp, edgeToEdge = true)
+                    }
+                }
+                item(key = "tabs", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("成人AI短剧    成人视频    全部榜单", color = c.text, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+                }
+                items(6) { i ->
+                    PosterCell(shotSeries("shot-gridd-$i", "网格剧目 $i", bluePoster(), 60, 10_000_000L), rank = null, subtitle = "更新至7集", onOpen = {})
                 }
             }
         }

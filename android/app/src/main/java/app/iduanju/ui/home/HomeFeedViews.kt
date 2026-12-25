@@ -572,7 +572,13 @@ private class HeroMetrics(val contentWidth: Dp, val cardHeight: Dp, val ctaWidth
  * back by one padding, so the hero fills edge to edge with no white side
  * bands while the poster cells below keep their grid padding. */
 internal fun Modifier.fullBleedWidth(padding: Dp): Modifier = this.layout { measurable, constraints ->
-    val extraPx = padding.roundToPx() * 2
+    // Measured on the 1.0.99 grid hero (Robolectric 411dp and the boss device):
+    // a full-span LazyGrid item arrives with maxWidth already one padding
+    // short of its slot, so measuring only +2*padding left the hero exactly
+    // one padding short on the right (16dp white strip, boss A2228697).
+    // +3*padding restores the full window width; the -padding placement is
+    // unchanged, so the left edge and in-hero 20dp text padding stay put.
+    val extraPx = padding.roundToPx() * 3
     val wide = constraints.copy(minWidth = constraints.maxWidth + extraPx, maxWidth = constraints.maxWidth + extraPx)
     val placeable = measurable.measure(wide)
     layout(placeable.width, placeable.height) {
