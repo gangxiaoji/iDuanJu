@@ -1316,10 +1316,13 @@ private fun InlineStatsRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Widths proportional to each chip's own text length (floored): the
-        // old equal thirds ellipsised the rating count ("8.4 · 21…") on the
-        // 411dp screenshot render even though the row never overflowed.
-        val weights = stats.map { (label, value) -> maxOf(label.length + value.length, 10).toFloat() }
+        // Widths proportional to each chip's estimated display width
+        // (CJK chars count double; floored): equal thirds ellipsised the
+        // rating count ("8.4 · 21…"), plain char counts ellipsised the
+        // heat chip ("4830 万热…") — both seen on the 411dp renders.
+        val weights = stats.map { (label, value) ->
+            (label + value).sumOf { ch -> if (ch.code > 127) 2 else 1 }.coerceAtLeast(12).toFloat()
+        }
         stats.forEachIndexed { index, (label, value) ->
             val isRating = label == "评分"
             val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
