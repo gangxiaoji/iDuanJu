@@ -675,8 +675,8 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
             // Boss T453: the poster's lower edge must melt DOWN into the page
             // ground (and the category chips below it) with no hard line.
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(150.dp)
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.50f to IdjThemeColors.bg.copy(alpha = 0.03f), 0.68f to IdjThemeColors.bg.copy(alpha = 0.07f), 0.80f to IdjThemeColors.bg.copy(alpha = 0.14f), 0.88f to IdjThemeColors.bg.copy(alpha = 0.26f), 0.93f to IdjThemeColors.bg.copy(alpha = 0.48f), 0.97f to IdjThemeColors.bg.copy(alpha = 0.82f), 1f to IdjThemeColors.bg)),
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(176.dp)
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.56f to IdjThemeColors.bg.copy(alpha = 0.02f), 0.72f to IdjThemeColors.bg.copy(alpha = 0.07f), 0.84f to IdjThemeColors.bg.copy(alpha = 0.18f), 0.93f to IdjThemeColors.bg.copy(alpha = 0.46f), 0.98f to IdjThemeColors.bg.copy(alpha = 0.78f), 1f to IdjThemeColors.bg)),
             )
             // Darken the very top so status-bar icons stay readable over busy art.
             Box(

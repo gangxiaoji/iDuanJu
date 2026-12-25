@@ -556,17 +556,16 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 // soft shadow) and the long faint tail keeps any contour
                 // away from the pill; the bottom hairline stays off.
                 val meltTotal = headerHeightDp + statusTop + 168.dp
-                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.30f, 0.55f) else 0.4f
+                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.34f, 0.58f) else 0.42f
                 val meltTail = 1f - meltSolid
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
                         .background(Brush.verticalGradient(
                             0f to c.bg,
-                            meltSolid to c.bg.copy(alpha = 0.96f),
-                            (meltSolid + meltTail * 0.16f) to c.bg.copy(alpha = 0.52f),
-                            (meltSolid + meltTail * 0.38f) to c.bg.copy(alpha = 0.20f),
-                            (meltSolid + meltTail * 0.62f) to c.bg.copy(alpha = 0.07f),
-                            (meltSolid + meltTail * 0.85f) to c.bg.copy(alpha = 0.02f),
+                            meltSolid to c.bg.copy(alpha = 0.92f),
+                            (meltSolid + meltTail * 0.25f) to c.bg.copy(alpha = 0.58f),
+                            (meltSolid + meltTail * 0.50f) to c.bg.copy(alpha = 0.28f),
+                            (meltSolid + meltTail * 0.75f) to c.bg.copy(alpha = 0.08f),
                             1f to c.bg.copy(alpha = 0f),
                         )),
                 )
