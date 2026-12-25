@@ -576,13 +576,17 @@ internal fun Modifier.fullBleedWidth(padding: Dp): Modifier = this.layout { meas
     // a full-span LazyGrid item arrives with maxWidth already one padding
     // short of its slot, so measuring only +2*padding left the hero exactly
     // one padding short on the right (16dp white strip, boss A2228697).
-    // +3*padding restores the full window width; the -padding placement is
-    // unchanged, so the left edge and in-hero 20dp text padding stay put.
-    val extraPx = padding.roundToPx() * 3
-    val wide = constraints.copy(minWidth = constraints.maxWidth + extraPx, maxWidth = constraints.maxWidth + extraPx)
+    // Measure +3*padding to restore the full window width, but report only
+    // the slot width (constraints.maxWidth) and place shifted by -padding:
+    // reporting the measured width as the layout width left 8dp of white on
+    // the right and pushed the hero's left text off-screen, while reporting
+    // the slot width (CI 51752127798 diagnostic D) filled edge to edge with
+    // the title/CTA intact.
+    val padPx = padding.roundToPx()
+    val wide = constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + padPx * 3)
     val placeable = measurable.measure(wide)
-    layout(placeable.width, placeable.height) {
-        placeable.placeRelative(-padding.roundToPx(), 0)
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.placeRelative(-padPx, 0)
     }
 }
 
