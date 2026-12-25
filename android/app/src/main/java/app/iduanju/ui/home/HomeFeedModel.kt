@@ -299,6 +299,26 @@ internal fun homeEntryLandingIndex(pages: List<HomePageRef>, entry: HomeTopEntry
         }
     }
 
+/**
+ * Index whose plugin name the top bar may show after a swipe settles.
+ * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
+ * the transient edge plugin, then the landing group's remembered plugin.
+ * The label now holds the previous name during the gesture and switches
+ * exactly once, here, to the settled landing page (redirect target when
+ * the settle crosses a group, the explicit target for selector jumps).
+ */
+internal fun homeSettledLabelIndex(
+    pages: List<HomePageRef>,
+    entries: List<HomeTopEntry>,
+    fromIndex: Int,
+    toIndex: Int,
+    pendingExplicitJumpPage: Int = -1,
+): Int {
+    if (toIndex !in pages.indices) return fromIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    if (pendingExplicitJumpPage == toIndex) return toIndex
+    return homeSwipeRedirectIndex(pages, entries, fromIndex, toIndex) ?: toIndex
+}
+
 private fun homeEntryIndexForPage(entries: List<HomeTopEntry>, pages: List<HomePageRef>, pageIndex: Int): Int? {
     val key = pages.getOrNull(pageIndex)?.key ?: return null
     return entries.indexOfFirst { e ->

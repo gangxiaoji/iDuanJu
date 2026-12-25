@@ -373,11 +373,16 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     val latestPages by rememberUpdatedState(pages)
     val latestTopEntries by rememberUpdatedState(topEntries)
     var lastSettledPageIndex by remember { mutableIntStateOf(pager.currentPage) }
+    // Top-bar plugin name follows the settled landing page only (boss
+    // 1.0.98 verdict): it holds the previous name during a swipe and
+    // switches once at settle, never flashing the transient edge plugin.
+    var labelPageIndex by remember { mutableIntStateOf(pager.currentPage) }
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage to pager.isScrollInProgress }.collect { (pageIndex, scrolling) ->
             if (scrolling || pageIndex == lastSettledPageIndex) return@collect
             val fromIndex = lastSettledPageIndex
             val pagesNow = latestPages
+            labelPageIndex = homeSettledLabelIndex(pagesNow, latestTopEntries, fromIndex, pageIndex, pendingExplicitJumpPage)
             if (pendingExplicitJumpPage == pageIndex) {
                 // Selector / channel / member jumps target an exact plugin:
                 // never swipe-redirect those.
@@ -401,6 +406,18 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         derivedStateOf {
             topEntries.filterIsInstance<HomeTopEntry.Folder>().firstOrNull { e ->
                 (!e.folder.locked || e.folder.id in settings.unlockedFolderIds) && e.members.any { it.key == current.key }
+            }
+        }
+    }
+    val labelPage by remember {
+        derivedStateOf {
+            pages.getOrNull(labelPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) ?: current
+        }
+    }
+    val labelFolderEntry by remember {
+        derivedStateOf {
+            topEntries.filterIsInstance<HomeTopEntry.Folder>().firstOrNull { e ->
+                (!e.folder.locked || e.folder.id in settings.unlockedFolderIds) && e.members.any { it.key == labelPage.key }
             }
         }
     }
@@ -523,25 +540,41 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         if (!immersive) {
             if (headerOnPoster) {
                 Box(
-                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeightDp + 56.dp)
-                        .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.58f), 0.55f to Color.Black.copy(alpha = 0.30f), 1f to Color.Transparent)),
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeightDp + 88.dp)
+                        .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.50f), 0.45f to Color.Black.copy(alpha = 0.26f), 0.75f to Color.Black.copy(alpha = 0.10f), 1f to Color.Transparent)),
                 )
             }
             if (pinned) {
                 val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
-                val meltTotal = headerHeightDp + statusTop + 96.dp
-                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.35f, 0.65f) else 0.6f
-                val meltFade = (meltSolid + 0.20f).coerceAtMost(0.88f)
+                // Boss 1.0.98 verdict: the pinned band still showed a seam
+                // line tight under the search pill. Tail stays long (168dp)
+                // so the bottom edge sits far below the pill with alpha ~0,
+                // but the falloff is front-loaded: the 199 round-1 curve
+                // held alpha 0.70/0.42 deep into the tail, washing the
+                // poster title unreadable in mid-scroll captures. Now alpha
+                // drops fast just under the opaque header (reads as its
+                // soft shadow) and the long faint tail keeps any contour
+                // away from the pill; the bottom hairline stays off.
+                val meltTotal = headerHeightDp + statusTop + 168.dp
+                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.34f, 0.58f) else 0.42f
+                val meltTail = 1f - meltSolid
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
-                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg.copy(alpha = 0.94f), meltFade to c.bg.copy(alpha = 0.45f), 1f to c.bg.copy(alpha = 0f))),
+                        .background(Brush.verticalGradient(
+                            0f to c.bg,
+                            meltSolid to c.bg.copy(alpha = 0.92f),
+                            (meltSolid + meltTail * 0.25f) to c.bg.copy(alpha = 0.58f),
+                            (meltSolid + meltTail * 0.50f) to c.bg.copy(alpha = 0.28f),
+                            (meltSolid + meltTail * 0.75f) to c.bg.copy(alpha = 0.08f),
+                            1f to c.bg.copy(alpha = 0f),
+                        )),
                 )
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 CompositionLocalProvider(LocalHomeHeaderLight provides headerOnPoster) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .dsPinned(pinned, haze).statusBarsPadding()
+                            .dsPinned(pinned, haze, bottomHairline = false).statusBarsPadding()
                             .onSizeChanged { headerHeightPx = it.height }
                             .padding(top = 6.dp),
                     ) {
@@ -636,7 +669,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         Box(Modifier.weight(1f)) {
                             ChannelBar(
                                 entries = topEntries,
-                                activeKey = current.key,
+                                activeKey = labelPage.key,
                                 onSelectSource = { p ->
                                     val owner = homeFolderEntryForPageKey(topEntries, p.key)?.folder
                                         ?: settings.homeFolders.firstOrNull { p.key in it.sourceKeys }
@@ -675,7 +708,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         FolderMemberStrip(
                             folder = fe.folder,
                             members = fe.members,
-                            activeKey = current.key,
+                            activeKey = labelPage.key,
                             horizontalPadding = metrics.pagePadding,
                             onSelectMember = { m ->
                                 settings.setFolderLastActive(fe.folder.id, m.key)
@@ -688,7 +721,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         )
                     }
                 } else {
-                    val selectorLabel = current.label
+                    val selectorLabel = labelPage.label
                     Row(
                         Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth().height(44.dp)
                             .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
@@ -727,7 +760,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             Icon(Icons.Filled.Search, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
+                                homeSearchEntryPlaceholder(labelPage.key, labelPage.label, labelFolderEntry?.folder?.name),
                                 color = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
                                 fontSize = 11.sp,
                                 letterSpacing = (-0.2).sp,
@@ -750,7 +783,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     if (showSourceSelector) {
                         HomeSourceSelectorSheet(
                             entries = topEntries,
-                            activeKey = current.key,
+                            activeKey = labelPage.key,
                             activeFolderId = activeFolderEntry?.folder?.id,
                             onDismiss = { showSourceSelector = false },
                             onSelectSource = { pg ->

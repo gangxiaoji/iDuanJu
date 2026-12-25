@@ -219,7 +219,7 @@ class FrontendScreenshotTest {
      * assertion so a timeout names the underlying cause instead of a bare
      * "no frame".
      */
-    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, swipeStepFraction: Float = 0.035f, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, swipeStepFraction: Float = 0.035f, heroDragFraction: Float = 0f, groupDragFraction: Float = 0f, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = dark) {
@@ -250,6 +250,7 @@ class FrontendScreenshotTest {
         var lastError: String? = null
         var ready = false
         var swipesLeft = scrollUpSwipes
+        var dragDone = false
         var prevSignature: List<Int>? = null
         var stablePolls = 0
         val deadline = System.currentTimeMillis() + 30_000
@@ -294,7 +295,27 @@ class FrontendScreenshotTest {
                     if (signature == prevSignature) stablePolls++ else { stablePolls = 0; prevSignature = signature }
                     latest?.recycle()
                     latest = candidate
-                    if (stablePolls >= 3 && diff > 30 && swipesLeft > 0) {
+                    val needsDrag = heroDragFraction > 0f || groupDragFraction > 0f
+                    if (!dragDone && needsDrag && stablePolls >= 3 && diff > 30) {
+                        // Held mid-transition scene (boss 1.0.98 verdict): drag
+                        // most of a page width and hold without ACTION_UP, so
+                        // the capture judges the transition state itself.
+                        val w = view.width.toFloat()
+                        val h = view.height.toFloat()
+                        val frac = if (heroDragFraction > 0f) heroDragFraction else groupDragFraction
+                        val startY = if (heroDragFraction > 0f) h * 0.30f else h * 0.60f
+                        val startX = w * 0.85f
+                        val downT = SystemClock.uptimeMillis()
+                        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, startX, startY, 0))
+                        for (step in 1..24) {
+                            view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, startX - frac * w * step / 24f, startY, 0))
+                        }
+                        dragDone = true
+                        stablePolls = 0
+                        prevSignature = null
+                    } else if (dragDone && stablePolls >= 2) {
+                        ready = true
+                    } else if (stablePolls >= 3 && diff > 30 && swipesLeft > 0) {
                         // Scrolled-state scene: dispatch one synthetic upward
                         // swipe on the compose host, then keep polling until
                         // the scrolled frame itself settles.
@@ -309,7 +330,7 @@ class FrontendScreenshotTest {
                         swipesLeft--
                         stablePolls = 0
                         prevSignature = null
-                    } else if (stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
+                    } else if (!needsDrag && stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
                 } else {
                     candidate.recycle()
                 }
@@ -647,6 +668,44 @@ class FrontendScreenshotTest {
     fun homeMidScrollPageDark() {
         seedShotData()
         capture("home-midscroll-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0, scrollUpSwipes = 1, swipeStepFraction = 0.012f) {
+            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+        }
+    }
+    // Hero mid-swipe (boss 1.0.98 verdict): held at 55% between poster
+    // pages; both colorful posters must stay opaque, no black strip.
+    @Test
+    fun homeHeroSwipeMidLight() {
+        capture("home-hero-swipe-mid-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), heroDragFraction = 0.55f) {
+            val hc = IdjThemeColors
+            Column(Modifier.fillMaxSize().background(hc.bg).verticalScroll(rememberScrollState())) {
+                PosterHero(board = "热播榜", picks = heroPicks(), onOpen = {})
+                ContinueRow(
+                    list = listOf(
+                        WatchProgress("shot-w1", "风雨清北路", bluePoster(), 0, 1, 42.0, 120.0, 0L),
+                        WatchProgress("shot-w2", "心野", pinkPoster(), 0, 1, 96.0, 110.0, 0L),
+                    ),
+                    onOpen = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun homeHeroSwipeMidDark() {
+        capture("home-hero-swipe-mid-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), heroDragFraction = 0.55f) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                PosterHero(board = "热播榜", picks = heroPicks(), onOpen = {})
+            }
+        }
+    }
+
+    // Group swipe mid-transition (boss 1.0.98 verdict): held past halfway
+    // into the next page; the top-bar plugin name must still show the
+    // page the gesture started from, never the transient edge plugin.
+    @Test
+    fun homeGroupSwipeMidLight() {
+        seedShotData()
+        capture("home-groupswipe-mid-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, groupDragFraction = 0.62f) {
             HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
         }
     }
