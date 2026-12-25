@@ -1,6 +1,7 @@
 package app.iduanju.core.plugin
 
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.util.NetGuard
 import app.iduanju.core.util.ProviderException
@@ -74,6 +75,28 @@ class PluginVideoDashTest {
             assertEquals("推荐作者", detail.recommendations.first().author)
             assertEquals("2:05", detail.recommendations.first().subtitle)
             assertEquals(23456L, detail.recommendations.first().playCount)
+        } finally {
+            inst.close()
+        }
+    }
+
+    @Test fun detailWithoutCoverFallsBackToCachedSeriesHint() {
+        // Boss 1.1.2 report: a plugin whose detail JSON omits cover (title and
+        // episodes still load) showed a blank poster after restart; the cached
+        // listing series for the same sid carries the cover.
+        val output = JSONObject()
+            .put("title", "无封面详情剧")
+            .put("episodes", JSONArray().put(JSONObject().put("id", "ep1").put("name", "第1集")))
+        val inst = instance(output)
+        try {
+            val plugin = PluginVideo(inst)
+            val sid = PluginVideo.sid("com.cue.bilibili", "hinted")
+            val withHint = plugin.detail(
+                HGSeries(seriesId = sid, title = "无封面详情剧", cover = "https://media.example.net/hint-cover.jpg"),
+            )
+            assertEquals("https://media.example.net/hint-cover.jpg", withHint.cover)
+            val otherSid = PluginVideo.sid("com.cue.bilibili", "unhinted")
+            assertEquals("", plugin.detail(otherSid).cover)
         } finally {
             inst.close()
         }

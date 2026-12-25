@@ -478,6 +478,11 @@ class LibraryStore(ctx: Context) {
     fun peekTitleSafe(sid: String): String = peekCache[sid]?.first.orEmpty()
     fun peekCoverSafe(sid: String): String = peekCache[sid]?.second.orEmpty()
 
+    /** Warm peek (title/cover) from rows already cleared for display. Only call on unlocked paths for adult partitions. */
+    private fun warmPeekCache(rows: List<WatchProgress>) {
+        for (p in rows) updatePeek(normalizePortableSid(p.seriesId), p.title, p.cover)
+    }
+
     fun watchHistoryMeta(): WatchHistoryMeta {
         val adultMeta = storedAdultFolderIds().associateWith(::readAdultHistoryMeta)
         return WatchHistoryMeta(
@@ -574,7 +579,7 @@ class LibraryStore(ctx: Context) {
         adultFolderSourceKeys: Set<String> = emptySet(),
     ): List<WatchProgress> {
         val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked, adultFolderSourceKeys)
-        val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
+        val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory).also(::warmPeekCache) else emptyList()
         return (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
     }
 
@@ -637,11 +642,12 @@ class LibraryStore(ctx: Context) {
             (history.filter(belongsToFolder) + readAdultFolderHistory(folderId).filter(belongsToFolder))
                 .sortedByDescending { it.updatedAt }
                 .distinctBy { it.seriesId }
+                .also(::warmPeekCache)
         } else {
             val ordinary = visibleHistoryForAdultFolderIds(history.toList(), adultFolderIds, adultUnlocked, adultFolderSourceKeys)
             // Gate explicitly open: every adult partition joins ordinary shelves, exactly as
             // global history does. Gate locked: no adult rows at all.
-            val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory) else emptyList()
+            val adult = if (adultUnlocked) storedAdultFolderIds().flatMap(::readAdultFolderHistory).also(::warmPeekCache) else emptyList()
             (ordinary + adult).sortedByDescending { it.updatedAt }.distinctBy { it.homeGroupId to it.seriesId }
         }
     }
@@ -696,12 +702,25 @@ class LibraryStore(ctx: Context) {
             history.firstOrNull { normalizePortableSid(it.seriesId) == sid && it.homeGroupId.isNotBlank() }
                 ?.let { p.copy(homeGroupId = it.homeGroupId, homeGroupAdult = it.homeGroupAdult) } ?: p
         } else p
-        if (effective.homeGroupAdult && effective.homeGroupId.isNotBlank()) {
+        // A rewrite whose detail carried no cover (plugin detail JSON often omits
+        // it) must not erase the stored cover/title: fall back to the existing row
+        // for this sid, then to the peek cache warmed from visible rows.
+        val existingForCover = if (effective.homeGroupAdult && effective.homeGroupId.isNotBlank()) {
+            readAdultFolderHistory(effective.homeGroupId).firstOrNull { normalizePortableSid(it.seriesId) == sid }
+                ?: history.firstOrNull { normalizePortableSid(it.seriesId) == sid }
+        } else {
+            history.firstOrNull { normalizePortableSid(it.seriesId) == sid }
+        }
+        val preserved = effective.copy(
+            title = effective.title.ifBlank { existingForCover?.title.orEmpty().ifBlank { peekCache[sid]?.first.orEmpty() } },
+            cover = effective.cover.ifBlank { existingForCover?.cover.orEmpty().ifBlank { peekCache[sid]?.second.orEmpty() } },
+        )
+        if (preserved.homeGroupAdult && preserved.homeGroupId.isNotBlank()) {
             val meta = readAdultHistoryMeta(effective.homeGroupId)
             val floor = maxOf(meta.deleted[sid] ?: 0L, meta.clearedAt)
             val timestamp = maxOf(effective.updatedAt, floor + 1L)
             val folderItems = readAdultFolderHistory(effective.homeGroupId).toMutableList()
-            val normalizedAdult = effective.copy(seriesId = sid, updatedAt = timestamp, homeGroupAdult = true)
+            val normalizedAdult = preserved.copy(seriesId = sid, updatedAt = timestamp, homeGroupAdult = true)
             folderItems.removeAll { it.seriesId == sid }
             folderItems.add(0, normalizedAdult)
             while (folderItems.size > 200) folderItems.removeAt(folderItems.lastIndex)
@@ -713,9 +732,9 @@ class LibraryStore(ctx: Context) {
             return
         }
         val floor = maxOf(historyDeleted[sid] ?: 0L, historyClearedAt)
-        val ts = maxOf(effective.updatedAt, floor + 1L)
+        val ts = maxOf(preserved.updatedAt, floor + 1L)
         historyDeleted.remove(sid)
-        val normalized = effective.copy(seriesId = sid, updatedAt = ts)
+        val normalized = preserved.copy(seriesId = sid, updatedAt = ts)
         history.removeAll { it.seriesId == sid }
         history.add(0, normalized)
         while (history.size > 200) history.removeAt(history.size - 1)

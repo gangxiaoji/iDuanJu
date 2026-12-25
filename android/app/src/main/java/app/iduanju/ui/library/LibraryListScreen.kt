@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
+import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.components.*
 import app.iduanju.ui.home.clearVisibleHomeHistory
@@ -304,13 +305,16 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
     Box(modifier) {
         Row(
             Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
-                .pressLongClick(0.98f, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) }
+                .pressLongClick(0.98f, longLabel = "删除观看记录", onLongClick = { menu = true }) {
+                    Catalog.rememberPreview(p.seriesId, p.title, p.cover.ifBlank { Catalog.peekCover(p.seriesId) })
+                    onOpen(p.seriesId)
+                }
                 .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(Modifier.size(64.dp, 86.dp).continuitySharedElement("poster-${p.seriesId}").clip(RoundedCornerShape(8.dp)).background(c.glass)) {
                 Icon(Icons.Outlined.Movie, null, tint = c.secondary.copy(alpha = 0.45f), modifier = Modifier.align(Alignment.Center).size(22.dp))
-                AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(p.cover.ifBlank { Catalog.peekCover(p.seriesId) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(p.title, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

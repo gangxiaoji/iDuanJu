@@ -62,6 +62,12 @@ object Catalog {
         return ""
     }
 
+    /** Plugin detail JSON often omits cover (title/episodes still load); fill from peek like the TVBox branch. */
+    private fun fillDetailHints(loaded: HGSeriesDetail, sid: String) {
+        if (loaded.title.isEmpty()) loaded.title = peekTitle(loaded.seriesId).ifBlank { peekTitle(sid) }
+        if (loaded.cover.isEmpty()) loaded.cover = peekCover(loaded.seriesId).ifBlank { peekCover(sid) }
+    }
+
     fun isDirectVideo(sid: String) = sid.startsWith("direct:")
     fun isCMS(sid: String) = sid.startsWith("cms:")
     fun isTVBox(sid: String) = TVBoxId.isVod(sid)
@@ -154,7 +160,7 @@ object Catalog {
                 isDirectVideo(sid) -> directVideos[sid]?.first ?: throw ProviderException.invalid("视频块已过期，请返回重试")
                 TVBoxId.isTVBox(sid) -> IdjApp.instance.tvbox.detail(sid).also { if (it.title.isEmpty()) it.title = peekTitle(sid); if (it.cover.isEmpty()) it.cover = peekCover(sid) }
                 isCMS(sid) -> MacCMS.detail(cmsSite(sid), sid)
-                PluginVideo.isPlugin(sid) -> friendly { plugin(sid).detail(sid) }
+                PluginVideo.isPlugin(sid) -> friendly { plugin(sid).detail(sid) }.also { fillDetailHints(it, sid) }
                 app.iduanju.core.huangguo.HuangguoClient.isHuangguo(sid) -> IdjApp.instance.huangguo.detail(sid)
                 TGVideo.isTG(sid) -> {
                     val app = IdjApp.instance
@@ -165,7 +171,7 @@ object Catalog {
                 else -> {
                     val hgPlugin = activeHongguoPlugin()
                     if (hgPlugin != null) {
-                        friendly { hgPlugin.detail(PluginVideo.sid("com.iduanju.hongguo", sid)) }
+                        friendly { hgPlugin.detail(PluginVideo.sid("com.iduanju.hongguo", sid)) }.also { fillDetailHints(it, sid) }
                     } else {
                         IdjApp.instance.hongguo.detail(sid, web)
                     }

@@ -356,7 +356,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         return HGSeriesDetail(
             seriesId = seriesSid,
             title = title,
-            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))).ifEmpty { if (isLiveDetail) hintCover else "" },
+            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))).ifEmpty { hintCover },
             desc = org.jsoup.parser.Parser.unescapeEntities(PluginOut.s(o.opt("desc"), 4000), false).replace(Regex("[\\s\\u00a0]+"), " ").trim().ifEmpty { if (isLiveDetail) hintDesc else "" },
             author = PluginOut.s(o.opt("director") ?: o.opt("author"), 80),
             actors = actorNames,
