@@ -404,20 +404,21 @@ fun RootScreen(initialRoute: String? = null) {
                             DownloadsScreen(
                                 onBack = { nav.popBackStack() },
                                 onOpenPlayer = { sid, ep, origin -> nav.navigate(Routes.player(sid, ep, origin)) },
+                                onOpenSeries = { key -> nav.navigate(Routes.downloadSeries(key)) },
                             )
                         }
                         composable(
-                            "downloads?sid={sid}",
-                            arguments = listOf(navArgument("sid") {
-                                type = NavType.StringType
-                                nullable = true
-                                defaultValue = null
-                            }),
+                            "downloads/series/{key}?ep={ep}",
+                            arguments = listOf(
+                                navArgument("key") { type = NavType.StringType },
+                                navArgument("ep") { type = NavType.IntType; defaultValue = -1 },
+                            ),
                         ) { entry ->
                             DownloadsScreen(
                                 onBack = { nav.popBackStack() },
                                 onOpenPlayer = { sid, ep, origin -> nav.navigate(Routes.player(sid, ep, origin)) },
-                                focusSid = entry.arguments?.getString("sid")?.let { android.net.Uri.decode(it) },
+                                seriesKey = entry.arguments?.getString("key")?.let { android.net.Uri.decode(it) },
+                                focusEp = entry.arguments?.getInt("ep")?.takeIf { it > 0 },
                             )
                         }
                         composable("rss") {

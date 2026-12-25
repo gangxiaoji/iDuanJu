@@ -77,7 +77,9 @@ import app.iduanju.plugin.PluginStore
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
+import app.iduanju.ui.downloads.DownloadEpisodeSheetContent
 import app.iduanju.ui.downloads.DownloadsScreen
+import app.iduanju.ui.downloads.downloadSeriesKeyForSid
 import app.iduanju.ui.category.BoardScreen
 import app.iduanju.ui.category.CategoryScreen
 import app.iduanju.ui.components.ymDockSurface
@@ -1178,14 +1180,19 @@ class FrontendScreenshotTest {
             ContentFilterScreen(onBack = {})
         }
     }
-    // --- downloads grouping scenes (1.1.4) -----------------------------------
-    // Boss 20:54 screenshot: episodes flat-listed with the series title repeated.
-    // These scenes seed real VideoDownloadStore tasks (one mixed active series,
-    // one paused HLS series, one completed series) so the grouped layout —
-    // "下载中" section first, one header per series, episodes ascending — is
-    // rendered by the production DownloadsScreen, not a replica.
+    // --- downloads two-level scenes (1.1.5) ----------------------------------
+    // Boss 21:45: 1.1.4 still expanded flat, and one drama's episodes were
+    // split into repeated headers because grouping keyed on per-episode vid.
+    // These scenes seed real VideoDownloadStore tasks (incl. the screenshot
+    // shape: same title/cover, ep2 before ep1, different vids) and render the
+    // production screens: outer one-row-per-drama list, per-drama inner page,
+    // episode sheet opened on episode 237 of 260, and the detail page's
+    // persistent download entry.
 
-    private val shotDownloadIds = listOf("shot-dl-a1", "shot-dl-a2", "shot-dl-a3", "shot-dl-b1", "shot-dl-b2", "shot-dl-c4")
+    private val shotDownloadIds = listOf(
+        "shot-dl-a1", "shot-dl-a2", "shot-dl-a3", "shot-dl-b1", "shot-dl-b2",
+        "shot-dl-c4", "shot-dl-w1", "shot-dl-w2",
+    )
 
     private fun shotDownloadTask(
         id: String, sid: String, vid: String, ep: Int, title: String, cover: String,
@@ -1204,35 +1211,48 @@ class FrontendScreenshotTest {
         VideoDownloadStore.init(IdjApp.instance.applicationContext)
         VideoDownloadStore.snapshot().map { it.id }.forEach { VideoDownloadStore.remove(it) }
         val a = { id: String, ep: Int, mb: Double ->
-            shotDownloadTask(id, "shot-dl-a", "shot-dl-a-v", ep, "天物觉醒：我能刻印一切魔法", redPoster(),
+            shotDownloadTask(id, "shot-dl-a", "shot-dl-a-v$ep", ep, "天物觉醒：我能刻印一切魔法", redPoster(),
                 VideoDownloadState.COMPLETED, downloaded = (mb * 1024 * 1024).toLong(), total = (mb * 1024 * 1024).toLong(), stamp = 1000L + ep)
         }
-        // inserted out of episode order on purpose: the group must sort 1,2,3
+        // inserted out of episode order on purpose: rows/inner pages sort 1,2,3
         VideoDownloadStore.upsert(a("shot-dl-a3", 3, 7.4))
         VideoDownloadStore.upsert(a("shot-dl-a1", 1, 22.9))
         VideoDownloadStore.upsert(a("shot-dl-a2", 2, 10.3))
         VideoDownloadStore.upsert(
-            shotDownloadTask("shot-dl-b1", "shot-dl-b", "shot-dl-b-v", 1, "风雨清北路", bluePoster(),
+            shotDownloadTask("shot-dl-b1", "shot-dl-b", "shot-dl-b-v1", 1, "风雨清北路", bluePoster(),
                 VideoDownloadState.COMPLETED, downloaded = 500L * 1024 * 1024, total = 500L * 1024 * 1024, stamp = 9000L),
         )
         VideoDownloadStore.upsert(
-            shotDownloadTask("shot-dl-b2", "shot-dl-b", "shot-dl-b-v", 2, "风雨清北路", bluePoster(),
+            shotDownloadTask("shot-dl-b2", "shot-dl-b", "shot-dl-b-v2", 2, "风雨清北路", bluePoster(),
                 VideoDownloadState.DOWNLOADING, downloaded = 250L * 1024 * 1024, total = 500L * 1024 * 1024, stamp = 9001L),
         )
         VideoDownloadStore.upsert(
-            shotDownloadTask("shot-dl-c4", "shot-dl-c", "shot-dl-c-v", 4, "心野", pinkPoster(),
+            shotDownloadTask("shot-dl-c4", "shot-dl-c", "shot-dl-c-v4", 4, "心野", pinkPoster(),
                 VideoDownloadState.PAUSED, kind = "hls", segmentsDone = 3, segmentsTotal = 12, stamp = 8000L),
+        )
+        // Boss screenshot shape: one drama, same title/cover, ep2 queued before
+        // ep1, different vid per episode. Must be ONE outer row (2 active).
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-w2", "shot-dl-w", "shot-dl-w-v2", 2, "万妖图录传第十六季", earthPoster(),
+                VideoDownloadState.QUEUED, stamp = 9502L),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-w1", "shot-dl-w", "shot-dl-w-v1", 1, "万妖图录传第十六季", earthPoster(),
+                VideoDownloadState.QUEUED, stamp = 9501L),
         )
     }
 
     private fun clearShotDownloads() = shotDownloadIds.forEach { VideoDownloadStore.remove(it) }
 
+    private fun shotSeriesKey(sid: String, title: String): String =
+        downloadSeriesKeyForSid(VideoDownloadStore.snapshot(), sid, title)
+
     @Test
-    fun downloadsGroupedLight() {
+    fun downloadsOuterLight() {
         seedShotData()
         seedShotDownloads()
         try {
-            capture("downloads-grouped-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            capture("downloads-outer-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
                 DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
             }
         } finally {
@@ -1241,15 +1261,137 @@ class FrontendScreenshotTest {
     }
 
     @Test
-    fun downloadsGroupedDark() {
+    fun downloadsOuterDark() {
         seedShotData()
         seedShotDownloads()
         try {
-            capture("downloads-grouped-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            capture("downloads-outer-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
                 DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
             }
         } finally {
             clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsInnerLight() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            val key = shotSeriesKey("shot-dl-w", "万妖图录传第十六季")
+            capture("downloads-inner-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                DownloadsScreen(
+                    onBack = {}, onOpenPlayer = { _, _, _ -> },
+                    seriesKey = key, focusEp = 2,
+                )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsInnerDark() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            val key = shotSeriesKey("shot-dl-b", "风雨清北路")
+            capture("downloads-inner-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                DownloadsScreen(
+                    onBack = {}, onOpenPlayer = { _, _, _ -> },
+                    seriesKey = key,
+                )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    // Episode sheet body rendered directly (the production GlassBottomSheet
+    // hosts in a popup the capture draw cannot see, same route as the
+    // selector scenes). 260 episodes, current ep 237: the list must open
+    // scrolled to 237 with it checked, not at episode 1.
+    @Composable
+    private fun downloadEpisodeSheetScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-long",
+                eps = (1..260).map { HGEpisode(it, "shot-vid-$it", 60, "第 $it 集") },
+                startEp = 237,
+                preferQuality = "1080p",
+                onDismiss = {},
+                onConfirm = {},
+            )
+        }
+    }
+
+    @Test
+    fun downloadEpisodes237Light() {
+        capture("download-episodes-237-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadEpisodeSheetScene()
+        }
+    }
+
+    @Test
+    fun downloadEpisodes237Dark() {
+        capture("download-episodes-237-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadEpisodeSheetScene()
+        }
+    }
+
+    // Detail page persistent entry: the debug fixture detail (ui-detail-full)
+    // with real tasks seeded for the same sid — ep2 downloading, ep1 done.
+    // The entry must be present on the detail page itself (one light swipe
+    // brings the action row + entry into view); it is derived live from the
+    // task store, so creating a task (toast only, no navigation) makes it
+    // appear and returning from the inner page leaves it in place.
+    private val shotDetailDownloadIds = listOf("shot-dl-detail1", "shot-dl-detail2")
+
+    private fun seedShotDetailDownloads() {
+        VideoDownloadStore.init(IdjApp.instance.applicationContext)
+        VideoDownloadStore.snapshot().map { it.id }.forEach { VideoDownloadStore.remove(it) }
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-detail2", "ui-detail-full", "shot-detail-v2", 2,
+                "本地界面测试 · 非真实片源", pinkPoster(), VideoDownloadState.DOWNLOADING,
+                downloaded = 60L * 1024 * 1024, total = 120L * 1024 * 1024, stamp = 7002L),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-detail1", "ui-detail-full", "shot-detail-v1", 1,
+                "本地界面测试 · 非真实片源", pinkPoster(), VideoDownloadState.COMPLETED,
+                downloaded = 110L * 1024 * 1024, total = 110L * 1024 * 1024, stamp = 7001L),
+        )
+    }
+
+    private fun clearShotDetailDownloads() = shotDetailDownloadIds.forEach { VideoDownloadStore.remove(it) }
+
+    @Test
+    fun detailDownloadEntryLight() {
+        seedShotData()
+        seedShotDetailDownloads()
+        try {
+            capture("detail-download-entry-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 1) {
+                DetailScreen(seriesId = "ui-detail-full", onBack = {})
+            }
+        } finally {
+            clearShotDetailDownloads()
+        }
+    }
+
+    @Test
+    fun detailDownloadEntryDark() {
+        seedShotData()
+        seedShotDetailDownloads()
+        try {
+            capture("detail-download-entry-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), scrollUpSwipes = 1) {
+                DetailScreen(seriesId = "ui-detail-full", onBack = {})
+            }
+        } finally {
+            clearShotDetailDownloads()
         }
     }
 

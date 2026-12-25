@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -118,8 +119,8 @@ internal fun SettingsPage(title: String, onBack: () -> Unit, content: @Composabl
 
 /** [SettingsPage] for pages with many groups: each group is one lazy item. */
 @Composable
-internal fun SettingsListPage(title: String, onBack: () -> Unit, spacing: Dp = SettingsListTokens.sectionSpacing, content: LazyListScope.() -> Unit) {
-    val list = rememberLazyListState()
+internal fun SettingsListPage(title: String, onBack: () -> Unit, spacing: Dp = SettingsListTokens.sectionSpacing, listState: LazyListState? = null, content: LazyListScope.() -> Unit) {
+    val list = listState ?: rememberLazyListState()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     SubPage(title, onBack, { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 4 }) { top ->
         LazyColumn(
