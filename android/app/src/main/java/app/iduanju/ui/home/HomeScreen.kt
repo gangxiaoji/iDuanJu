@@ -529,11 +529,12 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             }
             if (pinned) {
                 val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
-                val meltTotal = headerHeightDp + statusTop + 72.dp
-                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.3f, 0.9f) else 0.72f
+                val meltTotal = headerHeightDp + statusTop + 96.dp
+                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.35f, 0.65f) else 0.6f
+                val meltFade = (meltSolid + 0.20f).coerceAtMost(0.88f)
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
-                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg, 1f to c.bg.copy(alpha = 0f))),
+                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg.copy(alpha = 0.94f), meltFade to c.bg.copy(alpha = 0.45f), 1f to c.bg.copy(alpha = 0f))),
                 )
             }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
@@ -704,7 +705,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         ) {
                             Icon(Icons.Filled.KeyboardArrowDown, null, tint = if (headerOnPoster) Color.White else c.secondary, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text(selectorLabel, color = if (headerOnPoster) Color.White else c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(selectorLabel, color = if (headerOnPoster) Color.White else c.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                         }
                         Box(Modifier.width(1.dp).height(20.dp).background(if (headerOnPoster) Color.White.copy(alpha = 0.28f) else c.hairline))
                         Row(
@@ -728,9 +729,11 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             Text(
                                 homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
                                 color = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
+                                letterSpacing = (-0.2).sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
                             )
                         }
                         HomeUpdateHubButton(updateHub, onUpdateHubClick, onMedia = headerOnPoster, bare = true)
