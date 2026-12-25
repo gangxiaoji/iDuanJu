@@ -2,6 +2,7 @@ package app.iduanju.ui.downloads
 
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
+import app.iduanju.core.hongguo.HGEpisode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -201,4 +202,48 @@ class DownloadGroupingTest {
         assertEquals(group.key, downloadSeriesKeyForSid(tasks, "s"))
         assertEquals(listOf("b2", "b1"), tasksForSeriesKey(tasks, group.key).map { it.id })
     }
+
+    @Test fun pickerExistingStatesMapDownloadingCompletedAndFailed() {
+        // Boss 00:10 shape: eps 1-3 already downloading must map by index so
+        // the sheet can lock them; FAILED maps too but stays unlocked.
+        val eps = (1..6).map { HGEpisode(it, "v$it", 60, "第 $it 集") }
+        val tasks = listOf(
+            task("t1", "s", "v1", 1, VideoDownloadState.DOWNLOADING),
+            task("t2", "s", "v2", 2, VideoDownloadState.DOWNLOADING),
+            task("t3", "s", "v3", 3, VideoDownloadState.DOWNLOADING),
+            task("t4", "s", "v4", 4, VideoDownloadState.COMPLETED),
+            task("t5", "s", "v5", 5, VideoDownloadState.FAILED),
+        )
+        val states = downloadPickerExistingStates(eps, tasks)
+        assertEquals(VideoDownloadState.DOWNLOADING, states[0])
+        assertEquals(VideoDownloadState.DOWNLOADING, states[1])
+        assertEquals(VideoDownloadState.DOWNLOADING, states[2])
+        assertEquals(VideoDownloadState.COMPLETED, states[3])
+        assertEquals(VideoDownloadState.FAILED, states[4])
+        assertFalse(states.containsKey(5))
+        assertTrue(downloadPickerLocked(VideoDownloadState.DOWNLOADING))
+        assertTrue(downloadPickerLocked(VideoDownloadState.QUEUED))
+        assertTrue(downloadPickerLocked(VideoDownloadState.PAUSED))
+        assertTrue(downloadPickerLocked(VideoDownloadState.COMPLETED))
+        assertFalse(downloadPickerLocked(VideoDownloadState.FAILED))
+    }
+
+    @Test fun pickerExistingStatesFallBackToEpisodeNumber() {
+        // Stored vid from another line no longer matches: ep fallback still locks.
+        val eps = listOf(HGEpisode(1, "new-v1", 60, "第 1 集"), HGEpisode(2, "new-v2", 60, "第 2 集"))
+        val tasks = listOf(task("old1", "s", "old-v1", 1, VideoDownloadState.QUEUED))
+        val states = downloadPickerExistingStates(eps, tasks)
+        assertEquals(VideoDownloadState.QUEUED, states[0])
+        assertFalse(states.containsKey(1))
+    }
+
+    @Test fun pickerExistingStatesPreferNonFailedOnDuplicate() {
+        val eps = listOf(HGEpisode(1, "v1", 60, "第 1 集"))
+        val tasks = listOf(
+            task("f1", "s", "v1", 1, VideoDownloadState.FAILED, updatedAt = 99),
+            task("q1", "s", "v1", 1, VideoDownloadState.QUEUED, updatedAt = 1),
+        )
+        assertEquals(VideoDownloadState.QUEUED, downloadPickerExistingStates(eps, tasks)[0])
+    }
+
 }
