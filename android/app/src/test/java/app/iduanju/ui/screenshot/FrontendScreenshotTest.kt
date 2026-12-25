@@ -129,8 +129,10 @@ class FrontendScreenshotTest {
             }
             canvas.drawRect(0f, 0f, 300f, 400f, paint)
             val shapes = Paint().apply { color = AndroidColor.parseColor(accentHex); isAntiAlias = true }
-            // Distant hills + a "figure" block so the crop is not a flat field.
-            canvas.drawRect(0f, 300f, 300f, 340f, shapes)
+            // A "figure" block + circle so the crop is not a flat field. No
+            // full-width horizontal strip: its hard edge read as a fake
+            // gradient band at the hero foot in captures (the 1.0.97 review
+            // mistook that strip for a product contour line).
             shapes.alpha = 140
             canvas.drawCircle(190f, 120f, 46f, shapes)
             shapes.alpha = 200
