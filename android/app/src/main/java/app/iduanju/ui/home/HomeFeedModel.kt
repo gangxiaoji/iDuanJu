@@ -250,6 +250,22 @@ internal fun homePages(): List<HomePageRef> {
         ?: HomePageRef(LOCKED_ADULT_HOME_PAGE_KEY, "内容已隐藏", "empty-plugins", HomePageKind.FEATURE))
 }
 
+/**
+ * Cold-start restore target (boss 15:19): index of the last settled home page
+ * in [pages]. [pages] already excludes hidden-on-home sources and locked or
+ * locked-adult folder members (see [homePages]), so a saved key that is absent
+ * (hidden, locked, adult locked, deleted) safely falls back to the first
+ * visible page (index 0) and never resurrects a hidden page.
+ * Missing/blank keys also start at 0.
+ */
+internal fun homeInitialPageIndex(pages: List<HomePageRef>, lastKey: String?): Int {
+    if (pages.isEmpty() || lastKey.isNullOrBlank()) return 0
+    val norm = app.iduanju.data.SettingsStore.normalizeHomeKey(lastKey)
+    if (norm.isBlank()) return 0
+    val idx = pages.indexOfFirst { it.key == norm }
+    return if (idx >= 0) idx else 0
+}
+
 internal fun homeFolderEntryForPageKey(
     entries: List<HomeTopEntry>,
     pageKey: String,

@@ -198,7 +198,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         }
                     }
                 }
-                if (isPrimary && safeSel == 0) {
+                if (safeSel == 0) {
                     val library = IdjApp.instance.library
                     val adultUnlocked = HomeAdultAccess.state.unlocked
                     val homeFolders = IdjApp.instance.settings.homeFolders
