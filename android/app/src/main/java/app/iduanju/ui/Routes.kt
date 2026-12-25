@@ -18,6 +18,10 @@ object Routes {
     /** [ep] = `HGEpisode.ep` (1-based; the channel number of live lists). */
     fun player(sid: String, ep: Int, origin: HomeFolderPlaybackOrigin? = null): String = "player/${Uri.encode(sid)}/$ep" + originQuery(origin)
 
+    /** Download Management, optionally filtered to one series (detail/player jumps). */
+    fun downloads(sid: String? = null): String =
+        if (sid.isNullOrBlank()) "downloads" else "downloads?sid=${Uri.encode(sid)}"
+
     /** 继续观看: straight into the player at the recorded episode (live: the last channel). */
     fun resume(p: WatchProgress): String = player(
         p.seriesId,
