@@ -22,7 +22,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -114,7 +115,7 @@ class FrontendScreenshotTest {
     // --- capture ------------------------------------------------------------
 
     /**
-     * Renders [content] at phone width and writes `     * Renders [content] at phone width and writes `<name>.png` under
+     * Renders [content] at phone width and writes `<name>.png` under
      * `build/screenshot-tests/`. Polls the recorded graphics layer until the
      * poster area (top strip, well above the hero foot) no longer has the
      * page-ground colour, i.e. Coil has decoded the fake poster and drawn it.
@@ -122,7 +123,7 @@ class FrontendScreenshotTest {
      */
     private fun capture(name: String, dark: Boolean, bgArgb: Int, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
-        var layerRef: androidx.compose.ui.graphics.GraphicsLayer? = null
+        var layerRef: GraphicsLayer? = null
         composeRule.setContent {
             val layer = rememberGraphicsLayer()
             SideEffect { layerRef = layer }
@@ -135,8 +136,10 @@ class FrontendScreenshotTest {
                         Modifier
                             .fillMaxWidth()
                             .background(c.bg)
-                            .graphicsLayer(layer)
-                            .drawWithContent { drawContent() },
+                            .drawWithContent {
+                                layer.record { this@drawWithContent.drawContent() }
+                                drawLayer(layer)
+                            },
                     ) {
                         Column(Modifier.fillMaxWidth()) { content() }
                     }
@@ -178,6 +181,7 @@ class FrontendScreenshotTest {
 
     // --- detail scenes ------------------------------------------------------
 
+    @Composable
     private fun detailScene(
         dark: Boolean,
         poster: String,
