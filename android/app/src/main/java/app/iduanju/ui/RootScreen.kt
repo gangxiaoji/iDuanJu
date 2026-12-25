@@ -406,6 +406,20 @@ fun RootScreen(initialRoute: String? = null) {
                                 onOpenPlayer = { sid, ep, origin -> nav.navigate(Routes.player(sid, ep, origin)) },
                             )
                         }
+                        composable(
+                            "downloads?sid={sid}",
+                            arguments = listOf(navArgument("sid") {
+                                type = NavType.StringType
+                                nullable = true
+                                defaultValue = null
+                            }),
+                        ) { entry ->
+                            DownloadsScreen(
+                                onBack = { nav.popBackStack() },
+                                onOpenPlayer = { sid, ep, origin -> nav.navigate(Routes.player(sid, ep, origin)) },
+                                focusSid = entry.arguments?.getString("sid")?.let { android.net.Uri.decode(it) },
+                            )
+                        }
                         composable("rss") {
                             RssHomeScreen(
                                 onOpenArticle = { id -> nav.navigate("rss/article/${android.net.Uri.encode(id)}") },

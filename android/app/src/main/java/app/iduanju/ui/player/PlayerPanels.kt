@@ -95,11 +95,24 @@ internal fun BoxScope.PanelHost(
     val shown = last[0]
     val panelCtx = androidx.compose.ui.platform.LocalContext.current
     val panelScope = rememberCoroutineScope()
+    val navigate = app.iduanju.ui.LocalNavigate.current
+    LaunchedEffect(Unit) { app.iduanju.data.VideoDownloadStore.init(panelCtx) }
+    val downloadTasks by app.iduanju.data.VideoDownloadStore.tasks.collectAsState()
+    val currentEp = session.episode
+    val episodeDownloaded = currentEp != null &&
+        downloadTasks.any { it.sid == session.seriesId && it.ep == currentEp.ep }
+    fun epDownloadExists(ep: app.iduanju.core.hongguo.HGEpisode): Boolean =
+        app.iduanju.data.VideoDownloadStore.snapshot().any { it.sid == session.seriesId && it.ep == ep.ep }
     val onDownloadEpisode: () -> Unit = {
         val ep = session.episode
         when {
             session.live -> session.hint = "直播内容不支持下载"
             ep == null -> session.hint = "暂无可下载的集数"
+            // This episode is already in the download list: jump to its group.
+            epDownloadExists(ep) -> {
+                ui.panel = null
+                navigate(app.iduanju.ui.Routes.downloads(session.seriesId))
+            }
             else -> {
                 val targetEp = ep
                 val targetSid = session.seriesId
@@ -168,7 +181,7 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.Speed -> SpeedPanel(session) { ui.panel = null }
                         PlayerPanel.Quality -> QualityPanel(session) { ui.panel = null }
                         PlayerPanel.Tracks -> TracksPanel(session)
-                        PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onDownloadEpisode, onCopyTitle)
+                        PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onDownloadEpisode, onCopyTitle, downloadLabel = if (episodeDownloaded) "查看本集下载" else "下载本集")
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
                         PlayerPanel.Guide -> GuidePanel(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { ui.panel = null }
@@ -494,7 +507,7 @@ private fun TracksPanel(session: PlayerSession) {
 // ── 更多 ────────────────────────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, onDownloadEpisode: () -> Unit = {}, onCopyTitle: () -> Unit) {
+private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, onDownloadEpisode: () -> Unit = {}, onCopyTitle: () -> Unit, downloadLabel: String = "下载本集") {
     val sleepNote = when {
         session.sleepMode == -1 -> "定时：播完本集"
         session.sleepMode > 0 && session.sleepEndMs > 0L -> "定时：约 ${((session.sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L) + 1} 分钟后暂停"
@@ -549,7 +562,7 @@ private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceStat
         QuickPill(if (session.channelList) "复制频道名" else "复制剧名", Icons.Filled.ContentCopy, false, Modifier.weight(1f), onCopyTitle)
     }
     Spacer(Modifier.height(8.dp))
-    QuickPill("下载本集", Icons.Rounded.Download, false, Modifier.fillMaxWidth()) { onDownloadEpisode() }
+    QuickPill(downloadLabel, Icons.Rounded.Download, false, Modifier.fillMaxWidth()) { onDownloadEpisode() }
 }
 
 @Composable

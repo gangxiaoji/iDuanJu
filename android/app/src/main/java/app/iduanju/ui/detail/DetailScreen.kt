@@ -180,6 +180,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     var verifyingSite by remember(activeSid) { mutableStateOf(false) }
     val detailScope = rememberCoroutineScope()
     val ctx = LocalContext.current
+    LaunchedEffect(Unit) { app.iduanju.data.VideoDownloadStore.init(ctx) }
+    val downloadTasks by app.iduanju.data.VideoDownloadStore.tasks.collectAsState()
 
     val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
         collectSwitchableSources(ia, activeSid)
@@ -333,11 +335,22 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
+    val seriesDownloadTasks = downloadTasks.filter { it.sid == activeSid }
     val openDownloads: () -> Unit = {
         when {
             live -> GlassToast.show("直播内容不支持下载")
             eps.isEmpty() -> GlassToast.show("暂无可下载集数")
+            // Already downloading/downloaded for this series: jump straight to its
+            // group in Download Management instead of the episode sheet.
+            seriesDownloadTasks.isNotEmpty() -> navigate(app.iduanju.ui.Routes.downloads(activeSid))
             else -> downloadOpen = true
+        }
+    }
+    // Returning from the filtered Downloads view via "下载更多集数" reopens the sheet.
+    LaunchedEffect(activeSid, eps.isNotEmpty()) {
+        if (app.iduanju.ui.downloads.DownloadSheetRequest.sid == activeSid && eps.isNotEmpty() && !live) {
+            app.iduanju.ui.downloads.DownloadSheetRequest.sid = null
+            downloadOpen = true
         }
     }
     // 海报版入口：主按钮、选集、选季直达内容与富内容视频块统一走既有全屏播放器路由，
@@ -798,12 +811,21 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                     val targetOrigin = activeHomeFolderOrigin
                     val targetLive = live
                     val targetPrefer = lib.preferredQuality(activeSid)
+                    val beforeCount = app.iduanju.data.VideoDownloadStore.snapshot().count { it.sid == targetSid }
                     detailScope.launch {
                         val msg = app.iduanju.ui.player.VideoDownloads.enqueueEpisodes(
                             ctx, targetSid, targetTitle, targetCover, selected, targetOrigin, targetLive, targetPrefer,
                         )
                         GlassToast.show(msg, long = true)
+                        // Newly created tasks: jump straight to this series' download group.
+                        val afterCount = app.iduanju.data.VideoDownloadStore.snapshot().count { it.sid == targetSid }
+                        if (afterCount > beforeCount) navigate(app.iduanju.ui.Routes.downloads(targetSid))
                     }
+                },
+                existingCount = seriesDownloadTasks.size,
+                onViewDownloads = {
+                    downloadOpen = false
+                    navigate(app.iduanju.ui.Routes.downloads(activeSid))
                 },
             )
         }

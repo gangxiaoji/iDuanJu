@@ -74,6 +74,10 @@ import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
+import app.iduanju.data.VideoDownloadState
+import app.iduanju.data.VideoDownloadStore
+import app.iduanju.data.VideoDownloadTask
+import app.iduanju.ui.downloads.DownloadsScreen
 import app.iduanju.ui.category.BoardScreen
 import app.iduanju.ui.category.CategoryScreen
 import app.iduanju.ui.components.ymDockSurface
@@ -1174,4 +1178,79 @@ class FrontendScreenshotTest {
             ContentFilterScreen(onBack = {})
         }
     }
+    // --- downloads grouping scenes (1.1.4) -----------------------------------
+    // Boss 20:54 screenshot: episodes flat-listed with the series title repeated.
+    // These scenes seed real VideoDownloadStore tasks (one mixed active series,
+    // one paused HLS series, one completed series) so the grouped layout —
+    // "下载中" section first, one header per series, episodes ascending — is
+    // rendered by the production DownloadsScreen, not a replica.
+
+    private val shotDownloadIds = listOf("shot-dl-a1", "shot-dl-a2", "shot-dl-a3", "shot-dl-b1", "shot-dl-b2", "shot-dl-c4")
+
+    private fun shotDownloadTask(
+        id: String, sid: String, vid: String, ep: Int, title: String, cover: String,
+        state: VideoDownloadState, kind: String = "mp4Cenc",
+        downloaded: Long = 0L, total: Long = 0L, segmentsDone: Int = 0, segmentsTotal: Int = 0,
+        stamp: Long,
+    ) = VideoDownloadTask(
+        id = id, sid = sid, vid = vid, ep = ep, epTitle = "第$ep 集", page = null, media = null,
+        title = title, cover = cover, quality = "1080p", codec = "h264", kind = kind,
+        state = state, downloaded = downloaded, total = total,
+        segmentsDone = segmentsDone, segmentsTotal = segmentsTotal,
+        relPath = "$id.mp4", createdAt = stamp, updatedAt = stamp,
+    )
+
+    private fun seedShotDownloads() {
+        VideoDownloadStore.init(IdjApp.instance.applicationContext)
+        VideoDownloadStore.snapshot().map { it.id }.forEach { VideoDownloadStore.remove(it) }
+        val a = { id: String, ep: Int, mb: Double ->
+            shotDownloadTask(id, "shot-dl-a", "shot-dl-a-v", ep, "天物觉醒：我能刻印一切魔法", redPoster(),
+                VideoDownloadState.COMPLETED, downloaded = (mb * 1024 * 1024).toLong(), total = (mb * 1024 * 1024).toLong(), stamp = 1000L + ep)
+        }
+        // inserted out of episode order on purpose: the group must sort 1,2,3
+        VideoDownloadStore.upsert(a("shot-dl-a3", 3, 7.4))
+        VideoDownloadStore.upsert(a("shot-dl-a1", 1, 22.9))
+        VideoDownloadStore.upsert(a("shot-dl-a2", 2, 10.3))
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-b1", "shot-dl-b", "shot-dl-b-v", 1, "风雨清北路", bluePoster(),
+                VideoDownloadState.COMPLETED, downloaded = 500L * 1024 * 1024, total = 500L * 1024 * 1024, stamp = 9000L),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-b2", "shot-dl-b", "shot-dl-b-v", 2, "风雨清北路", bluePoster(),
+                VideoDownloadState.DOWNLOADING, downloaded = 250L * 1024 * 1024, total = 500L * 1024 * 1024, stamp = 9001L),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl-c4", "shot-dl-c", "shot-dl-c-v", 4, "心野", pinkPoster(),
+                VideoDownloadState.PAUSED, kind = "hls", segmentsDone = 3, segmentsTotal = 12, stamp = 8000L),
+        )
+    }
+
+    private fun clearShotDownloads() = shotDownloadIds.forEach { VideoDownloadStore.remove(it) }
+
+    @Test
+    fun downloadsGroupedLight() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            capture("downloads-grouped-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsGroupedDark() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            capture("downloads-grouped-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
 }
