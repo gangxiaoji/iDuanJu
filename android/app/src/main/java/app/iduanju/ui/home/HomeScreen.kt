@@ -547,9 +547,14 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             if (pinned) {
                 val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
                 // Boss 1.0.98 verdict: the pinned band still showed a seam
-                // line tight under the search pill. Longer tail (168dp) with
-                // four gradual alpha steps so no single contour reads as a
-                // line against bright poster art below the header.
+                // line tight under the search pill. Tail stays long (168dp)
+                // so the bottom edge sits far below the pill with alpha ~0,
+                // but the falloff is front-loaded: the 199 round-1 curve
+                // held alpha 0.70/0.42 deep into the tail, washing the
+                // poster title unreadable in mid-scroll captures. Now alpha
+                // drops fast just under the opaque header (reads as its
+                // soft shadow) and the long faint tail keeps any contour
+                // away from the pill; the bottom hairline stays off.
                 val meltTotal = headerHeightDp + statusTop + 168.dp
                 val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.30f, 0.55f) else 0.4f
                 val meltTail = 1f - meltSolid
@@ -558,9 +563,10 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         .background(Brush.verticalGradient(
                             0f to c.bg,
                             meltSolid to c.bg.copy(alpha = 0.96f),
-                            (meltSolid + meltTail * 0.25f) to c.bg.copy(alpha = 0.70f),
-                            (meltSolid + meltTail * 0.50f) to c.bg.copy(alpha = 0.42f),
-                            (meltSolid + meltTail * 0.75f) to c.bg.copy(alpha = 0.16f),
+                            (meltSolid + meltTail * 0.16f) to c.bg.copy(alpha = 0.52f),
+                            (meltSolid + meltTail * 0.38f) to c.bg.copy(alpha = 0.20f),
+                            (meltSolid + meltTail * 0.62f) to c.bg.copy(alpha = 0.07f),
+                            (meltSolid + meltTail * 0.85f) to c.bg.copy(alpha = 0.02f),
                             1f to c.bg.copy(alpha = 0f),
                         )),
                 )

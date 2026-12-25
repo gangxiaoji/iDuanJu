@@ -533,6 +533,21 @@ private val HeroScrim = Brush.verticalGradient(
     0.68f to Color.Black.copy(alpha = 0.52f),
     1f to Color.Black.copy(alpha = 0.82f),
 )
+// Melt pages (boss T453/1.0.98): the title zone keeps the strong scrim, but
+// the very foot tapers back down. The old monotonic 0.82 bottom sat under
+// the bg melt, so the composite dipped near-black then had to climb all
+// the way to the light page ground inside the melt box -- that climb is
+// the grey band seen in captures. Tapering the foot shortens the grey
+// range; the melt stops below then finish (alpha ~1) BEFORE the card's
+// geometric bottom edge, so no contour survives at the edge itself.
+private val HeroMeltScrim = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.38f to Color.Black.copy(alpha = 0.10f),
+    0.68f to Color.Black.copy(alpha = 0.48f),
+    0.85f to Color.Black.copy(alpha = 0.58f),
+    0.93f to Color.Black.copy(alpha = 0.55f),
+    1f to Color.Black.copy(alpha = 0.45f),
+)
 private val HeroSideScrim = Brush.linearGradient(listOf(Color.Black.copy(0.48f), Color.Black.copy(0.76f)))
 private const val HERO_CTA = "查看详情"
 private val CtaPad = 14.dp
@@ -655,13 +670,13 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
             onOpen(s.seriesId)
         }) {
         AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = if (meltToBg) Alignment.TopCenter else Alignment.Center)
-        Box(Modifier.fillMaxSize().background(HeroScrim))
+        Box(Modifier.fillMaxSize().background(if (meltToBg) HeroMeltScrim else HeroScrim))
         if (meltToBg) {
             // Boss T453: the poster's lower edge must melt DOWN into the page
             // ground (and the category chips below it) with no hard line.
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(150.dp)
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to IdjThemeColors.bg.copy(alpha = 0.04f), 0.65f to IdjThemeColors.bg.copy(alpha = 0.10f), 0.78f to IdjThemeColors.bg.copy(alpha = 0.22f), 0.88f to IdjThemeColors.bg.copy(alpha = 0.42f), 0.95f to IdjThemeColors.bg.copy(alpha = 0.68f), 1f to IdjThemeColors.bg)),
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.50f to IdjThemeColors.bg.copy(alpha = 0.03f), 0.68f to IdjThemeColors.bg.copy(alpha = 0.07f), 0.80f to IdjThemeColors.bg.copy(alpha = 0.14f), 0.88f to IdjThemeColors.bg.copy(alpha = 0.26f), 0.93f to IdjThemeColors.bg.copy(alpha = 0.48f), 0.97f to IdjThemeColors.bg.copy(alpha = 0.82f), 1f to IdjThemeColors.bg)),
             )
             // Darken the very top so status-bar icons stay readable over busy art.
             Box(
