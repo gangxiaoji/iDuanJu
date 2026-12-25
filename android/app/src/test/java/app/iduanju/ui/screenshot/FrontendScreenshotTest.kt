@@ -770,12 +770,12 @@ class FrontendScreenshotTest {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                item("hero", GridItemSpan(maxLineSpan)) {
+                item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.fullBleedWidth(16.dp)) {
                         PosterHero(board = "梦影资源", picks = heroPicks(), onOpen = {}, horizontalPadding = 0.dp, edgeToEdge = true)
                     }
                 }
-                item("tabs", GridItemSpan(maxLineSpan)) {
+                item(key = "tabs", span = { GridItemSpan(maxLineSpan) }) {
                     Text("成人AI短剧    成人视频    全部榜单", color = c.text, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
                 }
                 items(6) { i ->
@@ -799,14 +799,14 @@ class FrontendScreenshotTest {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                item("hero", GridItemSpan(maxLineSpan)) {
+                item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         Box(Modifier.width(maxWidth + 32.dp).offset(x = (-16).dp)) {
                             PosterHero(board = "梦影资源", picks = heroPicks(), onOpen = {}, horizontalPadding = 0.dp, edgeToEdge = true)
                         }
                     }
                 }
-                item("tabs", GridItemSpan(maxLineSpan)) {
+                item(key = "tabs", span = { GridItemSpan(maxLineSpan) }) {
                     Text("成人AI短剧    成人视频    全部榜单", color = c.text, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
                 }
                 items(6) { i ->
