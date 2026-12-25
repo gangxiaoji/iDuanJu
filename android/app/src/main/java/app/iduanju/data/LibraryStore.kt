@@ -595,16 +595,15 @@ class LibraryStore(ctx: Context) {
         folderSourceKeys: Set<String> = emptySet(),
     ): List<WatchProgress> {
         val candidates = when {
-            folderAdult -> folderId?.takeIf { it.isNotBlank() }?.let {
-                historyForFolder(
-                    it,
-                    folderAdult = true,
-                    adultUnlocked = adultUnlocked,
-                    adultFolderIds = adultFolderIds,
-                    adultFolderSourceKeys = adultFolderSourceKeys,
-                    folderSourceKeys = folderSourceKeys,
-                )
-            } ?: emptyList()
+            // Display shelf only: once the process gate is open, an adult folder's
+            // Continue Watching shows the same global visible history as every
+            // ordinary shelf (boss 1.0.101 report: hidden-folder history showed
+            // only hidden rows). Locked stays empty, so nothing leaks. Exact
+            // per-folder reads (historyForFolder / progressForFolder) keep the
+            // partition isolation used for attribution and source switching.
+            folderAdult -> if (adultUnlocked) {
+                visibleHistory(adultFolderIds, adultUnlocked = true, adultFolderSourceKeys)
+            } else emptyList()
             !folderId.isNullOrBlank() -> historyForFolder(
                 folderId,
                 folderAdult = false,

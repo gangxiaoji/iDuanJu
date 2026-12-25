@@ -63,7 +63,9 @@ import app.iduanju.ui.home.BoardSpec
 import app.iduanju.ui.home.HomePageKind
 import app.iduanju.ui.home.HomePageRef
 import app.iduanju.ui.home.HomeScreen
+import app.iduanju.ui.home.HomeAdultAccess
 import app.iduanju.ui.home.HomeSourceSelectorSheetContent
+import app.iduanju.ui.home.LocalHomeHeaderHeight
 import app.iduanju.ui.home.HomeTopEntry
 import app.iduanju.ui.home.PluginEditorialCache
 import app.iduanju.core.cms.CMSCategory
@@ -860,6 +862,104 @@ class FrontendScreenshotTest {
             PluginEditorialCache.invalidate("shotplugin2")
             BoardCache.items.remove("pl-shotplugin2-hot")
             BoardCache.items.remove("pl-shotplugin2-new")
+        }
+    }
+
+    // No-banner source (boss 1.0.101 report, A2233456): a source without a
+    // carousel/hero must start its category chips fully below the search
+    // pill. The 1.0.100 build measured the overlay header without the
+    // status inset, so the chips row sat statusTop too high and its top
+    // half hid under the pill. Replica geometry inside the capture box:
+    // status replica 26dp + top padding 6dp + pill 44dp = 76dp header, the
+    // value HomeScreen now provides; the pill replica is drawn at the same
+    // 32dp top so the pixel check compares real bottom edges.
+    @Test
+    fun homeNoBannerMenuLight() {
+        seedShotData()
+        capture("home-nobanner-menu-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val c = IdjThemeColors
+            Box(Modifier.fillMaxSize().background(c.bg)) {
+                CompositionLocalProvider(LocalHomeHeaderHeight provides 76.dp) {
+                    FeedGrid(
+                        key = "shot-nobanner",
+                        cats = listOf("" to "推荐", "new" to "最新更新", "hg" to "黄果短剧", "ag" to "爱果原创"),
+                        load = { _, _ ->
+                            HGPage(
+                                items = (1..8).map { i -> shotSeries("shot-nb-$i", "无轮播剧目 $i", bluePoster(), 60, 10_000_000L) },
+                                hasMore = false,
+                            )
+                        },
+                        onOpen = {},
+                        isPrimary = false,
+                        showHero = false,
+                        homeFolder = null,
+                    )
+                }
+                Box(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .padding(top = 32.dp, start = 16.dp, end = 16.dp).height(44.dp)
+                        .clip(RoundedCornerShape(22.dp)).background(androidx.compose.ui.graphics.Color.White),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        "爱果短剧    在「爱果短剧」中搜索",
+                        color = c.secondary, fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    // Hidden-folder history (boss 1.0.101 report): with the adult gate
+    // unlocked, the global history page shows ordinary rows plus the hidden
+    // folder's row; locked again it must show ordinary rows only.
+    private fun seedAdultShotRow(): String {
+        val ia = IdjApp.instance
+        val suffix = System.nanoTime().toString()
+        val pluginId = "shotadult-$suffix"
+        val folder = ia.settings.createFolder(
+            name = "隐藏文件夹 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        ia.library.record(
+            WatchProgress(
+                "shot-adult-$suffix", "隐藏剧目甲", pinkPoster(), 0, 1, 30.0, 90.0,
+                System.currentTimeMillis() + 5000,
+                homeGroupId = folder.id, homeGroupAdult = true,
+            ),
+        )
+        return folder.id
+    }
+
+    private fun tapAdultGate(times: Int) {
+        val state = HomeAdultAccess.state
+        val now = System.currentTimeMillis()
+        repeat(times) { state.recordHomeTap(now + it * 10L) }
+    }
+
+    @Test
+    fun libraryHistoryUnlockedMixedLight() {
+        seedShotData()
+        seedAdultShotRow()
+        tapAdultGate(5)
+        try {
+            capture("history-unlocked-mixed-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                LibraryListScreen(kind = "history", onBack = {}, onOpenDetail = {})
+            }
+        } finally {
+            tapAdultGate(5)
+        }
+    }
+
+    @Test
+    fun libraryHistoryLockedHidesAdultLight() {
+        seedShotData()
+        seedAdultShotRow()
+        capture("history-locked-hides-adult-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            LibraryListScreen(kind = "history", onBack = {}, onOpenDetail = {})
         }
     }
 

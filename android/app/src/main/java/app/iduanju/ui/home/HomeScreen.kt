@@ -571,7 +571,6 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 )
             }
             if (pinned) {
-                val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
                 // Boss 1.0.98 verdict: the pinned band still showed a seam
                 // line tight under the search pill. Tail stays long (168dp)
                 // so the bottom edge sits far below the pill with alpha ~0,
@@ -581,8 +580,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 // drops fast just under the opaque header (reads as its
                 // soft shadow) and the long faint tail keeps any contour
                 // away from the pill; the bottom hairline stays off.
-                val meltTotal = headerHeightDp + statusTop + 168.dp
-                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.34f, 0.58f) else 0.42f
+                val meltTotal = headerHeightDp + 168.dp
+                val meltSolid = if (meltTotal > 0.dp) (headerHeightDp / meltTotal).coerceIn(0.34f, 0.58f) else 0.42f
                 val meltTail = 1f - meltSolid
                 Box(
                     Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
@@ -600,8 +599,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 CompositionLocalProvider(LocalHomeHeaderLight provides headerOnPoster) {
                     Column(
                         Modifier.fillMaxWidth()
-                            .dsPinned(pinned, haze, bottomHairline = false).statusBarsPadding()
-                            .onSizeChanged { headerHeightPx = it.height }
+                            .dsPinned(pinned, haze, bottomHairline = false).onSizeChanged { headerHeightPx = it.height }.statusBarsPadding()
                             .padding(top = 6.dp),
                     ) {
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
