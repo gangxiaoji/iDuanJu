@@ -75,6 +75,9 @@ object EpisodeCache {
     private val ready = ConcurrentHashMap<String, Stamped<Playable>>()
     /** Decrypted episodes on disk by vid, so a re-watch needs no network at all. */
     private val disk = ConcurrentHashMap<String, File>()
+    /** User-downloaded HLS playlists by vid: no TTL, they stay playable offline until
+     *  the task is deleted or a playback failure forgets them for a fresh resolve. */
+    private val localPlaylists = ConcurrentHashMap<String, Playable>()
     @Volatile private var indexed = false
     private val firstFrames = android.util.LruCache<String, android.graphics.Bitmap>(6)
     private val done = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -120,6 +123,11 @@ object EpisodeCache {
 
     /** Zero-latency lookup: a complete local file, or something opened a moment ago. */
     fun peek(vid: String): Playable? {
+        localPlaylists[vid]?.let { p ->
+            val f = File(p.uri)
+            if (f.isFile && f.length() > 0) return p
+            localPlaylists.remove(vid, p)
+        }
         ready[vid]?.let { hit ->
             val p = hit.value
             if (p.uri.startsWith("/") && !p.hls) {
@@ -356,7 +364,22 @@ object EpisodeCache {
 
     /** Remembers what the player opened, so coming back to the episode is instant. */
     fun remember(vid: String, p: Playable) { if (!p.live) ready[vid] = Stamped(p) }
+
+    /** A finished user download joins the lookup: downloaded episodes play with no
+     *  network and no re-resolve. Clear mp4s stay out of [disk] (that map's fallback
+     *  is built for decrypted CENC files); only encrypted ones register there. */
+    fun registerLocalDownload(vid: String, p: Playable) {
+        if (p.live) return
+        if (p.hls) {
+            localPlaylists[vid] = p
+            ready[vid] = Stamped(p)
+        } else {
+            ready[vid] = Stamped(p)
+            if (p.encrypted && p.uri.startsWith("/")) disk[safeName(vid)] = File(p.uri)
+        }
+    }
     fun forget(ep: HGEpisode) {
+        localPlaylists.remove(ep.vid)
         val prev = ready.remove(ep.vid)?.value
         if (prev != null && prev.uri.startsWith("$CENC_SCHEME://")) {
             CencStore.remove(prev.uri.removePrefix("$CENC_SCHEME://"))

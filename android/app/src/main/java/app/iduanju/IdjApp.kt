@@ -87,6 +87,10 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         // Locked at startup, so adult partitions stay unloaded here; ordinary rows
         // owned by an adult folder are sealed into that partition internally.
         runCatching { library.repairMisattributedHistoryRows(settings.homeFolders, adultUnlocked = false) }
+        // Offline-download tasks persist across restarts; finished files rejoin the
+        // player's lookup so downloaded episodes play without a network round trip.
+        runCatching { app.iduanju.data.VideoDownloadStore.init(this) }
+        runCatching { app.iduanju.ui.player.VideoDownloads.registerCompletedAll(this) }
         cms = app.iduanju.data.CMSStore(this)
         tvbox = app.iduanju.tvbox.TVBoxStore(this)
         plugins = app.iduanju.plugin.PluginStore(this)

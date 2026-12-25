@@ -52,6 +52,9 @@ internal class RangeSet {
     fun firstMissing(from: Long): Long = m.floorEntry(from)?.value?.takeIf { it > from } ?: from
 
     fun covers(total: Long): Boolean = total > 0 && m.floorEntry(0L)?.value?.let { it >= total } == true
+
+    /** Bytes covered by the merged ranges (download progress). */
+    fun coveredBytes(): Long = m.entries.sumOf { (k, v) -> (v - k).coerceAtLeast(0L) }
 }
 
 /**
@@ -100,6 +103,10 @@ internal class CencFile(
 
     val isFailed: Boolean get() = lock.withLock { fatal != null && !complete }
     val isClosed: Boolean get() = lock.withLock { closed }
+
+    /** Decrypted bytes written so far, and the full size once the layout is known (else 0). */
+    fun downloadedBytes(): Long = lock.withLock { have.coveredBytes() }
+    fun totalBytes(): Long = lock.withLock { total.coerceAtLeast(0L) }
 
     /** Download the first [bytes] even while nobody reads (next-episode warm-up; Long.MAX_VALUE = all of it). */
     fun prefetch(bytes: Long) = lock.withLock {

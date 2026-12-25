@@ -84,6 +84,25 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     var backupBusy by remember { mutableStateOf(false) }
     // Most rows sit far above the footer that shows the outcome, so it is also announced as a toast.
     val notify: (String) -> Unit = { message = it; GlassToast.show(it, long = true) }
+    // Offline-download badge: locked adult-folder tasks stay out of the count entirely.
+    LaunchedEffect(Unit) { app.iduanju.data.VideoDownloadStore.init(ctx) }
+    val downloadTasks by app.iduanju.data.VideoDownloadStore.tasks.collectAsState()
+    val downloadBadge: String? = run {
+        val adultIds = ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+        val visible = downloadTasks.filter { ia.cms.adultUnlocked || (!it.homeFolderAdult && it.homeFolderId !in adultIds) }
+        val active = visible.count {
+            it.state == app.iduanju.data.VideoDownloadState.QUEUED ||
+                it.state == app.iduanju.data.VideoDownloadState.DOWNLOADING ||
+                it.state == app.iduanju.data.VideoDownloadState.PAUSED ||
+                it.state == app.iduanju.data.VideoDownloadState.FAILED
+        }
+        val done = visible.count { it.state == app.iduanju.data.VideoDownloadState.COMPLETED }
+        when {
+            active > 0 -> "$active 个任务"
+            done > 0 -> "已下 $done 集"
+            else -> null
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null || backupBusy) return@rememberLauncherForActivityResult
@@ -208,7 +227,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
                 trailing = if (loggedMusic > 0) "已登 $loggedMusic · $totalMusicSrc 源" else "$totalMusicSrc 源",
             ) { go("music/settings") }
             RowDivider()
-            LinkRow("下载管理", ProfileIcons.download, trailing = "暂未支持") { notify("Android 版暂不支持离线下载") }
+            LinkRow("下载管理", ProfileIcons.download, trailing = downloadBadge) { go("downloads") }
         }
     }
 
