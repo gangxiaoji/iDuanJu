@@ -1,5 +1,6 @@
 package app.iduanju.ui.screenshot
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -125,7 +126,42 @@ class FrontendScreenshotTest {
             }
             return null
         }
-        return find(composeRule.activity.window.decorView)
+        return hostDecorView()?.let { find(it) }
+    }
+
+    /**
+     * The decor view of the activity the compose rule launched. Neither
+     * `composeRule.activity` (unresolved under createComposeRule() in
+     * Compose 1.9.4, CI 51701164099) nor the internal AndroidComposeView type
+     * is visible to tests, so locate the activity reflectively: first a
+     * getActivity() getter, then the scenario rule's onActivity callback.
+     */
+    private fun hostDecorView(): View? {
+        fun declaredFieldOwner(cls: Class<*>?): Class<*>? {
+            var c = cls
+            while (c != null) {
+                if (runCatching { c.getDeclaredField("activityRule") }.isSuccess) return c
+                c = c.superclass
+            }
+            return null
+        }
+        val byGetter = runCatching {
+            composeRule.javaClass.getMethod("getActivity").invoke(composeRule)
+        }.getOrNull()
+        if (byGetter is Activity) return byGetter.window?.decorView
+        val owner = declaredFieldOwner(composeRule.javaClass) ?: return null
+        val field = owner.getDeclaredField("activityRule").apply { isAccessible = true }
+        val scenarioRule = field.get(composeRule) ?: return null
+        val scenario = runCatching {
+            scenarioRule.javaClass.getMethod("getActivityScenario").invoke(scenarioRule)
+        }.getOrNull() ?: return null
+        var act: Activity? = null
+        runCatching {
+            scenario.javaClass
+                .getMethod("onActivity", java.util.function.Consumer::class.java)
+                .invoke(scenario, java.util.function.Consumer<Activity> { act = it })
+        }
+        return act?.window?.decorView
     }
 
     /**
