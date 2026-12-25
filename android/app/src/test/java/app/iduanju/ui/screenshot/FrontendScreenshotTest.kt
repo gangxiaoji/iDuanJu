@@ -219,7 +219,7 @@ class FrontendScreenshotTest {
      * assertion so a timeout names the underlying cause instead of a bare
      * "no frame".
      */
-    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, swipeStepFraction: Float = 0.035f, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = dark) {
@@ -303,9 +303,9 @@ class FrontendScreenshotTest {
                         val downT = SystemClock.uptimeMillis()
                         view.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, w / 2f, h * 0.78f, 0))
                         for (step in 1..12) {
-                            view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, w / 2f, h * 0.78f - step * h * 0.035f, 0))
+                            view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, w / 2f, h * 0.78f - step * h * swipeStepFraction, 0))
                         }
-                        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + 13 * 16L, MotionEvent.ACTION_UP, w / 2f, h * 0.78f - 12 * h * 0.035f, 0))
+                        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + 13 * 16L, MotionEvent.ACTION_UP, w / 2f, h * 0.78f - 12 * h * swipeStepFraction, 0))
                         swipesLeft--
                         stablePolls = 0
                         prevSignature = null
@@ -638,7 +638,7 @@ class FrontendScreenshotTest {
     @Test
     fun homeMidScrollPageLight() {
         seedShotData()
-        capture("home-midscroll-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, scrollUpSwipes = 1) {
+        capture("home-midscroll-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, scrollUpSwipes = 1, swipeStepFraction = 0.012f) {
             HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
         }
     }
@@ -646,7 +646,7 @@ class FrontendScreenshotTest {
     @Test
     fun homeMidScrollPageDark() {
         seedShotData()
-        capture("home-midscroll-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0, scrollUpSwipes = 1) {
+        capture("home-midscroll-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0, scrollUpSwipes = 1, swipeStepFraction = 0.012f) {
             HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
         }
     }
