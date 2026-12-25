@@ -314,6 +314,24 @@ class FrontendScreenshotTest {
             }.onFailure { lastError = "${it::class.simpleName}: ${it.message}" }
             if (!ready) Thread.sleep(150)
         }
+        // Settle frame-driven animations (dsPinned fade, collapse transforms)
+        // to their steady state before the final draw: the readiness loop can
+        // freeze mid-fade because slow pixel drift still looks stable on the
+        // coarse probe grid, which left a ghost of hero text behind the
+        // pinned header in scrolled captures. Advancing the manual clock far
+        // past any fade duration and redrawing matches the real-device
+        // steady state a user scrolling and resting would see.
+        runCatching {
+            repeat(90) { composeRule.mainClock.advanceTimeByFrame() }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val view = composeView()
+            if (view != null && view.width > 0 && view.height > 0) {
+                val settled = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(settled))
+                latest?.recycle()
+                latest = settled
+            }
+        }
         val bmp = latest
         assertNotNull("no frame captured for $name (lastError=$lastError)", bmp)
         val outDir = File(System.getProperty("user.dir"), "build/screenshot-tests").apply { mkdirs() }

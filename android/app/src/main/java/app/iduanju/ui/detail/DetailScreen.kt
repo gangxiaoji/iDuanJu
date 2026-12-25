@@ -962,6 +962,12 @@ internal fun DetailPosterHero(
                             stops[0] to Color.Black.copy(alpha = 0.30f),
                             stops[1] to Color.Transparent,
                             stops[2] to Color.Transparent,
+                            // Intermediate zone stops soften the ramp's slope
+                            // breaks so flat poster areas never show a contour
+                            // line at the title level (Mach band on the old
+                            // single transparent -> 0.75 jump).
+                            (stops[2] + (stops[3] - stops[2]) * 0.35f) to posterZone.copy(alpha = 0.28f),
+                            (stops[2] + (stops[3] - stops[2]) * 0.70f) to posterZone.copy(alpha = 0.52f),
                             stops[3] to posterZone.copy(alpha = 0.75f),
                             stops[4] to c.bg.copy(alpha = 0.55f),
                             stops[5] to c.bg.copy(alpha = 0.88f),
