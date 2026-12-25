@@ -18,13 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,7 +39,6 @@ import app.iduanju.ui.theme.IdjTheme
 import app.iduanju.ui.theme.IdjThemeColors
 import java.io.File
 import java.io.FileOutputStream
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -117,17 +112,16 @@ class FrontendScreenshotTest {
 
     /**
      * Renders [content] at phone width and writes `<name>.png` under
-     * `build/screenshot-tests/`. Polls the recorded graphics layer until the
+     * `build/screenshot-tests/`. Polls semantics-root captures until the
      * poster area (top strip, well above the hero foot) no longer has the
      * page-ground colour, i.e. Coil has decoded the fake poster and drawn it.
      * [bgArgb] is the page ground both themes resolve to for the check.
+     * The last capture failure is reported in the assertion so a timeout
+     * names the underlying cause instead of a bare "no frame".
      */
     private fun capture(name: String, dark: Boolean, bgArgb: Int, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
-        var layerRef: GraphicsLayer? = null
         composeRule.setContent {
-            val layer = rememberGraphicsLayer()
-            SideEffect { layerRef = layer }
             IdjTheme(dark = dark) {
                 CompositionLocalProvider(
                     LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
@@ -136,11 +130,7 @@ class FrontendScreenshotTest {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .background(c.bg)
-                            .drawWithContent {
-                                layer.record { this@drawWithContent.drawContent() }
-                                drawLayer(layer)
-                            },
+                            .background(c.bg),
                     ) {
                         Column(Modifier.fillMaxWidth()) { content() }
                     }
@@ -148,14 +138,16 @@ class FrontendScreenshotTest {
             }
         }
         var latest: Bitmap? = null
-        val deadline = System.currentTimeMillis() + 20_000
-        while (System.currentTimeMillis() < deadline) {
+        var lastError: String? = null
+        var ready = false
+        val deadline = System.currentTimeMillis() + 25_000
+        while (System.currentTimeMillis() < deadline && !ready) {
             runCatching { composeRule.mainClock.advanceTimeByFrame() }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            val layer = layerRef
-            if (layer != null && layer.size.width > 0 && layer.size.height > 0) {
-                val candidate = runCatching { runBlocking { layer.toImageBitmap() }.asAndroidBitmap() }.getOrNull()
-                if (candidate != null) {
+            runCatching {
+                composeRule.onRoot().captureToImage().asAndroidBitmap()
+            }.onSuccess { candidate ->
+                if (candidate.width > 0 && candidate.height > 0) {
                     val px = candidate.getPixel(
                         candidate.width / 2,
                         (candidate.height * 0.14f).toInt().coerceIn(0, candidate.height - 1),
@@ -165,13 +157,15 @@ class FrontendScreenshotTest {
                         kotlin.math.abs(AndroidColor.blue(px) - AndroidColor.blue(bgArgb))
                     latest?.recycle()
                     latest = candidate
-                    if (diff > 30) break
+                    if (diff > 30) ready = true
+                } else {
+                    candidate.recycle()
                 }
-            }
-            Thread.sleep(150)
+            }.onFailure { lastError = "${it::class.simpleName}: ${it.message}" }
+            if (!ready) Thread.sleep(150)
         }
         val bmp = latest
-        assertNotNull("no frame captured for $name", bmp)
+        assertNotNull("no frame captured for $name (lastError=$lastError)", bmp)
         val outDir = File(System.getProperty("user.dir"), "build/screenshot-tests").apply { mkdirs() }
         val out = File(outDir, "$name.png")
         FileOutputStream(out).use { bmp!!.compress(Bitmap.CompressFormat.PNG, 100, it) }
