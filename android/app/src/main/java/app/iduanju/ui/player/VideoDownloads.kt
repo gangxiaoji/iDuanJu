@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
+import app.iduanju.IdjApp
+import app.iduanju.data.DownloadParallelPrefs
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
@@ -30,6 +32,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,14 +45,20 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** Offline video downloads, phase 1: app-private folder, raw streams kept as-is
- *  (direct mp4 / decrypted CENC mp4 / HLS folder with a local playlist), one task
- *  at a time under a dataSync foreground service. DASH and live are rejected at
+ *  (direct mp4 / decrypted CENC mp4 / HLS folder with a local playlist), up to the
+ *  configured number of episodes at once under a dataSync foreground service
+ *  (default 5; HLS segments fetch with the configured per-episode thread count,
+ *  default 16 - direct/CENC episodes stay single-stream each). DASH and live are rejected at
  *  create time. Signed addresses are re-resolved per run; only episode identity
  *  (sid/vid/ep/page/media) is persisted. */
 object VideoDownloads {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    // Parallel engine (1.1.6): episode concurrency is decided by
+    // DownloadParallelPrefs / the settings value, not by serialising the scope.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val cencFiles = ConcurrentHashMap<String, CencFile>()
 
@@ -182,19 +195,48 @@ object VideoDownloads {
         }
     }
 
-    /** Sequential engine loop, driven by [VideoDownloadService]. Returns when nothing is queued. */
+    /** Current simultaneous-episode cap from settings (default 5 before/without a saved value). */
+    private fun parallelEpisodeLimit(): Int = runCatching {
+        IdjApp.instance.settings.downloadParallelEpisodes
+    }.getOrDefault(DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES)
+
+    /** Per-episode thread count for a task starting now (default 16). Running tasks keep
+     *  the value they started with; the thread setting only applies to new starts. */
+    private fun threadsPerEpisode(): Int = runCatching {
+        IdjApp.instance.settings.downloadThreadsPerEpisode
+    }.getOrDefault(DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE)
+
+    /** Parallel engine loop, driven by [VideoDownloadService]. Fills up to the configured
+     *  simultaneous-episode cap, then keeps polling while anything runs or waits, so
+     *  raising the cap promptly starts waiting tasks and lowering it only stops new
+     *  starts (running tasks are never cancelled for that). Returns when nothing is
+     *  queued and nothing is running. */
     suspend fun runEngineLoop(ctx: Context, onTask: (VideoDownloadTask) -> Unit) {
         VideoDownloadStore.init(ctx)
         while (true) {
-            val next = VideoDownloadStore.snapshot().firstOrNull { it.state == VideoDownloadState.QUEUED }
-                ?: return
-            val running = VideoDownloadStore.update(next.id) {
-                it.copy(state = VideoDownloadState.DOWNLOADING, error = "")
-            } ?: continue
-            onTask(running)
-            val child = scope.launch { runTask(ctx, running, onTask) }
-            jobs[next.id] = child
-            try { child.join() } finally { jobs.remove(next.id, child) }
+            currentCoroutineContext().ensureActive()
+            val runningIds = jobs.filterValues { it.isActive }.keys.toSet()
+            val toStart = pickTasksToStart(
+                VideoDownloadStore.snapshot(), runningIds, parallelEpisodeLimit(),
+            )
+            for (next in toStart) {
+                // Claim only if still queued (a pause may have landed after the snapshot).
+                val running = VideoDownloadStore.update(next.id) {
+                    if (it.state == VideoDownloadState.QUEUED) it.copy(state = VideoDownloadState.DOWNLOADING, error = "") else it
+                } ?: continue
+                if (running.state != VideoDownloadState.DOWNLOADING) continue
+                onTask(running)
+                val child = scope.launch { runTask(ctx, running, onTask) }
+                jobs[running.id] = child
+                child.invokeOnCompletion { jobs.remove(running.id, child) }
+                // A pause landing in the claim window (before the job was
+                // registered) must still stop this start.
+                if (VideoDownloadStore.task(running.id)?.state != VideoDownloadState.DOWNLOADING) child.cancel()
+            }
+            val anyActive = jobs.values.any { it.isActive }
+            val anyQueued = VideoDownloadStore.snapshot().any { it.state == VideoDownloadState.QUEUED }
+            if (!anyActive && !anyQueued) return
+            delay(200)
         }
     }
 
@@ -219,7 +261,7 @@ object VideoDownloads {
             when (picked.kind) {
                 HGStreamKind.mp4Clear -> downloadDirectTask(ctx, cur, picked, report)
                 HGStreamKind.mp4Cenc -> downloadCencTask(ctx, cur, picked, report)
-                HGStreamKind.hls -> downloadHlsTask(ctx, cur, picked, report)
+                HGStreamKind.hls -> downloadHlsTask(ctx, cur, picked, report, threadsPerEpisode())
                 HGStreamKind.dash -> throw IOException("该集是 DASH 双轨格式，一期暂不支持下载")
             }
             val probe = if (cur.kind == HGStreamKind.hls.name) File(root, "index.m3u8") else root
@@ -298,6 +340,7 @@ object VideoDownloads {
     private suspend fun downloadHlsTask(
         ctx: Context, task: VideoDownloadTask, stream: HGStream,
         report: (VideoDownloadTask) -> Unit,
+        threadsPerEpisode: Int = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
     ) {
         val outDir = File(downloadsDir(ctx), task.relPath).apply { mkdirs() }
         val client = PlayerHttp.client(stream.lan, stream.url)
@@ -306,6 +349,7 @@ object VideoDownloads {
         downloadHlsPlaylist(
             client = client, playlistText = playlist, baseUrl = stream.url,
             headers = stream.headers, keyBytes = decodeHex16(stream.key), outDir = outDir,
+            segmentParallelism = threadsPerEpisode,
         ) { doneSegs, totalSegs, totalBytes ->
             bytes = totalBytes
             report(task.copy(downloaded = totalBytes, segmentsDone = doneSegs, segmentsTotal = totalSegs))
@@ -443,6 +487,23 @@ class VideoDownloadService : Service() {
         const val CHANNEL = "video-downloads"
         const val NOTIF_ID = 4103
     }
+}
+
+/**
+ * Pure queue decision for the parallel engine: how many queued tasks may start
+ * now given the tasks already running (by id) and the simultaneous-episode cap.
+ * Snapshot order is preserved (the longest-waiting queued task starts first,
+ * same pick order as the old serial loop). A cap lowered below the running
+ * count starts nothing and cancels nothing.
+ */
+internal fun pickTasksToStart(
+    tasks: List<VideoDownloadTask>,
+    runningIds: Set<String>,
+    limit: Int,
+): List<VideoDownloadTask> {
+    val slots = (limit - runningIds.size).coerceAtLeast(0)
+    if (slots == 0) return emptyList()
+    return tasks.filter { it.state == VideoDownloadState.QUEUED && it.id !in runningIds }.take(slots)
 }
 
 // ── Engine primitives (pure IO + OkHttp; unit-tested directly) ───────────────────────────────
@@ -596,6 +657,7 @@ internal suspend fun downloadHlsPlaylist(
     headers: Map<String, String>,
     keyBytes: ByteArray?,
     outDir: File,
+    segmentParallelism: Int = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
     onProgress: (segmentsDone: Int, segmentsTotal: Int, bytesDownloaded: Long) -> Unit = { _, _, _ -> },
 ) {
     hlsUnsupportedReason(playlistText)?.let { throw IOException(it) }
@@ -621,12 +683,40 @@ internal suspend fun downloadHlsPlaylist(
     val segments = hlsSegmentLines(playlistText)
     if (segments.isEmpty()) throw IOException("播放列表没有分片")
     val localNames = segments.mapIndexed { i, line -> segmentLocalName(i, line) }
-    var bytes = 0L
-    segments.forEachIndexed { i, line ->
-        currentCoroutineContext().ensureActive()
-        val target = File(outDir, localNames[i])
-        bytes += downloadBytesToFile(client, resolveMediaUrl(baseUrl, line), headers, target)
-        onProgress(i + 1, segments.size, bytes)
+    // Fetch segments with bounded parallelism (default 16 threads per episode).
+    // Segments are independent files and the rewritten playlist keeps index
+    // order, so completion order does not matter. Progress is coalesced to at
+    // most one store write per 200 ms (plus a final report) so parallel
+    // completions cannot spam the task store / notification.
+    val gate = Semaphore(DownloadParallelPrefs.clampThreadsPerEpisode(segmentParallelism))
+    val doneCount = AtomicInteger(0)
+    val totalBytes = AtomicLong(0L)
+    val reportLock = Any()
+    var lastReportedAt = 0L
+    fun maybeReport(done: Int, bytes: Long) {
+        synchronized(reportLock) {
+            val now = System.currentTimeMillis()
+            if (done >= segments.size || now - lastReportedAt >= 200L) {
+                lastReportedAt = now
+                onProgress(done, segments.size, bytes)
+            }
+        }
     }
+    coroutineScope {
+        segments.mapIndexed { i, line ->
+            async(Dispatchers.IO) {
+                gate.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    val target = File(outDir, localNames[i])
+                    val n = downloadBytesToFile(client, resolveMediaUrl(baseUrl, line), headers, target)
+                    val done = doneCount.incrementAndGet()
+                    val bytes = totalBytes.addAndGet(n)
+                    maybeReport(done, bytes)
+                    n
+                }
+            }
+        }.awaitAll()
+    }
+    onProgress(segments.size, segments.size, totalBytes.get())
     File(outDir, "index.m3u8").writeText(rewriteHlsPlaylist(playlistText, localNames, keyLocalName, mapLocalName))
 }

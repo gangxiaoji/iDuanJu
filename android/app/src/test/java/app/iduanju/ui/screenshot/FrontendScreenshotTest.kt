@@ -74,6 +74,7 @@ import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
+import app.iduanju.data.DownloadParallelPrefs
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
@@ -89,6 +90,7 @@ import app.iduanju.ui.profile.CrashLogScreen
 import app.iduanju.ui.profile.LicensesScreen
 import app.iduanju.ui.profile.PluginsScreen
 import app.iduanju.ui.profile.ProfileScreen
+import app.iduanju.ui.profile.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
 import app.iduanju.ui.tool.ToolLibraryScreen
@@ -1127,6 +1129,40 @@ class FrontendScreenshotTest {
         seedShotData()
         capture("sources-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
             SourcesScreen(onBack = {})
+        }
+    }
+
+    // 1.1.6 download settings (boss 22:56): adjustable simultaneous episodes
+    // and per-episode threads on the existing playback-settings page.
+    // The production group is extracted (DownloadSettingsGroup) because the
+    // capture rig's synthetic swipes never scrolled SourcesScreen down to it
+    // (first attempt rendered the page top); the group itself is the exact
+    // composable SourcesScreen shows. Light = changed values (3 / 24),
+    // dark = defaults (5 / 16).
+    @Test
+    fun sourcesDownloadSettingsLight() {
+        capture("sources-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                DownloadSettingsGroup(
+                    parallelEpisodes = 3, threadsPerEpisode = 24,
+                    onParallelChange = {}, onParallelFinished = {},
+                    onThreadsChange = {}, onThreadsFinished = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun sourcesDownloadSettingsDark() {
+        capture("sources-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                DownloadSettingsGroup(
+                    parallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES,
+                    threadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
+                    onParallelChange = {}, onParallelFinished = {},
+                    onThreadsChange = {}, onThreadsFinished = {},
+                )
+            }
         }
     }
 
