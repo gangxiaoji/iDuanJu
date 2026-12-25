@@ -150,8 +150,14 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val subTabs: @Composable (Modifier) -> Unit = { m ->
         ContinuityCapsuleTabs(subs, tab, { it.subLabel }, { HomeSubSel.map[source.label] = subs.indexOf(it) }, m)
     }
+    val headerH = LocalHomeHeaderHeight.current
+    val topInset = LocalHomeTopInset.current
+    val heroReport = LocalHomeHeroVisible.current
     if (tab == HomeTab.ActorRank) {
-        app.iduanju.ui.profile.ActorRankList(rootBottomInset() + 16.dp, list) { subTabs(Modifier.padding(bottom = 6.dp)) }
+        SideEffect { heroReport(false) }
+        Box(Modifier.fillMaxSize().padding(top = headerH)) {
+            app.iduanju.ui.profile.ActorRankList(rootBottomInset() + 16.dp, list) { subTabs(Modifier.padding(bottom = 6.dp)) }
+        }
         return
     }
     val metrics = LocalLayoutMetrics.current
@@ -173,6 +179,8 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
             ).take(10)
         }
     }
+    val heroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
+    SideEffect { heroReport(heroVisible && topInset == 0.dp) }
     val scope = rememberCoroutineScope()
     var refreshing by remember(tab) { mutableStateOf(false) }
     GlassPullToRefresh(refreshing, {
@@ -182,8 +190,9 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
         }
     }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = rootBottomInset() + 16.dp)) {
-            if (subs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(bottom = 16.dp)) }
+            if (!heroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(headerH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
+            if (subs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (source == HomeSource.hongguo && watching.isNotEmpty()) item("watching", "watching") {
                 Box(Modifier.padding(top = 24.dp)) { ContinueRow(watching, onOpen) }
             }
@@ -216,7 +225,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val tabs = remember(p.id, cats) { buildPluginSubTabs(p, cats.orEmpty()) }
     if (!bootstrapped && cats == null) {
         val metrics = LocalLayoutMetrics.current
-        Column(Modifier.fillMaxSize().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.fillMaxSize().padding(top = LocalHomeHeaderHeight.current + 12.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             SkeletonBlock(Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth().height(if (metrics.tier == SizeTier.Compact) 178.dp else 204.dp), 22.dp)
             Row(Modifier.padding(horizontal = metrics.pagePadding), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(if (metrics.tier == SizeTier.Compact) 3 else 5) { PosterSkeleton(Modifier.weight(1f)) }
@@ -262,8 +271,12 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     }
 
     if (active is PluginSubTab.ActorRank) {
-        app.iduanju.ui.profile.ActorRankList(rootBottomInset() + 16.dp, list, preferredPluginId = p.id) {
-            if (tabs.size > 1) subTabs(Modifier.padding(bottom = 6.dp))
+        val rankHeroReport = LocalHomeHeroVisible.current
+        SideEffect { rankHeroReport(false) }
+        Box(Modifier.fillMaxSize().padding(top = LocalHomeHeaderHeight.current)) {
+            app.iduanju.ui.profile.ActorRankList(rootBottomInset() + 16.dp, list, preferredPluginId = p.id) {
+                if (tabs.size > 1) subTabs(Modifier.padding(bottom = 6.dp))
+            }
         }
         return
     }
@@ -290,6 +303,11 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
     }
     var refreshing by remember(p.id, active.id) { mutableStateOf(false) }
+    val edHeaderH = LocalHomeHeaderHeight.current
+    val edTopInset = LocalHomeTopInset.current
+    val edHeroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
+    val edHeroReport = LocalHomeHeroVisible.current
+    SideEffect { edHeroReport(edHeroVisible && edTopInset == 0.dp) }
 
     GlassPullToRefresh(refreshing, {
         if (!refreshing) scope.launch {
@@ -298,8 +316,9 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
     }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = rootBottomInset() + 16.dp)) {
-            if (tabs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(bottom = 16.dp)) }
+            if (!edHeroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(edHeaderH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
+            if (tabs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (isPrimary && watching.isNotEmpty()) item("watching", "watching") {
                 Box(Modifier.padding(top = 24.dp)) { ContinueRow(watching, onOpen) }
             }
@@ -423,6 +442,11 @@ private fun PluginSingleBoardPage(
     }
 
     val cols = metrics.posterCols
+    val singleTopInset = LocalHomeTopInset.current
+    val singleHeaderH = LocalHomeHeaderHeight.current
+    val singleHeroVisible = items.size >= HERO_PICKS
+    val singleHeroReport = LocalHomeHeroVisible.current
+    SideEffect { singleHeroReport(singleHeroVisible && singleTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val c = IdjThemeColors
     GlassPullToRefresh(refreshing, {
@@ -434,12 +458,13 @@ private fun PluginSingleBoardPage(
         LazyVerticalGrid(
             GridCells.Fixed(cols), state = grid, modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = metrics.pagePadding, end = metrics.pagePadding, bottom = rootBottomInset() + 16.dp,
+                start = metrics.pagePadding, end = metrics.pagePadding,
+                top = if (singleHeroVisible) 0.dp else singleHeaderH,
+                bottom = rootBottomInset() + 16.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(bottom = 16.dp)) }
-            val heroVisible = items.size >= HERO_PICKS
+            val heroVisible = singleHeroVisible
             if (heroVisible) item("hero", full, "hero") {
                 if (metrics.tier == SizeTier.Compact) {
                     Box(Modifier.fullBleedWidth(metrics.pagePadding)) {
@@ -449,6 +474,7 @@ private fun PluginSingleBoardPage(
                     PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
                 }
             }
+            if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(top = 14.dp, bottom = 8.dp)) }
             if (isPrimary && watching.isNotEmpty()) item("watching", full, "watching") {
                 Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
             }
@@ -490,7 +516,7 @@ private fun FeedHero(board: BoardSpec?, onOpen: (String) -> Unit) {
     when {
         picks.isNotEmpty() -> PosterHero(board!!.title, picks, onOpen)
         items == null && failed != null -> ErrorState("加载失败", note = failed) { BoardCache.load(board, force = true) }
-        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) 216.dp else 248.dp), 22.dp)
+        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) LocalLayoutMetrics.current.heightDp.dp * 0.52f else 248.dp), 22.dp)
     }
 }
 
@@ -568,7 +594,7 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
         // hero width; banner height is at least 16:9 (capped on tablets) and
         // grows to fit the tallest pick's kicker/title/meta/footer block, so
         // every page shares one height (HomeHeroLayoutTest pin).
-        val m = remember(picks, board, heroWidth, density, measurer, buttonStyle) {
+        val m = remember(picks, board, heroWidth, density, measurer, buttonStyle, metrics.heightDp, metrics.tier, edgeToEdge) {
             val infoWidth = (heroWidth - 40.dp).coerceAtLeast(160.dp)
             val infoPx = with(density) { infoWidth.roundToPx() }
             fun textHeight(text: String, style: TextStyle, lines: Int) = with(density) {
@@ -590,10 +616,16 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
                     (if (meta.isEmpty()) 0.dp else 7.dp + meta.map { textHeight(it, HeroMeta, 1) }.fold(0.dp) { a, b -> a + b }) +
                     10.dp + footerHeight
             }.maxOrNull() ?: 149.dp
-            HeroMetrics(infoWidth, maxOf(minOf(heroWidth * 9f / 16f, 260.dp), infoHeight + 36.dp), ctaWidth, pillHeight, touchHeight, footerHeight, stackedFooter)
+            val cardH = if (edgeToEdge && metrics.tier == SizeTier.Compact) {
+                // Immersive phone hero: big poster pinned to the top, filling the upper half of the screen.
+                maxOf(metrics.heightDp.dp * 0.52f, infoHeight + 36.dp)
+            } else {
+                maxOf(minOf(heroWidth * 9f / 16f, 260.dp), infoHeight + 36.dp)
+            }
+            HeroMetrics(infoWidth, cardH, ctaWidth, pillHeight, touchHeight, footerHeight, stackedFooter)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(sideGap)) {
-            val heroShape = if (edgeToEdge && !withSide) RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp) else HeroShape
+            val heroShape = if (edgeToEdge && !withSide) RoundedCornerShape(bottomStart = 0.dp, bottomEnd = 0.dp) else HeroShape
             Box(Modifier.width(heroWidth).height(m.cardHeight)
                 .then(if (edgeToEdge && !withSide) Modifier else Modifier.shadow(15.dp, HeroShape, ambientColor = Color.Black.copy(0.22f), spotColor = Color.Black.copy(0.22f)))
                 .clip(heroShape).background(Color(0xFF241A1A))) {
@@ -623,7 +655,8 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
         AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(HeroScrim))
         HomeFmt.progress(s)?.let { progress ->
-            HomeBadge(DS.spaced(progress), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 14.dp))
+            val badgeTop = if (LocalHomeTopInset.current == 0.dp) LocalHomeHeaderHeight.current + 8.dp else 14.dp
+            HomeBadge(DS.spaced(progress), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = badgeTop))
         }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()
@@ -777,6 +810,7 @@ private fun BoardShelf(b: BoardSpec, first: Boolean, onOpen: (String) -> Unit) {
         }
     }
     val cell = metrics.shelfCardWidth
+    val rankOffset = if (first) HERO_PICKS else 0
     val gap = if (metrics.tier == SizeTier.Compact) 10.dp else 14.dp
     Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader2(b.title, if (failed) "加载失败，下拉重试" else null, inset = metrics.pagePadding) { MoreLink { go(b.route) } }
@@ -790,10 +824,10 @@ private fun BoardShelf(b: BoardSpec, first: Boolean, onOpen: (String) -> Unit) {
                             repeat(cols) { PosterSkeleton(Modifier.weight(1f)) }
                         }
                     } else {
-                        rows.forEach { rowItems ->
+                        rows.forEachIndexed { rowI, rowItems ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                rowItems.forEach { s ->
-                                    app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.weight(1f))
+                                rowItems.forEachIndexed { colI, s ->
+                                    app.iduanju.ui.category.PosterCell(s, if (b.isRank) rankOffset + rowI * cols + colI + 1 else null, homeShelfMeta(s), onOpen, Modifier.weight(1f))
                                 }
                                 repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                             }
@@ -803,8 +837,8 @@ private fun BoardShelf(b: BoardSpec, first: Boolean, onOpen: (String) -> Unit) {
             } else {
                 LazyRow(contentPadding = PaddingValues(horizontal = metrics.pagePadding), horizontalArrangement = Arrangement.spacedBy(gap), userScrollEnabled = list != null) {
                     if (list == null) items(if (metrics.tier == SizeTier.Compact) 4 else 9, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton(Modifier.width(cell)) }
-                    else items(list, key = { it.seriesId }, contentType = { "poster" }) { s ->
-                        app.iduanju.ui.category.PosterCell(s, null, homeShelfMeta(s), onOpen, Modifier.width(cell))
+                    else itemsIndexed(list, key = { _, s -> s.seriesId }, contentType = { _, _ -> "poster" }) { idx, s ->
+                        app.iduanju.ui.category.PosterCell(s, if (b.isRank) rankOffset + idx + 1 else null, homeShelfMeta(s), onOpen, Modifier.width(cell))
                     }
                 }
             }

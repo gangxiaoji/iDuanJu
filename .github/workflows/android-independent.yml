@@ -71,6 +71,15 @@ jobs:
           chmod +x gradlew
           ./gradlew :core:test :app:testDebugUnitTest -Pidj.python=true -Pidj.independentApp=true --console=plain
 
+      - name: Upload screenshot renders
+        if: ${{ github.ref_type != 'tag' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-tests
+          path: android/app/build/screenshot-tests/
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Build signed independent release APK
         if: ${{ github.ref_type == 'tag' }}
         working-directory: android

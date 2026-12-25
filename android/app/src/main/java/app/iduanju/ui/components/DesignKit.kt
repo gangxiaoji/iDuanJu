@@ -105,7 +105,7 @@ object DS {
 
 // MARK: surfaces
 
-/** `.card`: Yimeng hand-drawn dashed sketch card border + warm/obsidian surface. */
+/** `.card`: clean solid card border + warm/obsidian surface (design C). */
 @Composable
 fun Modifier.dsCard(radius: Dp = 20.dp): Modifier {
     val c = IdjThemeColors; val s = RoundedCornerShape(radius)
@@ -124,13 +124,12 @@ fun Modifier.dsCard(radius: Dp = 20.dp): Modifier {
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
                     width = sw,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())),
                 ),
             )
         }
 }
 
-/** Draws a dashed pill outline (Yimeng hand-drawn sketch rim). */
+/** Draws a clean solid pill outline. Name kept for call-site compatibility. */
 internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 1.dp, dash: Dp = 5.dp, gap: Dp = 3.5.dp): Modifier =
     this.drawWithContent {
         drawContent()
@@ -144,7 +143,6 @@ internal fun Modifier.dashedCapsuleBorder(color: Color, width: Dp = 1.dp, dash: 
             style = androidx.compose.ui.graphics.drawscope.Stroke(
                 width = sw,
                 cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(dash.toPx(), gap.toPx())),
             ),
         )
     }

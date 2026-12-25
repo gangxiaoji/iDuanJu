@@ -1862,6 +1862,7 @@ private fun ChannelTab(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = IdjThemeColors
+    val light = LocalHomeHeaderLight.current
     val drawn = remember { Animatable(if (on) 1f else 0f) }
     LaunchedEffect(on) {
         if (on) {
@@ -1913,13 +1914,13 @@ private fun ChannelTab(
                     Icon(
                         leadingIcon,
                         null,
-                        tint = if (on) c.accent else c.secondary,
+                        tint = if (light) app.iduanju.ui.theme.IdjAccentDark else if (on) c.accent else c.secondary,
                         modifier = Modifier.size(if (on) 16.dp else 14.dp).padding(end = 3.dp),
                     )
                 }
                 Text(
                     label,
-                    color = if (on) c.text else c.secondary,
+                    color = if (light) Color.White else if (on) c.text else c.secondary,
                     fontSize = if (on) 24.sp else 17.sp,
                     fontWeight = if (on) FontWeight.ExtraBold else FontWeight.Normal,
                     maxLines = 1,

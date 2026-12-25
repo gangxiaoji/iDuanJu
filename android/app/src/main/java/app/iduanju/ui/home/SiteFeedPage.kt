@@ -164,6 +164,11 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     LaunchedEffect(nearEnd, items.size) { if (nearEnd && items.isNotEmpty()) more() }
 
     val cols = LocalLayoutMetrics.current.posterCols
+    val gridTopInset = LocalHomeTopInset.current
+    val gridHeaderH = LocalHomeHeaderHeight.current
+    val gridHeroVisible = showHero && safeSel == 0 && items.size >= 5
+    val gridHeroReport = LocalHomeHeroVisible.current
+    SideEffect { gridHeroReport(gridHeroVisible && gridTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     Box(Modifier.fillMaxSize()) {
         GlassPullToRefresh(
@@ -172,15 +177,9 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyVerticalGrid(GridCells.Fixed(cols), state = grid, modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rootBottomInset() + 56.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (gridHeroVisible) 0.dp else gridHeaderH, bottom = rootBottomInset() + 56.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (cats.size > 1) item("chips", full, "chips") {
-                    CategoryChips(cats, safeSel, chips) { i ->
-                        sel = i
-                        FeedGridCache.selectedTab[key] = i
-                    }
-                }
-                val heroVisible = showHero && safeSel == 0 && items.size >= 5
+                val heroVisible = gridHeroVisible
                 val gridItems = if (heroVisible) items.drop(5) else items
                 if (heroVisible) item("hero", full, "hero") {
                     if (LocalLayoutMetrics.current.tier == app.iduanju.ui.components.SizeTier.Compact) {
@@ -189,6 +188,14 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         }
                     } else {
                         PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
+                    }
+                }
+                if (cats.size > 1) item("chips", full, "chips") {
+                    Box(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
+                        CategoryChips(cats, safeSel, chips) { i ->
+                            sel = i
+                            FeedGridCache.selectedTab[key] = i
+                        }
                     }
                 }
                 if (isPrimary && safeSel == 0) {

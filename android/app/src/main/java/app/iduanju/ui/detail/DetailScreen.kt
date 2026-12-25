@@ -367,67 +367,8 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val isTabletLayout = useTwoPane || usePortraitEditorial
     val haze = remember { HazeState() }
     val detailBackdrop = rememberGlassBackdrop(c.bg)
-    // Whole-page immersive wash (boss correction after 1.0.92): sample the
-    // poster once at screen level so the same palette can tint the whole
-    // detail page very softly behind the scrolling content, instead of the
-    // abrupt colour rectangle 1.0.92 drew under the rating strip. Reuses the
-    // small software-bitmap request + HARDWARE copy fallback; any failure
-    // leaves page colours (solid bg), never a crash.
-    val posterCoverUrl = d?.cover?.takeIf { it.isNotEmpty() }
-        ?: app.iduanju.data.Catalog.peekCover(activeSid)
-    var sampledPosterArgb by remember(posterCoverUrl) { mutableStateOf<Int?>(null) }
-    val pagePosterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
-        PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
-    }
-    // One content-anchored wash for the whole detail page: the gradient runs
-    // from the top of the scrolling content over WASH_LENGTH_DP and melts
-    // into c.bg, so synopsis/buttons/tags/episodes share a single continuous
-    // tint with no horizontal seam at any scroll position (1.0.93 failed
-    // because the hero-foot gradient and the viewport wash disagreed).
-    val washDensity = LocalDensity.current
-    val washBrush = remember(pagePosterPalette, c.bg, washDensity) {
-        Brush.verticalGradient(
-            *PosterContrast.wholePageWashStops(pagePosterPalette.extensionArgb, c.bg.toArgb())
-                .map { (fraction, argb) -> fraction to Color(argb) }
-                .toTypedArray(),
-            startY = 0f,
-            endY = with(washDensity) { PosterContrast.WASH_LENGTH_DP.dp.toPx() },
-        )
-    }
-    val posterSampleContext = LocalContext.current
-    LaunchedEffect(posterCoverUrl) {
-        if (posterCoverUrl.isBlank()) return@LaunchedEffect
-        val sampled = try {
-            withContext(Dispatchers.IO) {
-                val appContext = posterSampleContext.applicationContext
-                val request = ImageRequest.Builder(appContext)
-                    .data(posterCoverUrl)
-                    .size(96, 128)
-                    .scale(Scale.FIT)
-                    .allowHardware(false)
-                    .build()
-                val drawable = (appContext.imageLoader.execute(request) as? SuccessResult)?.drawable
-                    ?: return@withContext null
-                val bmp = (drawable as? BitmapDrawable)?.bitmap
-                if (bmp != null) {
-                    samplePosterBitmap(bmp)
-                } else {
-                    val owned = drawable.toBitmap(96, 128)
-                    try {
-                        samplePosterBitmap(owned)
-                    } finally {
-                        owned.recycle()
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        }
-        if (sampled != null) sampledPosterArgb = sampled
-    }
-
+    // Detail page ground is the plain page colour (boss 2026-12-25): the
+    // whole-page poster wash was removed; the poster melts into c.bg by itself.
     val backCorner = if (reduceMotion) 0.dp else (24.dp * predictiveBackProgress.value)
     Box(
         Modifier
@@ -452,8 +393,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 .then(if (app.iduanju.ui.components.GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier),
             contentAlignment = Alignment.TopCenter,
         ) {
-            // (Whole-page wash is now content-anchored on each scrolling
-            // column via washBrush above -- one continuous gradient, no seam.)
             when {
                 useTwoPane -> {
                     val dd = d!!
@@ -505,14 +444,12 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     showActions = true,
                                     topInset = false,
                                     horizontalPadding = 0.dp,
-                                    pagePalette = pagePosterPalette,
                                 )
                             }
                             if (!pipOnly) Column(
                                 Modifier
                                     .weight(0.62f)
                                     .fillMaxHeight()
-                                    .background(washBrush)
                                     .verticalScroll(scroll)
                                     .padding(bottom = 48.dp),
                             ) {
@@ -549,7 +486,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         if (pipOnly) Modifier.fillMaxSize().background(Color.Black)
                         else Modifier
                             .fillMaxSize()
-                            .background(washBrush)
                             .verticalScroll(scroll)
                             .statusBarsPadding()
                             .navigationBarsPadding()
@@ -571,7 +507,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             showActions = true,
                             topInset = false,
                             horizontalPadding = 24.dp,
-                            pagePalette = pagePosterPalette,
                         )
                         if (!pipOnly) {
                         DetailTagsRow(dd, inset = 24.dp)
@@ -633,7 +568,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                         else Modifier
                             .then(if (metrics.detailMaxWidth != Dp.Unspecified) Modifier.widthIn(max = metrics.detailMaxWidth) else Modifier)
                             .fillMaxSize()
-                            .background(washBrush)
                             .verticalScroll(scroll)
                             .navigationBarsPadding()
                             .padding(bottom = 110.dp),
@@ -654,7 +588,6 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             showActions = false,
                             topInset = true,
                             horizontalPadding = 20.dp,
-                            pagePalette = pagePosterPalette,
                         )
                         val dd = d
                         if (!pipOnly) when {
@@ -933,7 +866,7 @@ private fun samplePosterBitmap(source: Bitmap): Int? {
  * tall phone poster the same way; no cover falls back to a plain card with the title
  * in page colors, so nothing breaks. */
 @Composable
-private fun DetailPosterHero(
+internal fun DetailPosterHero(
     d: HGSeriesDetail?,
     sid: String,
     coverHint: String = "",
@@ -949,7 +882,6 @@ private fun DetailPosterHero(
     showActions: Boolean,
     topInset: Boolean,
     horizontalPadding: Dp,
-    pagePalette: PosterTextPalette? = null,
 ) {
     val c = IdjThemeColors
     val coverUrl = d?.cover?.takeIf { it.isNotEmpty() } ?: coverHint
@@ -957,25 +889,22 @@ private fun DetailPosterHero(
     val playable = d != null && eps.isNotEmpty()
     val fullBleed = topInset // phone: edge-to-edge poster under the status bar, like the concept art
     val onPoster = coverUrl.isNotBlank()
-    // Dynamic poster-foot palette (boss 2026-12-25): sample the displayed poster's
-    // bottom band once Coil delivers it, normalise it to a contrast-safe zone
-    // colour, and drive the melt gradient + title/meta/stats colours from it.
-    // Falls back to page colours until the sample lands (or if it never can).
+    // Dynamic foreground palette (boss 2026-12-25, kept): sample the displayed
+    // poster's bottom band once, normalise to a contrast-safe zone, and drive
+    // only the FOREGROUND colours that sit on the poster (title/meta/source
+    // badge/stats chips) from it, so light and dark posters both stay readable.
+    // The page below the hero keeps the plain ground -- no whole-page wash,
+    // no downward theme gradient (both deleted per boss 08:10-08:11).
+    // allowHardware(false) + samplePosterBitmap's copy fallback keep
+    // getPixel() safe; any failure leaves the sample null and paletteFor
+    // falls back to page colours, so sampling can never crash the page.
     var sampledPosterArgb by remember(coverUrl) { mutableStateOf<Int?>(null) }
     val posterPalette = remember(sampledPosterArgb, c.dark, c.bg, c.text, c.accentWarm) {
         PosterContrast.paletteFor(sampledPosterArgb, c.dark, c.bg.toArgb(), c.text.toArgb(), c.accentWarm.toArgb())
     }
-    val effectivePalette = pagePalette ?: posterPalette
-    val posterZone = Color(effectivePalette.zoneArgb)
-    val posterTitleColor = Color(effectivePalette.titleArgb)
-    val posterMetaColor = Color(effectivePalette.metaArgb)
-    // Sample through a dedicated small software-bitmap request instead of the
-    // displayed AsyncImage's onSuccess: on real devices that callback may not
-    // deliver a readable bitmap at all, which silently left the wash at page
-    // colours on 1.0.89-1.0.91. allowHardware(false) plus samplePosterBitmap's
-    // copy fallback keep getPixel() safe; any failure leaves the sample null
-    // and paletteFor falls back to page colours, so sampling can never crash
-    // or blank the detail page.
+    val posterZone = Color(posterPalette.zoneArgb)
+    val posterTitleColor = Color(posterPalette.titleArgb)
+    val posterMetaColor = Color(posterPalette.metaArgb)
     val context = LocalContext.current
     LaunchedEffect(coverUrl) {
         if (coverUrl.isBlank()) return@LaunchedEffect
@@ -1009,19 +938,16 @@ private fun DetailPosterHero(
         }
         if (sampled != null) sampledPosterArgb = sampled
     }
-
     if (fullBleed && onPoster) {
-        // Immersive melt restored (1.0.86 geometry; boss correction after
-        // 1.0.92): the art extends 96dp past its nominal box and dissolves in
-        // one continuous gradient -- sampled zone at the art foot, then
-        // muted extension mixes melting to the exact page ground. No
-        // rectangle, no hard bottom edge; stats chips keep solid palette
-        // backgrounds so text stays readable on the tail in both themes.
+        // Immersive melt (1.0.86 geometry): the art extends 96dp past its
+        // nominal box and dissolves in one long gradient -- sampled zone
+        // scrim behind the title at the art foot, melting to the exact plain
+        // page ground at the box bottom, so nothing tinted continues below
+        // the hero (no colour block, no downward wash).
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val posterH = maxWidth * 4f / 3f
             val blendH = posterBlendHeight
             val stops = posterBlendStops(posterH.value, blendH.value)
-            val groundArgb = c.bg.toArgb()
             Box(Modifier.fillMaxWidth().height(posterH + blendH).clipToBounds()) {
                 AsyncImage(coverUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 Box(
@@ -1031,9 +957,9 @@ private fun DetailPosterHero(
                             stops[1] to Color.Transparent,
                             stops[2] to Color.Transparent,
                             stops[3] to posterZone.copy(alpha = 0.55f),
-                            stops[4] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value * 0.45f) / PosterContrast.WASH_LENGTH_DP)),
-                            stops[5] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value * 0.85f) / PosterContrast.WASH_LENGTH_DP)),
-                            stops[6] to Color(PosterContrast.washColorAt(effectivePalette.extensionArgb, groundArgb, (posterH.value + blendH.value) / PosterContrast.WASH_LENGTH_DP)),
+                            stops[4] to posterZone.copy(alpha = 0.85f),
+                            stops[5] to lerpColor(posterZone, c.bg, 0.55f),
+                            stops[6] to c.bg,
                         ),
                     ),
                 )
@@ -1056,7 +982,7 @@ private fun DetailPosterHero(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, effectivePalette)
+                        if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, posterPalette)
                         if (displayTitle.isNotEmpty()) {
                             Text(
                                 displayTitle,
@@ -1113,7 +1039,7 @@ private fun DetailPosterHero(
                         .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    if (d != null) InlineStatsRow(d, posterPalette = effectivePalette)
+                    if (d != null) InlineStatsRow(d, posterPalette = posterPalette)
                     Spacer(Modifier.height((blendH - 38.dp).coerceAtLeast(0.dp)))
                 }
             }
@@ -1169,7 +1095,7 @@ private fun DetailPosterHero(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val srcLabel = d?.source?.takeIf { it.isNotBlank() }
-                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, if (onPoster) effectivePalette else null)
+                    if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, if (onPoster) posterPalette else null)
                     if (displayTitle.isNotEmpty()) {
                         Text(
                             displayTitle,
@@ -1372,30 +1298,44 @@ internal fun detailStatItems(rating: Double, ratingCount: String, hotText: Strin
 
 /** Labelled stat chips under the title (occupies 0 dp when the source provides no stats). */
 @Composable
-private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier, posterPalette: PosterTextPalette? = null) {
+private fun InlineStatsRow(
+    d: HGSeriesDetail,
+    modifier: Modifier = Modifier,
+    posterPalette: PosterTextPalette? = null,
+) {
     val c = IdjThemeColors
     val stats = detailStatItems(d.rating, d.ratingCount, d.hotText, d.favoriteCount.toLong())
     if (stats.isEmpty()) return
+    // Fitted row: widths shared equally so the row never overflows the right
+    // edge the way the scrolling row did (boss screenshot A2213398). Chip
+    // colours come from the sampled poster palette when present (solid zone
+    // chips keep text readable on the melt tail for light/dark posters);
+    // null palette = plain page colours below the hero.
     Row(
-        modifier.horizontalScroll(rememberScrollState()),
+        modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        stats.forEach { (label, value) ->
+        // Widths proportional to each chip's estimated display width
+        // (CJK chars count double; floored): equal thirds ellipsised the
+        // rating count ("8.4 · 21…"), plain char counts ellipsised the
+        // heat chip ("4830 万热…") — both seen on the 411dp renders.
+        val weights = stats.map { (label, value) ->
+            val displayWidth = (label + value).fold(0) { acc, ch -> acc + if (ch.code > 127) 2 else 1 }
+            displayWidth.coerceAtLeast(12).toFloat()
+        }
+        stats.forEachIndexed { index, (label, value) ->
             val isRating = label == "评分"
-            // On the immersive poster the stats sit on the sampled melt zone, so
-            // every chip colour comes from the poster palette (contrast-safe vs
-            // the zone) instead of the page theme. Null palette = page colours.
             val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
                 else if (isRating) c.accentSoft else c.glass
             val chipBorder = if (posterPalette != null) Color(posterPalette.chipLabelArgb).copy(alpha = 0.35f) else c.accentLine
             Row(
-                Modifier.height(28.dp).clip(RoundedCornerShape(9.dp))
+                Modifier.weight(weights[index]).height(28.dp).clip(RoundedCornerShape(9.dp))
                     .background(chipBg)
                     .then(if (isRating) Modifier.border(0.7.dp, chipBorder, RoundedCornerShape(9.dp)) else Modifier)
-                    .padding(horizontal = 9.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 if (isRating) Icon(
                     Icons.Filled.Star, null, Modifier.size(12.dp),
@@ -1404,7 +1344,7 @@ private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier, pos
                 Text(
                     label,
                     color = if (posterPalette != null) Color(posterPalette.chipLabelArgb) else c.secondary,
-                    fontSize = 11.5.sp, maxLines = 1,
+                    fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     value,
@@ -1414,9 +1354,9 @@ private fun InlineStatsRow(d: HGSeriesDetail, modifier: Modifier = Modifier, pos
                         isRating -> c.accentWarm
                         else -> c.text
                     },
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -1457,6 +1397,7 @@ private fun Heart(sid: String, d: HGSeriesDetail, size: Dp, floating: Boolean = 
         )
     }
 }
+
 
 @Composable
 private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () -> Unit, posterPalette: PosterTextPalette? = null) {
@@ -1605,7 +1546,7 @@ private fun TabletPortraitHero(
                 InlineStatsRow(d)
 
                 if (d.tags.isNotEmpty()) {
-                    Text(d.tags.distinct().take(6).joinToString(" · "), color = c.secondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(d.tags.distinct().take(6).joinToString(" · "), color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 if (d.cast.isEmpty() && d.actors.isNotEmpty()) {
