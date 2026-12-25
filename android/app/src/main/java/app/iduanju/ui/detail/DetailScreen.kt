@@ -1355,6 +1355,42 @@ private fun InlineStatsRow(
     }
 }
 
+/** Coral-red Heart button (`c.favorite` #FF5FA8 when active, matching iOS STVTheme.favorite). */
+@Composable
+private fun Heart(sid: String, d: HGSeriesDetail, size: Dp, floating: Boolean = false) {
+    val c = IdjThemeColors
+    val lib = IdjApp.instance.library
+    val haptics = rememberHaptics()
+    val fav = lib.isFavorite(sid)
+    val s by animateFloatAsState(if (fav) 1f else 0.9f, DS.press(), label = "heart")
+    Box(
+        Modifier.size(size)
+            .then(
+                if (fav) {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(c.favorite.copy(alpha = if (c.dark) 0.18f else 0.12f))
+                        .ymDashedRim(CircleShape, c.favorite.copy(alpha = 0.42f), strokeWidth = 1.1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp)
+                } else {
+                    Modifier.ymControlSurface(CircleShape, floating = floating)
+                },
+            )
+            .pressClick(label = if (fav) "取消收藏" else "收藏") {
+                haptics.tick()
+                lib.toggleFavorite(sid, d.title, d.cover)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (fav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+            null,
+            Modifier.size(22.dp).scale(s / 0.95f),
+            tint = if (fav) c.favorite else c.text,
+        )
+    }
+}
+
+
 @Composable
 private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () -> Unit, posterPalette: PosterTextPalette? = null) {
     val c = IdjThemeColors
