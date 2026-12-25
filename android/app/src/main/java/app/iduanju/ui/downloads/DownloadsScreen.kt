@@ -1,6 +1,7 @@
 package app.iduanju.ui.downloads
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,8 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,10 +53,13 @@ import app.iduanju.ui.player.VideoDownloads
 import app.iduanju.ui.profile.SettingsListPage
 import app.iduanju.ui.theme.IdjThemeColors
 
-/** One-shot handoff: the filtered Downloads view asks the detail page underneath
- *  to reopen its download sheet (used by the "下载更多集数" button). */
+/** One-shot handoff: this drama's download page asks the detail page underneath
+ *  to reopen its download sheet (used by the "下载更多集数" button). Both the
+ *  representative sid and the viewer-visible series key are carried so season
+ *  entries of the same drama still reopen the right detail page. */
 object DownloadSheetRequest {
     @Volatile var sid: String? = null
+    @Volatile var seriesKey: String? = null
 }
 
 private fun formatBytes(n: Long): String = when {
@@ -84,9 +92,14 @@ private fun statusText(task: VideoDownloadTask): String = when (task.state) {
         if (task.downloaded > 0) "下载完成 · ${formatBytes(task.downloaded)}" else "下载完成"
 }
 
-private fun groupSummary(group: DownloadSeriesGroup): String {
+/** Outer-row summary: the two counts the boss reads at a glance. */
+private fun groupCountsSummary(group: DownloadSeriesGroup): String =
+    "下载中 ${group.activeCount} 集 · 已完成 ${group.completedCount} 集"
+
+/** Inner-page header summary (counts plus size/progress when known). */
+private fun groupHeaderSummary(group: DownloadSeriesGroup): String {
     val parts = ArrayList<String>()
-    parts += "已完成 ${group.completedCount}/${group.totalCount} 集"
+    parts += groupCountsSummary(group)
     if (group.downloadedBytes > 0) parts += formatBytes(group.downloadedBytes)
     if (group.active) {
         val p = group.activeProgress
@@ -96,14 +109,21 @@ private fun groupSummary(group: DownloadSeriesGroup): String {
     return parts.joinToString(" · ")
 }
 
-/** Offline-download manager, grouped by series: unfinished groups first, then completed.
- *  [focusSid] (from a detail/player jump) opens filtered to that series only.
- *  Tasks from a locked adult folder stay completely out of the list (no title/cover leak). */
+/**
+ * Offline-download manager, two levels (boss 21:45 correction):
+ * - outer ([seriesKey] == null): one row per drama — cover, name, and
+ *   "下载中 X 集 · 已完成 Y 集"; tapping a row opens that drama's page.
+ * - inner ([seriesKey] from a row / detail entry / player jump): only that
+ *   drama's tasks, episodes ascending, with [focusEp] located and marked.
+ * Tasks from a locked adult folder stay completely out of both levels.
+ */
 @Composable
 fun DownloadsScreen(
     onBack: () -> Unit,
     onOpenPlayer: (String, Int, HomeFolderPlaybackOrigin?) -> Unit,
-    focusSid: String? = null,
+    seriesKey: String? = null,
+    focusEp: Int? = null,
+    onOpenSeries: (String) -> Unit = {},
 ) {
     val c = IdjThemeColors
     val ia = IdjApp.instance
@@ -115,52 +135,39 @@ fun DownloadsScreen(
         ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
     }
     val visible = visibleDownloadTasks(tasks, adultUnlocked, adultFolderIds)
-    var showAll by remember(focusSid) { mutableStateOf(focusSid.isNullOrBlank()) }
-    val displayTasks = if (showAll || focusSid.isNullOrBlank()) visible else tasksForSeries(visible, focusSid)
-    val groups = groupDownloadTasks(displayTasks)
-    val activeGroups = groups.filter { it.active }
-    val completedGroups = groups.filter { !it.active }
+    val groups = groupDownloadTasks(visible)
+    val group = seriesKey?.let { key -> groups.firstOrNull { it.key == key } }
+    val focusIndex = if (group != null && focusEp != null) {
+        group.tasks.indexOfFirst { it.ep == focusEp }
+    } else {
+        -1
+    }
+    // Inner page opens already scrolled so the focused episode is on screen
+    // (player "查看本集下载" lands on the episode the user is watching).
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = if (group != null && focusIndex >= 0) focusIndex + 1 else 0,
+    )
+    val pageTitle = group?.title?.takeIf { it.isNotBlank() } ?: "下载管理"
 
-    SettingsListPage("下载管理", onBack, spacing = 12.dp) {
-        if (!focusSid.isNullOrBlank()) {
-            item("downloads-focus") {
-                Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+    SettingsListPage(pageTitle, onBack, spacing = 12.dp, listState = listState) {
+        if (seriesKey == null) {
+            if (groups.isEmpty()) {
+                item("downloads-empty") {
+                    Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(20.dp)) {
+                        Text("还没有下载任务", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            if (showAll) "全部下载" else "本剧下载 · ${displayTasks.size} 集",
-                            color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
+                            "在详情页或播放器里选择集数下载后会显示在这里。下载保存在应用专属目录，完成后可离线播放。",
+                            color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp,
                         )
-                        if (!showAll) {
-                            GlassTextButton("查看全部") { showAll = true }
-                        } else {
-                            GlassTextButton("只看本剧") { showAll = false }
-                        }
-                    }
-                    if (!showAll) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            GlassTextButton("下载更多集数") {
-                                DownloadSheetRequest.sid = focusSid
-                                onBack()
-                            }
-                        }
                     }
                 }
             }
-        }
-        if (visible.isEmpty()) {
-            item("downloads-empty") {
-                Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(20.dp)) {
-                    Text("还没有下载任务", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "在详情页或播放器里选择集数下载后会显示在这里。下载保存在应用专属目录，完成后可离线播放。",
-                        color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp,
-                    )
-                }
+            items(groups, key = { "series-" + it.key }) { g ->
+                DownloadSeriesRow(g) { onOpenSeries(g.key) }
             }
-        } else if (displayTasks.isEmpty()) {
-            item("downloads-empty-filtered") {
+        } else if (group == null) {
+            item("downloads-series-empty") {
                 Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(20.dp)) {
                     Text("本剧暂无可见下载任务", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
@@ -170,27 +177,56 @@ fun DownloadsScreen(
                     )
                 }
             }
-        }
-        if (activeGroups.isNotEmpty()) {
-            item("downloads-section-active") {
-                Text(
-                    "下载中", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+        } else {
+            item("downloads-series-header") {
+                Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (group.cover.isNotBlank()) {
+                            PosterArt(group.cover, Modifier.size(44.dp, 58.dp), corner = 8.dp)
+                        } else {
+                            Box(
+                                Modifier.size(44.dp, 58.dp).clip(RoundedCornerShape(8.dp)).background(c.glass),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(kindLabel(group.tasks.firstOrNull()?.kind.orEmpty()), color = c.secondary, fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                group.title.ifBlank { "未命名" },
+                                color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                groupHeaderSummary(group),
+                                color = c.secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        GlassTextButton("下载更多集数") {
+                            DownloadSheetRequest.sid = group.sid
+                            DownloadSheetRequest.seriesKey = group.key
+                            onBack()
+                        }
+                    }
+                }
+            }
+            itemsIndexed(group.tasks, key = { _, t -> t.id }) { _, task ->
+                DownloadTaskRow(
+                    task = task,
+                    focused = task.ep == focusEp,
+                    onPause = { VideoDownloads.pause(task.id) },
+                    onResume = { VideoDownloads.resume(ctx, task.id) },
+                    onDelete = { VideoDownloads.delete(ctx, task.id) },
+                    onPlay = {
+                        val origin = task.homeFolderId.takeIf { it.isNotBlank() }
+                            ?.let { HomeFolderPlaybackOrigin(it, task.homeFolderAdult) }
+                        onOpenPlayer(task.sid, task.ep, origin)
+                    },
                 )
-            }
-            items(activeGroups, key = { "group-" + it.key }) { group ->
-                DownloadGroupSection(group, onOpenPlayer)
-            }
-        }
-        if (completedGroups.isNotEmpty()) {
-            item("downloads-section-completed") {
-                Text(
-                    "已完成", color = c.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp),
-                )
-            }
-            items(completedGroups, key = { "group-" + it.key }) { group ->
-                DownloadGroupSection(group, onOpenPlayer)
             }
         }
         item("downloads-note") {
@@ -203,74 +239,71 @@ fun DownloadsScreen(
     }
 }
 
+/** One outer-list row per drama: cover + name + live counts; tap to open its page. */
 @Composable
-private fun DownloadGroupSection(
-    group: DownloadSeriesGroup,
-    onOpenPlayer: (String, Int, HomeFolderPlaybackOrigin?) -> Unit,
-) {
+private fun DownloadSeriesRow(group: DownloadSeriesGroup, onClick: () -> Unit) {
     val c = IdjThemeColors
-    val ctx = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (group.cover.isNotBlank()) {
-                PosterArt(group.cover, Modifier.size(44.dp, 58.dp), corner = 8.dp)
-            } else {
-                Box(
-                    Modifier.size(44.dp, 58.dp).clip(RoundedCornerShape(8.dp)).background(c.glass),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(kindLabel(group.tasks.firstOrNull()?.kind.orEmpty()), color = c.secondary, fontSize = 11.sp)
-                }
-            }
-            Spacer(Modifier.size(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    group.title.ifBlank { "未命名" },
-                    color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    groupSummary(group),
-                    color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+    Row(
+        Modifier.fillMaxWidth().dsCard(18.dp).clickable(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (group.cover.isNotBlank()) {
+            PosterArt(group.cover, Modifier.size(44.dp, 58.dp), corner = 8.dp)
+        } else {
+            Box(
+                Modifier.size(44.dp, 58.dp).clip(RoundedCornerShape(8.dp)).background(c.glass),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(kindLabel(group.tasks.firstOrNull()?.kind.orEmpty()), color = c.secondary, fontSize = 11.sp)
             }
         }
-        group.tasks.forEach { task ->
-            DownloadTaskRow(
-                task = task,
-                onPause = { VideoDownloads.pause(task.id) },
-                onResume = { VideoDownloads.resume(ctx, task.id) },
-                onDelete = { VideoDownloads.delete(ctx, task.id) },
-                onPlay = {
-                    val origin = task.homeFolderId.takeIf { it.isNotBlank() }
-                        ?.let { HomeFolderPlaybackOrigin(it, task.homeFolderAdult) }
-                    onOpenPlayer(task.sid, task.ep, origin)
-                },
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                group.title.ifBlank { "未命名" },
+                color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                groupCountsSummary(group),
+                color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+            tint = c.secondary, modifier = Modifier.size(20.dp),
+        )
     }
 }
 
 @Composable
 private fun DownloadTaskRow(
     task: VideoDownloadTask,
+    focused: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
     onPlay: () -> Unit,
 ) {
     val c = IdjThemeColors
-    Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp)) {
+    Column(
+        Modifier.fillMaxWidth().dsCard(18.dp)
+            .then(if (focused) Modifier.border(1.5.dp, c.accent, RoundedCornerShape(18.dp)) else Modifier)
+            .padding(14.dp),
+    ) {
         val epText = task.epTitle.ifBlank { "第 ${task.ep} 集" }
-        Text(
-            "$epText · ${task.quality?.takeIf { it.isNotBlank() } ?: "自动画质"} · ${kindLabel(task.kind)}",
-            color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$epText · ${task.quality?.takeIf { it.isNotBlank() } ?: "自动画质"} · ${kindLabel(task.kind)}",
+                color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (focused) {
+                Text("本集", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         Spacer(Modifier.height(3.dp))
         Text(
             statusText(task),
@@ -320,54 +353,82 @@ fun DownloadEpisodeSheet(
     existingCount: Int = 0,
     onViewDownloads: (() -> Unit)? = null,
 ) {
-    val c = IdjThemeColors
-    var selected by remember(sid, eps) {
-        mutableStateOf(setOf(eps.indexOfFirst { it.ep == startEp }.coerceAtLeast(0)))
-    }
     GlassBottomSheet(onDismissRequest = onDismiss, title = "下载集数") {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。DASH 双轨与直播不支持下载。",
-                color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp,
-            )
-            if (existingCount > 0 && onViewDownloads != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    GlassTextButton("查看本剧下载（$existingCount 集）", onClick = onViewDownloads)
-                }
+        DownloadEpisodeSheetContent(
+            sid = sid, eps = eps, startEp = startEp, preferQuality = preferQuality,
+            onDismiss = onDismiss, onConfirm = onConfirm,
+            existingCount = existingCount, onViewDownloads = onViewDownloads,
+        )
+    }
+}
+
+/**
+ * Sheet body (extracted so screenshot tests can render the production list
+ * without the popup host). Opens scrolled to [startEp] with that episode
+ * already checked — at episode 200+ the boss no longer starts at episode 1
+ * and hunts for the current episode; only an unknown episode starts at 1.
+ */
+@Composable
+internal fun DownloadEpisodeSheetContent(
+    sid: String,
+    eps: List<HGEpisode>,
+    startEp: Int,
+    preferQuality: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (List<HGEpisode>) -> Unit,
+    existingCount: Int = 0,
+    onViewDownloads: (() -> Unit)? = null,
+) {
+    val c = IdjThemeColors
+    val startIndex = remember(sid, eps, startEp) {
+        eps.indexOfFirst { it.ep == startEp }.coerceAtLeast(0)
+    }
+    var selected by remember(sid, eps, startEp) {
+        mutableStateOf(if (eps.isEmpty()) emptySet() else setOf(startIndex))
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。DASH 双轨与直播不支持下载。",
+            color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        if (existingCount > 0 && onViewDownloads != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GlassTextButton("查看本剧下载（$existingCount 集）", onClick = onViewDownloads)
             }
-            if (eps.isEmpty()) {
-                Text("暂无可下载集数", color = c.secondary, fontSize = 14.sp)
-            } else {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    itemsIndexed(eps, key = { _, e -> "${e.vid}#${e.ep}" }) { idx, ep ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    selected = if (idx in selected) selected - idx else selected + idx
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = idx in selected,
-                                onCheckedChange = { on ->
-                                    selected = if (on) selected + idx else selected - idx
-                                },
-                            )
-                            Text(
-                                ep.title.ifBlank { "第 ${ep.ep} 集" },
-                                color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+        }
+        if (eps.isEmpty()) {
+            Text("暂无可下载集数", color = c.secondary, fontSize = 14.sp)
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = listState) {
+                itemsIndexed(eps, key = { _, e -> "${e.vid}#${e.ep}" }) { idx, ep ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable {
+                                selected = if (idx in selected) selected - idx else selected + idx
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = idx in selected,
+                            onCheckedChange = { on ->
+                                selected = if (on) selected + idx else selected - idx
+                            },
+                        )
+                        Text(
+                            ep.title.ifBlank { "第 ${ep.ep} 集" },
+                            color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    GlassTextButton("取消", color = c.secondary, onClick = onDismiss)
-                    GlassTextButton(
-                        "下载所选（${selected.size} 集）",
-                        enabled = selected.isNotEmpty(),
-                    ) { onConfirm(eps.filterIndexed { i, _ -> i in selected }) }
-                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GlassTextButton("取消", color = c.secondary, onClick = onDismiss)
+                GlassTextButton(
+                    "下载所选（${selected.size} 集）",
+                    enabled = selected.isNotEmpty(),
+                ) { onConfirm(eps.filterIndexed { i, _ -> i in selected }) }
             }
         }
     }

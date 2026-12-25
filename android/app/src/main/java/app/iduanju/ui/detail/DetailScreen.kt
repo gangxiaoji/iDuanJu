@@ -79,6 +79,8 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.data.HomeFolderPlaybackOrigin
+import app.iduanju.data.VideoDownloadState
+import app.iduanju.data.VideoDownloadTask
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.switchedSourceProgress
 import androidx.media3.common.MediaItem
@@ -335,21 +337,33 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
-    val seriesDownloadTasks = downloadTasks.filter { it.sid == activeSid }
+    // 本剧任务（观众口径：同源同剧名合并、跨季/跨 vid 也算同一部剧），锁定成人文件夹不可见。
+    val detailVisibleDownloads = app.iduanju.ui.downloads.visibleDownloadTasks(
+        downloadTasks, ia.cms.adultUnlocked,
+        ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet(),
+    )
+    val currentSeriesKey = app.iduanju.ui.downloads.downloadSeriesKeyForSid(
+        detailVisibleDownloads, activeSid, d?.title.orEmpty(),
+    )
+    val seriesDownloadTasks = app.iduanju.ui.downloads.tasksForSeriesKey(detailVisibleDownloads, currentSeriesKey)
+    // 点下载只打开选集弹窗（已有任务时弹窗里也有「查看本剧下载」）；创建任务后留在详情页，
+    // 靠常驻的本剧下载入口进剧内页，不自动跳走（老板 21:45 纠正口径）。
     val openDownloads: () -> Unit = {
         when {
             live -> GlassToast.show("直播内容不支持下载")
             eps.isEmpty() -> GlassToast.show("暂无可下载集数")
-            // Already downloading/downloaded for this series: jump straight to its
-            // group in Download Management instead of the episode sheet.
-            seriesDownloadTasks.isNotEmpty() -> navigate(app.iduanju.ui.Routes.downloads(activeSid))
             else -> downloadOpen = true
         }
     }
-    // Returning from the filtered Downloads view via "下载更多集数" reopens the sheet.
-    LaunchedEffect(activeSid, eps.isNotEmpty()) {
-        if (app.iduanju.ui.downloads.DownloadSheetRequest.sid == activeSid && eps.isNotEmpty() && !live) {
-            app.iduanju.ui.downloads.DownloadSheetRequest.sid = null
+    val openThisSeriesDownloads: () -> Unit = {
+        navigate(app.iduanju.ui.Routes.downloadSeries(currentSeriesKey, startEp))
+    }
+    // 从剧内页点「下载更多集数」返回后自动重开选集弹窗。
+    LaunchedEffect(activeSid, currentSeriesKey, eps.isNotEmpty()) {
+        val req = app.iduanju.ui.downloads.DownloadSheetRequest
+        if ((req.sid == activeSid || req.seriesKey == currentSeriesKey) && eps.isNotEmpty() && !live) {
+            req.sid = null
+            req.seriesKey = null
             downloadOpen = true
         }
     }
@@ -496,6 +510,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
                                     onDownload = openDownloads,
+                                    downloadEntry = {
+                                        DetailDownloadEntry(seriesDownloadTasks, startEp) { openThisSeriesDownloads() }
+                                    },
                                     showActions = false,
                                     nestedLoadingMore = nestedLoadingMore,
                                     nestedLoadError = nestedLoadError,
@@ -536,6 +553,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             horizontalPadding = 24.dp,
                         )
                         if (!pipOnly) {
+                        DetailDownloadEntry(seriesDownloadTasks, startEp, horizontalPadding = 24.dp) { openThisSeriesDownloads() }
                         DetailTagsRow(dd, inset = 24.dp)
                         DetailActorsRow(dd, activeSid, inset = 24.dp)
                         if (dd.relatedSeries.size > 1) {
@@ -637,6 +655,9 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 canSwitchSource = canSwitchSource,
                                 onSwitchSource = { switchSourceOpen = true },
                                 onDownload = openDownloads,
+                                downloadEntry = {
+                                    DetailDownloadEntry(seriesDownloadTasks, startEp) { openThisSeriesDownloads() }
+                                },
                                 nestedLoadingMore = nestedLoadingMore,
                                 nestedLoadError = nestedLoadError,
                                 onLoadMoreNested = loadMoreNested,
@@ -811,21 +832,18 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                     val targetOrigin = activeHomeFolderOrigin
                     val targetLive = live
                     val targetPrefer = lib.preferredQuality(activeSid)
-                    val beforeCount = app.iduanju.data.VideoDownloadStore.snapshot().count { it.sid == targetSid }
                     detailScope.launch {
                         val msg = app.iduanju.ui.player.VideoDownloads.enqueueEpisodes(
                             ctx, targetSid, targetTitle, targetCover, selected, targetOrigin, targetLive, targetPrefer,
                         )
+                        // 留在详情页只提示；常驻入口随任务状态出现，点它才进剧内页。
                         GlassToast.show(msg, long = true)
-                        // Newly created tasks: jump straight to this series' download group.
-                        val afterCount = app.iduanju.data.VideoDownloadStore.snapshot().count { it.sid == targetSid }
-                        if (afterCount > beforeCount) navigate(app.iduanju.ui.Routes.downloads(targetSid))
                     }
                 },
                 existingCount = seriesDownloadTasks.size,
                 onViewDownloads = {
                     downloadOpen = false
-                    navigate(app.iduanju.ui.Routes.downloads(activeSid))
+                    openThisSeriesDownloads()
                 },
             )
         }
@@ -1759,6 +1777,61 @@ private fun DetailActorsRow(d: HGSeriesDetail, sid: String, inset: Dp = 20.dp) {
     }
 }
 
+/**
+ * 详情页常驻的本剧下载入口：有下载中/已完成的集数时才出现
+ * （如「下载中 2 集 · 已完成 1 集」，当前集带进度）。点整行进本剧下载内页；
+ * 从内页返回后入口仍在，可再次点入，不必绕到 我的 → 下载管理。
+ */
+@Composable
+internal fun DetailDownloadEntry(
+    tasks: List<VideoDownloadTask>,
+    currentEp: Int,
+    horizontalPadding: Dp = 20.dp,
+    onClick: () -> Unit,
+) {
+    if (tasks.isEmpty()) return
+    val c = IdjThemeColors
+    val activeCount = tasks.count { it.state != VideoDownloadState.COMPLETED }
+    val completedCount = tasks.count { it.state == VideoDownloadState.COMPLETED }
+    val currentText = tasks.firstOrNull { it.ep == currentEp }?.let { t ->
+        when (t.state) {
+            VideoDownloadState.COMPLETED -> "本集已下载"
+            VideoDownloadState.DOWNLOADING -> when {
+                t.total > 0 -> "本集下载中 ${(t.progress * 100).toInt()}%"
+                t.kind == "hls" && t.segmentsTotal > 0 ->
+                    "本集下载中 ${(t.segmentsDone * 100 / t.segmentsTotal)}%"
+                else -> "本集下载中"
+            }
+            VideoDownloadState.QUEUED -> "本集等待下载"
+            VideoDownloadState.PAUSED -> "本集已暂停"
+            VideoDownloadState.FAILED -> "本集下载失败"
+        }
+    }
+    val summary = listOfNotNull(
+        currentText,
+        "下载中 $activeCount 集",
+        "已完成 $completedCount 集",
+    ).joinToString(" · ")
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 6.dp)
+            .dsCard(16.dp).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("本剧下载", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(Modifier.height(2.dp))
+            Text(summary, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("查看", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
+            tint = c.secondary, modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+
 @Composable
 private fun DetailBody(
     d: HGSeriesDetail,
@@ -1778,6 +1851,7 @@ private fun DetailBody(
     canSwitchSource: Boolean = false,
     onSwitchSource: () -> Unit = {},
     onDownload: () -> Unit = {},
+    downloadEntry: @Composable () -> Unit = {},
     nestedLoadingMore: Boolean = false,
     nestedLoadError: String? = null,
     onLoadMoreNested: () -> Unit = {},
@@ -1806,6 +1880,8 @@ private fun DetailBody(
             DownloadButton(48.dp) { onDownload() }
         }
     }
+
+    downloadEntry()
 
     // Unified info block: restrained tag line + actor chips + cleanly folding synopsis (no Pill Soup!)
     DetailTagsRow(d, inset = 20.dp)

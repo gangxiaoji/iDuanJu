@@ -36,16 +36,65 @@ class DownloadGroupingTest {
     )
 
     @Test fun sameSeriesIsOneGroupEpisodesAscending() {
+        // Real tasks carry a per-episode vid: the old sid+vid key split these.
         val tasks = listOf(
-            task("a3", "s1", "v1", 3, VideoDownloadState.COMPLETED),
-            task("a1", "s1", "v1", 1, VideoDownloadState.COMPLETED),
-            task("a2", "s1", "v1", 2, VideoDownloadState.COMPLETED),
+            task("a3", "s1", "v3", 3, VideoDownloadState.COMPLETED, title = "同名剧"),
+            task("a1", "s1", "v1", 1, VideoDownloadState.COMPLETED, title = "同名剧"),
+            task("a2", "s1", "v2", 2, VideoDownloadState.COMPLETED, title = "同名剧"),
         )
         val groups = groupDownloadTasks(tasks)
         assertEquals(1, groups.size)
         assertEquals(listOf(1, 2, 3), groups[0].tasks.map { it.ep })
         assertFalse(groups[0].active)
         assertEquals(3, groups[0].completedCount)
+        assertEquals(0, groups[0].activeCount)
+    }
+
+    @Test fun bossScreenshotShapeMergesToOneRowWithCounts() {
+        // 21:45 screenshot shape: same title/cover, ep2 inserted before ep1,
+        // each episode with its own vid, both waiting. 1.1.4 showed two
+        // headers ("已完成 0/1 集") for this; it must be one row, 2 active.
+        val tasks = listOf(
+            task("w2", "wan-sid", "wan-v2", 2, VideoDownloadState.QUEUED,
+                title = "万妖图录传第十六季", cover = "wan-cover", updatedAt = 2),
+            task("w1", "wan-sid", "wan-v1", 1, VideoDownloadState.QUEUED,
+                title = "万妖图录传第十六季", cover = "wan-cover", updatedAt = 1),
+        )
+        val groups = groupDownloadTasks(tasks)
+        assertEquals(1, groups.size)
+        assertEquals(listOf(1, 2), groups[0].tasks.map { it.ep })
+        assertEquals(2, groups[0].activeCount)
+        assertEquals(0, groups[0].completedCount)
+        assertEquals("万妖图录传第十六季", groups[0].title)
+    }
+
+
+    @Test fun seasonSidsOfSameDramaMergeAcrossVids() {
+        // Different season entries (different sid + vid) of the same drama on
+        // the same source are one viewer-visible series (history merge rule).
+        val tasks = listOf(
+            task("s16e2", "hg:1002", "v-b", 2, VideoDownloadState.DOWNLOADING,
+                title = "万妖图录传第十六季", downloaded = 10, total = 100, updatedAt = 30),
+            task("s15e9", "hg:1001", "v-a", 9, VideoDownloadState.COMPLETED,
+                title = "万妖图录传第十五季", downloaded = 100, total = 100, updatedAt = 20),
+            task("s16e1", "hg:1002", "v-c", 1, VideoDownloadState.COMPLETED,
+                title = "万妖图录传第十六季", downloaded = 100, total = 100, updatedAt = 10),
+        )
+        val groups = groupDownloadTasks(tasks)
+        assertEquals(1, groups.size)
+        assertEquals(1, groups[0].activeCount)
+        assertEquals(2, groups[0].completedCount)
+        assertEquals("hg:1002", groups[0].sid) // newest relevant sid is the representative
+        // inner page order is episode ascending across the merged row
+        assertEquals(listOf(1, 2, 9), groups[0].tasks.map { it.ep })
+    }
+
+    @Test fun sameTitleDifferentSourceStaysSeparate() {
+        val tasks = listOf(
+            task("p1", "plugin:alpha:1", "v", 1, VideoDownloadState.COMPLETED, title = "同名剧"),
+            task("c1", "cms:site1:1", "v", 1, VideoDownloadState.COMPLETED, title = "同名剧"),
+        )
+        assertEquals(2, groupDownloadTasks(tasks).size)
     }
 
     @Test fun activeGroupsFirstCompletedAfterNewestFirstInsideSection() {
@@ -63,10 +112,10 @@ class DownloadGroupingTest {
 
     @Test fun mixedSeriesStaysOneGroupInFrontSection() {
         val tasks = listOf(
-            task("m1", "mix", "v", 1, VideoDownloadState.COMPLETED, downloaded = 100, total = 100),
-            task("m2", "mix", "v", 2, VideoDownloadState.DOWNLOADING, downloaded = 50, total = 200),
-            task("m3", "mix", "v", 3, VideoDownloadState.QUEUED),
-            task("c1", "clean", "v", 1, VideoDownloadState.COMPLETED),
+            task("m1", "mix", "v1", 1, VideoDownloadState.COMPLETED, title = "混合剧", downloaded = 100, total = 100),
+            task("m2", "mix", "v2", 2, VideoDownloadState.DOWNLOADING, title = "混合剧", downloaded = 50, total = 200),
+            task("m3", "mix", "v3", 3, VideoDownloadState.QUEUED, title = "混合剧"),
+            task("c1", "clean", "v", 1, VideoDownloadState.COMPLETED, title = "干净剧"),
         )
         val groups = groupDownloadTasks(tasks)
         assertEquals(2, groups.size)
@@ -74,6 +123,7 @@ class DownloadGroupingTest {
         assertEquals(1, groups.count { it.sid == "mix" })
         assertTrue(groups[0].active)
         assertEquals(1, groups[0].completedCount)
+        assertEquals(2, groups[0].activeCount)
         assertEquals(3, groups[0].totalCount)
         // active progress over unfinished byte-sized tasks only: 50/200
         assertEquals(0.25f, groups[0].activeProgress!!, 0.001f)
@@ -90,20 +140,13 @@ class DownloadGroupingTest {
 
     @Test fun failedCountsAsUnfinishedAndSummarizes() {
         val tasks = listOf(
-            task("f1", "fail-series", "v", 1, VideoDownloadState.FAILED),
-            task("f2", "fail-series", "v", 2, VideoDownloadState.COMPLETED),
+            task("f1", "fail-series", "v1", 1, VideoDownloadState.FAILED, title = "失败剧"),
+            task("f2", "fail-series", "v2", 2, VideoDownloadState.COMPLETED, title = "失败剧"),
         )
         val group = groupDownloadTasks(tasks).single()
         assertTrue(group.active)
         assertEquals(1, group.failedCount)
-    }
-
-    @Test fun differentVidSameSidAreSeparateGroups() {
-        val tasks = listOf(
-            task("s1e1", "same-sid", "season-a", 1, VideoDownloadState.COMPLETED),
-            task("s2e1", "same-sid", "season-b", 1, VideoDownloadState.COMPLETED),
-        )
-        assertEquals(2, groupDownloadTasks(tasks).size)
+        assertEquals(1, group.activeCount)
     }
 
     @Test fun lockedAdultTasksAreInvisibleAndNeverFormGroups() {
@@ -124,23 +167,38 @@ class DownloadGroupingTest {
         assertEquals(4, unlocked.size)
     }
 
-    @Test fun tasksForSeriesMatchesDetailJumpTarget() {
+    @Test fun tasksForSeriesKeyMatchesDetailAndPlayerTargets() {
         val tasks = listOf(
-            task("t1", "target", "v1", 1, VideoDownloadState.COMPLETED),
-            task("t2", "target", "v2", 1, VideoDownloadState.DOWNLOADING),
-            task("o1", "other", "v1", 1, VideoDownloadState.COMPLETED),
+            task("t1", "hg:2001", "v1", 1, VideoDownloadState.COMPLETED, title = "目标剧第一季"),
+            task("t2", "hg:2002", "v2", 1, VideoDownloadState.DOWNLOADING, title = "目标剧第二季"),
+            task("o1", "other", "v1", 1, VideoDownloadState.COMPLETED, title = "别的剧"),
         )
-        assertEquals(listOf("t1", "t2"), tasksForSeries(tasks, "target").map { it.id })
-        assertTrue(tasksForSeries(tasks, "missing").isEmpty())
+        // Detail/player jump target is computed from the current sid+title…
+        val key = downloadSeriesKeyForSid(tasks, "hg:2002", "目标剧第二季")
+        assertEquals(listOf("t1", "t2"), tasksForSeriesKey(tasks, key).map { it.id })
+        // …and from a bare sid alone (task titles still carry the merge).
+        val bareKey = downloadSeriesKeyForSid(tasks, "hg:2001")
+        assertEquals(key, bareKey)
+        assertTrue(tasksForSeriesKey(tasks, "sid\u0000missing").isEmpty())
+        // The outer row for this key holds exactly those tasks.
+        val row = groupDownloadTasks(tasks).single { it.key == key }
+        assertEquals(listOf("t1", "t2"), row.tasks.map { it.id })
+        assertEquals(1, row.activeCount)
+        assertEquals(1, row.completedCount)
     }
 
-    @Test fun headerFieldsComeFromFirstNonBlankTask() {
+    @Test fun headerFieldsComeFromNewestNonBlankTask() {
         val tasks = listOf(
-            task("b1", "s", "v", 2, VideoDownloadState.COMPLETED, title = "", cover = ""),
-            task("b2", "s", "v", 1, VideoDownloadState.COMPLETED, title = "真标题", cover = "real-cover"),
+            task("b1", "s", "v2", 2, VideoDownloadState.COMPLETED, title = "", cover = "", updatedAt = 99),
+            task("b2", "s", "v1", 1, VideoDownloadState.COMPLETED, title = "真标题", cover = "real-cover", updatedAt = 1),
         )
         val group = groupDownloadTasks(tasks).single()
         assertEquals("真标题", group.title)
         assertEquals("real-cover", group.cover)
+        // The blank-title task joins the titled sibling's group everywhere the
+        // key is recomputed (outer list, inner page, detail/player targets).
+        assertEquals(listOf("b2", "b1"), group.tasks.map { it.id })
+        assertEquals(group.key, downloadSeriesKeyForSid(tasks, "s"))
+        assertEquals(listOf("b2", "b1"), tasksForSeriesKey(tasks, group.key).map { it.id })
     }
 }

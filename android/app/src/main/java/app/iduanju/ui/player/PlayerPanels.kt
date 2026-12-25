@@ -97,21 +97,31 @@ internal fun BoxScope.PanelHost(
     val panelScope = rememberCoroutineScope()
     val navigate = app.iduanju.ui.LocalNavigate.current
     LaunchedEffect(Unit) { app.iduanju.data.VideoDownloadStore.init(panelCtx) }
-    val downloadTasks by app.iduanju.data.VideoDownloadStore.tasks.collectAsState()
+    val allDownloadTasks by app.iduanju.data.VideoDownloadStore.tasks.collectAsState()
+    // 锁定成人文件夹的任务在播放器里也不可见、不泄漏到内页。
+    val panelIa = app.iduanju.IdjApp.instance
+    val downloadTasks = app.iduanju.ui.downloads.visibleDownloadTasks(
+        allDownloadTasks, panelIa.cms.adultUnlocked,
+        panelIa.settings.homeFolders.filter { it.adult }.map { it.id }.toSet(),
+    )
     val currentEp = session.episode
     val episodeDownloaded = currentEp != null &&
         downloadTasks.any { it.sid == session.seriesId && it.ep == currentEp.ep }
     fun epDownloadExists(ep: app.iduanju.core.hongguo.HGEpisode): Boolean =
-        app.iduanju.data.VideoDownloadStore.snapshot().any { it.sid == session.seriesId && it.ep == ep.ep }
+        downloadTasks.any { it.sid == session.seriesId && it.ep == ep.ep }
     val onDownloadEpisode: () -> Unit = {
         val ep = session.episode
         when {
             session.live -> session.hint = "直播内容不支持下载"
             ep == null -> session.hint = "暂无可下载的集数"
-            // This episode is already in the download list: jump to its group.
+            // This episode is already in the download list: open this drama's
+            // download page located on the episode being watched.
             epDownloadExists(ep) -> {
                 ui.panel = null
-                navigate(app.iduanju.ui.Routes.downloads(session.seriesId))
+                val key = app.iduanju.ui.downloads.downloadSeriesKeyForSid(
+                    downloadTasks, session.seriesId, session.detail?.title.orEmpty(),
+                )
+                navigate(app.iduanju.ui.Routes.downloadSeries(key, ep.ep))
             }
             else -> {
                 val targetEp = ep
