@@ -50,14 +50,40 @@ fun downloadSeriesKeyForSid(
     titleHint: String = "",
 ): String {
     val title = titleHint.takeIf { it.isNotBlank() }
-        ?: tasks.firstOrNull { it.sid == sid && it.title.isNotBlank() }?.title.orEmpty()
+        ?: effectiveTitlesBySid(tasks)[sid].orEmpty()
     return downloadSeriesKey(sid, title)
 }
 
+/**
+ * Newest non-blank title stored for each exact sid. A task whose own title is
+ * blank (older/partial records) must still join the group of its titled
+ * siblings on the same sid instead of falling back to the sid-only key while
+ * they use the series key — that split is what failed
+ * headerFieldsComeFromNewestNonBlankTask.
+ */
+private fun effectiveTitlesBySid(tasks: List<VideoDownloadTask>): Map<String, String> =
+    tasks.filter { it.title.isNotBlank() }
+        .groupBy { it.sid }
+        .mapValues { (_, list) ->
+            list.sortedWith(
+                compareByDescending<VideoDownloadTask> { it.updatedAt }
+                    .thenByDescending { it.createdAt }
+                    .thenByDescending { it.id },
+            ).first().title
+        }
+
+/** Series key for one task, borrowing its sid's effective title when its own is blank. */
+private fun taskSeriesKey(task: VideoDownloadTask, effectiveTitlesBySid: Map<String, String>): String {
+    val title = task.title.takeIf { it.isNotBlank() } ?: effectiveTitlesBySid[task.sid].orEmpty()
+    return downloadSeriesKey(task.sid, title)
+}
+
 /** All tasks of one viewer-visible series, episodes ascending. */
-fun tasksForSeriesKey(tasks: List<VideoDownloadTask>, seriesKey: String): List<VideoDownloadTask> =
-    tasks.filter { downloadSeriesKey(it.sid, it.title) == seriesKey }
+fun tasksForSeriesKey(tasks: List<VideoDownloadTask>, seriesKey: String): List<VideoDownloadTask> {
+    val effectiveTitles = effectiveTitlesBySid(tasks)
+    return tasks.filter { taskSeriesKey(it, effectiveTitles) == seriesKey }
         .sortedWith(compareBy<VideoDownloadTask> { it.ep }.thenBy { it.createdAt }.thenBy { it.id })
+}
 
 data class DownloadSeriesGroup(
     val key: String,
@@ -111,7 +137,8 @@ data class DownloadSeriesGroup(
  * the front section, and different vid/season sids of the same drama merge.
  */
 fun groupDownloadTasks(tasks: List<VideoDownloadTask>): List<DownloadSeriesGroup> {
-    val bySeries = tasks.groupBy { downloadSeriesKey(it.sid, it.title) }
+    val effectiveTitles = effectiveTitlesBySid(tasks)
+    val bySeries = tasks.groupBy { taskSeriesKey(it, effectiveTitles) }
     val groups = bySeries.map { (key, list) ->
         val ordered = list.sortedWith(
             compareBy<VideoDownloadTask> { it.ep }.thenBy { it.createdAt }.thenBy { it.id },

@@ -195,5 +195,10 @@ class DownloadGroupingTest {
         val group = groupDownloadTasks(tasks).single()
         assertEquals("真标题", group.title)
         assertEquals("real-cover", group.cover)
+        // The blank-title task joins the titled sibling's group everywhere the
+        // key is recomputed (outer list, inner page, detail/player targets).
+        assertEquals(listOf("b2", "b1"), group.tasks.map { it.id })
+        assertEquals(group.key, downloadSeriesKeyForSid(tasks, "s"))
+        assertEquals(listOf("b2", "b1"), tasksForSeriesKey(tasks, group.key).map { it.id })
     }
 }
