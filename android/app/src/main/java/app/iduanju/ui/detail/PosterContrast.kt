@@ -8,9 +8,11 @@ import kotlin.math.roundToInt
  * bottom-band colour instead of a fixed white/black scrim. The sampled
  * colour is normalised to a zone colour pushed to a luminance extreme
  * (very dark -> white text, very light -> dark ink) by blending toward
- * black/white while keeping the poster hue, so zone -> page-ground stays
- * continuous in both themes and every chosen text colour clears contrast
- * against the zone it sits on. Pure ARGB logic, unit-tested. */
+ * black/white while keeping the poster hue, so every chosen foreground
+ * colour (title/meta/badge/stats chips on the poster) clears contrast
+ * against the zone it sits on, light and dark posters alike. There is no
+ * whole-page wash: below the hero the page ground stays plain. Pure ARGB
+ * logic, unit-tested. */
 data class PosterTextPalette(
     val zoneArgb: Int,
     val titleArgb: Int,
@@ -19,8 +21,6 @@ data class PosterTextPalette(
     val chipLabelArgb: Int,
     val chipValueArgb: Int,
     val chipRatingArgb: Int,
-    val extensionArgb: Int,
-    val extensionSoftArgb: Int,
     val darkTextOnZone: Boolean,
     val sampledArgb: Int?,
 )
@@ -33,18 +33,6 @@ object PosterContrast {
 
     private const val DARK_ZONE_MAX_LUMINANCE = 0.10f
     private const val DARK_TEXT_SAMPLE_MIN_LUMINANCE = 0.28f
-    // Extension wash below the poster (boss 2026-12-25 follow-up on 1.0.89,
-    // strengthened on 1.0.90 phone recheck "still the same"): a light-pink
-    // poster sampled at its own white bottom fade normalises to near-white,
-    // so the extension now starts from a saturation-boosted sample and sits
-    // in a clearly tinted luminance band, and the soft step only mixes 18%
-    // toward the page ground. It must read as poster colour on the phone,
-    // not as another shade of white.
-    private const val LIGHT_EXTENSION_MIN_LUMINANCE = 0.38f
-    private const val LIGHT_EXTENSION_MAX_LUMINANCE = 0.52f
-    private const val DARK_EXTENSION_MIN_LUMINANCE = 0.10f
-    private const val DARK_EXTENSION_MAX_LUMINANCE = 0.20f
-    private const val EXTENSION_SOFT_MIX = 0.18f
     // Zone under the title/meta in light theme: tinted but still light enough
     // for ink text (contrast >10), instead of the old >=0.82 near-white zone.
     private const val LIGHT_ZONE_MIN_LUMINANCE_BAND = 0.60f
@@ -79,51 +67,6 @@ object PosterContrast {
     }
 
     fun mix(a: Int, b: Int, fraction: Float): Int = blendToward(a, b, fraction)
-
-    /** Whole-page detail wash stops (fraction -> ARGB): the sampled immersive
-     * colour stays clearly present behind the upper page, then melts smoothly
-     * into the page ground toward the bottom -- visible tint without the
-     * abrupt rectangle edge 1.0.92 drew, and strong enough at the bottom
-     * quarter to still read as poster colour (the 1.0.89-1.0.91 "still
-     * white" failure was mixes at 62%/85% over a near-white zone). Fractions
-     * are mix strengths toward the ground: 35% at the top, 60% mid-page,
-     * 85% near the bottom, exact ground at the end. */
-    /** Absolute content length (dp) over which the whole-page wash melts
-     * from poster colour into the page ground. The wash is anchored to the
-     * scrolling content (not the viewport), so the synopsis/buttons/tags/
-     * episode rows keep a continuous, slowly weakening tint with no seam
-     * wherever the scroll position happens to be. */
-    const val WASH_LENGTH_DP: Float = 1800f
-
-    private val WASH_MIXES: List<Pair<Float, Float>> = listOf(
-        0f to 0.25f,
-        0.22f to 0.40f,
-        0.42f to 0.55f,
-        0.62f to 0.68f,
-        0.80f to 0.80f,
-        0.92f to 0.90f,
-        1f to 1f,
-    )
-
-    fun wholePageWashStops(extensionArgb: Int, pageBgArgb: Int): List<Pair<Float, Int>> =
-        WASH_MIXES.map { (fraction, mixAmount) -> fraction to mix(extensionArgb, pageBgArgb, mixAmount) }
-
-    /** Exact wash colour at [fraction] of the wash length, interpolated
-     * between stops. The poster-hero melt ends on this colour at the hero
-     * box bottom, so hero and body below share one continuous gradient. */
-    fun washColorAt(extensionArgb: Int, pageBgArgb: Int, fraction: Float): Int {
-        val f = fraction.coerceIn(0f, 1f)
-        val stops = wholePageWashStops(extensionArgb, pageBgArgb)
-        for (i in 0 until stops.lastIndex) {
-            val (f0, c0) = stops[i]
-            val (f1, c1) = stops[i + 1]
-            if (f in f0..f1) {
-                val t = if (f1 > f0) ((f - f0) / (f1 - f0)).coerceIn(0f, 1f) else 0f
-                return mix(c0, c1, t)
-            }
-        }
-        return pageBgArgb
-    }
 
     /** Keep [fg] if it already clears [minRatio] vs [bg]; else blend it toward
      * white (when lighter than bg) or black (darker) in 5% steps until it does. */
@@ -278,8 +221,6 @@ object PosterContrast {
                 chipLabelArgb = pageTextArgb,
                 chipValueArgb = pageTextArgb,
                 chipRatingArgb = ensureContrast(warmArgb, zone, 4.5f),
-                extensionArgb = zone,
-                extensionSoftArgb = zone,
                 darkTextOnZone = luminance(zone) >= 0.5f,
                 sampledArgb = null,
             )
@@ -298,12 +239,6 @@ object PosterContrast {
         } else {
             WHITE
         }
-        val extension = if (darkText) {
-            adjustToLuminanceRange(themed, LIGHT_EXTENSION_MIN_LUMINANCE, LIGHT_EXTENSION_MAX_LUMINANCE)
-        } else {
-            adjustToLuminanceRange(themed, DARK_EXTENSION_MIN_LUMINANCE, DARK_EXTENSION_MAX_LUMINANCE)
-        }
-        val extensionSoft = mix(extension, pageBgArgb, EXTENSION_SOFT_MIX)
         return PosterTextPalette(
             zoneArgb = zone,
             titleArgb = title,
@@ -312,8 +247,6 @@ object PosterContrast {
             chipLabelArgb = title,
             chipValueArgb = chipValue,
             chipRatingArgb = ensureContrast(warmArgb, zone, 4.5f),
-            extensionArgb = extension,
-            extensionSoftArgb = extensionSoft,
             darkTextOnZone = darkText,
             sampledArgb = sampled,
         )

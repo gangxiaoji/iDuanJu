@@ -104,6 +104,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -285,6 +286,18 @@ internal fun folderIconVector(icon: String, locked: Boolean): ImageVector = when
 /** A feed tells the home header whether it is scrolled; the header then pins (iOS `onScrolled`). */
 internal val LocalFeedScrolled = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
+/** Top inset a feed must leave for the overlay home header (0 on immersive poster feeds). */
+internal val LocalHomeTopInset = staticCompositionLocalOf { 0.dp }
+
+/** Full measured height of the overlay home header (status bar + header), for spacers when no hero shows. */
+internal val LocalHomeHeaderHeight = staticCompositionLocalOf { 0.dp }
+
+/** An immersive feed reports whether its big poster hero is currently at the top. */
+internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+
+/** True while the header sits over a poster: channel tabs switch to light foreground. */
+internal val LocalHomeHeaderLight = staticCompositionLocalOf { false }
+
 @Composable
 internal fun ReportScrolled(scrolled: () -> Boolean) {
     val report = LocalFeedScrolled.current
@@ -444,9 +457,72 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     Box(Modifier.fillMaxSize().background(c.bg)) {
         Box(Modifier.fillMaxSize()) { AmbientGlow(visible = !pinned) }
         val metrics = LocalLayoutMetrics.current
-        Column(Modifier.fillMaxSize().then(if (immersive) Modifier else Modifier.statusBarsPadding())) {
-            // header: compact single-row bar on Expanded tablets (72dp rail has top search), 2-row bar on compact/medium.
-            if (!immersive) Column(Modifier.dsPinned(pinned, haze).padding(top = 6.dp)) {
+        var headerHeightPx by remember { mutableIntStateOf(0) }
+        val headerHeightDp = with(LocalDensity.current) { headerHeightPx.toDp() }
+        val heroVisibleByPage = remember { mutableStateMapOf<String, Boolean>() }
+        val headerOnPoster by remember { derivedStateOf { !pinned && heroVisibleByPage[current.key] == true } }
+        // Pager layer behind the overlay header: immersive feeds start at the very top,
+        // so their big poster sits under the (transparent) search/channel header.
+            HorizontalPager(
+                pager,
+                Modifier.fillMaxSize()
+                    .then(if (GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier)
+                    .nestedScroll(feedScrollConnection),
+                userScrollEnabled = !immersive,
+                beyondViewportPageCount = 0,
+                key = { pages.getOrNull(it)?.key ?: it },
+            ) { index ->
+                val page = pages.getOrElse(index) { pages.first() }
+                val primaryKey = pages.firstOrNull { it.kind != HomePageKind.FEATURE }?.key
+                val isPrimary = page.key == primaryKey
+                val pageFolder = settings.homeFolders.firstOrNull { page.key in it.sourceKeys }
+                val origin = pageFolder?.let { app.iduanju.data.HomeFolderPlaybackOrigin(it.id, it.adult) }
+                val openFromPage: (String) -> Unit = { sid -> onOpenDetail(sid, origin) }
+                val playFromPage: (String) -> Unit = { sid -> onPlay(sid, origin) }
+                val report = remember(page.key) { { on: Boolean -> if ((scrolled[page.key] == true) != on) scrolled[page.key] = on } }
+                val heroReport = remember(page.key) { { on: Boolean -> if ((heroVisibleByPage[page.key] == true) != on) heroVisibleByPage[page.key] = on } }
+                val immersivePage = when (page.target) {
+                    is CMSSite -> true
+                    is PluginStore.Installed -> true
+                    HomeSource.hongguo -> true
+                    else -> false
+                }
+                val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
+                CompositionLocalProvider(
+                    LocalFeedScrolled provides report,
+                    LocalHomeTopInset provides effectiveTopInset,
+                    LocalHomeHeaderHeight provides headerHeightDp,
+                    LocalHomeHeroVisible provides heroReport,
+                ) {
+                    Box(Modifier.fillMaxSize().then(if (effectiveTopInset == 0.dp) Modifier else Modifier.padding(top = effectiveTopInset))) {
+                    when (val target = page.target) {
+                        "empty-plugins" -> HomePluginsEmptyPage()
+                        is CMSSite -> SiteFeedPage(target, openFromPage, isPrimary = isPrimary, homeFolder = pageFolder)
+                        is PluginStore.Installed -> PluginEditorialPage(target, isPrimary = isPrimary, onOpen = openFromPage, homeFolder = pageFolder)
+                        HomeSource.huangguo -> app.iduanju.huangguo.HuangguoFeedPage(openFromPage)
+                        HomeSource.manga -> app.iduanju.manga.MangaHomePage(onOpenManga)
+                        HomeSource.novel -> app.iduanju.novel.NovelScreen(onBack = {}, embedded = true, onFullScreenChange = { novelFullScreen = it })
+                        HomeSource.channels -> app.iduanju.tg.ChannelFeedPage(playFromPage)
+                        HomeSource.ai -> AiPage(openFromPage)
+                        else -> FeedPage(target as HomeSource, openFromPage, pageFolder)
+                    }
+                    }
+                }
+            }
+        if (!immersive) {
+            if (headerOnPoster) {
+                Box(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerHeightDp + 36.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent))),
+                )
+            }
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                CompositionLocalProvider(LocalHomeHeaderLight provides headerOnPoster) {
+                    Column(
+                        Modifier.fillMaxWidth().statusBarsPadding()
+                            .onSizeChanged { headerHeightPx = it.height }
+                            .dsPinned(pinned, haze).padding(top = 6.dp),
+                    ) {
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
                 var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -792,35 +868,6 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     onGoPlugins = { dismissOnboarding(); navGo("plugins") },
                     onGoBackup = { dismissOnboarding(); navGo("webdav") },
                 )
-            }
-            HorizontalPager(
-                pager,
-                Modifier.fillMaxSize()
-                    .then(if (GlassRenderSafety.canUseHazeBlur) Modifier.hazeSource(haze) else Modifier)
-                    .nestedScroll(feedScrollConnection),
-                userScrollEnabled = !immersive,
-                beyondViewportPageCount = 0,
-                key = { pages.getOrNull(it)?.key ?: it },
-            ) { index ->
-                val page = pages.getOrElse(index) { pages.first() }
-                val primaryKey = pages.firstOrNull { it.kind != HomePageKind.FEATURE }?.key
-                val isPrimary = page.key == primaryKey
-                val pageFolder = settings.homeFolders.firstOrNull { page.key in it.sourceKeys }
-                val origin = pageFolder?.let { app.iduanju.data.HomeFolderPlaybackOrigin(it.id, it.adult) }
-                val openFromPage: (String) -> Unit = { sid -> onOpenDetail(sid, origin) }
-                val playFromPage: (String) -> Unit = { sid -> onPlay(sid, origin) }
-                val report = remember(page.key) { { on: Boolean -> if ((scrolled[page.key] == true) != on) scrolled[page.key] = on } }
-                CompositionLocalProvider(LocalFeedScrolled provides report) {
-                    when (val target = page.target) {
-                        "empty-plugins" -> HomePluginsEmptyPage()
-                        is CMSSite -> SiteFeedPage(target, openFromPage, isPrimary = isPrimary, homeFolder = pageFolder)
-                        is PluginStore.Installed -> PluginEditorialPage(target, isPrimary = isPrimary, onOpen = openFromPage, homeFolder = pageFolder)
-                        HomeSource.huangguo -> app.iduanju.huangguo.HuangguoFeedPage(openFromPage)
-                        HomeSource.manga -> app.iduanju.manga.MangaHomePage(onOpenManga)
-                        HomeSource.novel -> app.iduanju.novel.NovelScreen(onBack = {}, embedded = true, onFullScreenChange = { novelFullScreen = it })
-                        HomeSource.channels -> app.iduanju.tg.ChannelFeedPage(playFromPage)
-                        HomeSource.ai -> AiPage(openFromPage)
-                        else -> FeedPage(target as HomeSource, openFromPage, pageFolder)
                     }
                 }
             }
