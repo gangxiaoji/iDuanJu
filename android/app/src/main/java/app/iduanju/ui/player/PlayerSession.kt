@@ -1451,7 +1451,7 @@ class PlayerSession internal constructor(
         if (d.isLive) {
             persistPlaybackProgress(
                 lib,
-                WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty()),
+                WatchProgress(seriesId, d.title.ifBlank { app.iduanju.data.Catalog.peekTitle(seriesId) }, d.cover.ifBlank { app.iduanju.data.Catalog.peekCover(seriesId) }, epIndex, ep.ep, 0.0, 0.0, now, ep.title, ep.page.orEmpty()),
                 origin,
                 HomeAdultAccess.state.unlocked,
                 folders = folders,
@@ -1463,7 +1463,7 @@ class PlayerSession internal constructor(
         val dur = runCatching { player.duration.coerceAtLeast(0L) }.getOrDefault(clock.dur)
         persistPlaybackProgress(
             lib,
-            WatchProgress(seriesId, d.title, d.cover, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now),
+            WatchProgress(seriesId, d.title.ifBlank { app.iduanju.data.Catalog.peekTitle(seriesId) }, d.cover.ifBlank { app.iduanju.data.Catalog.peekCover(seriesId) }, epIndex, ep.ep, pos / 1000.0, dur / 1000.0, now),
             origin,
             HomeAdultAccess.state.unlocked,
             folders = folders,

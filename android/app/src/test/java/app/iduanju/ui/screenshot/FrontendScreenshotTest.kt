@@ -955,6 +955,41 @@ class FrontendScreenshotTest {
         }
     }
 
+    // Boss 1.1.2 report: rows watched in a hidden folder whose plugin detail
+    // omitted cover were persisted with a blank cover, so after exit/re-enter
+    // and re-showing the folder the history thumb (and detail hero) was blank
+    // while playback still worked. The row must fall back to the peek cover.
+    @Test
+    fun libraryHistoryAdultCoverFallbackLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        val suffix = System.nanoTime().toString()
+        val pluginId = "shotadultcover-$suffix"
+        val folder = ia.settings.createFolder(
+            name = "隐藏封面 $suffix",
+            sourceKeys = listOf("plugin:$pluginId"),
+            adult = true,
+            confirmedSourceKeys = listOf("plugin:$pluginId"),
+        )
+        val sid = "shot-adult-cover-$suffix"
+        ia.library.record(
+            WatchProgress(
+                sid, "隐藏剧目乙", "", 0, 1, 30.0, 90.0,
+                System.currentTimeMillis() + 6000,
+                homeGroupId = folder.id, homeGroupAdult = true,
+            ),
+        )
+        Catalog.rememberPreview(sid, "隐藏剧目乙", pinkPoster())
+        tapAdultGate(5)
+        try {
+            capture("history-adult-cover-fallback-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                LibraryListScreen(kind = "history", onBack = {}, onOpenDetail = {})
+            }
+        } finally {
+            tapAdultGate(5)
+        }
+    }
+
     @Test
     fun libraryHistoryLockedHidesAdultLight() {
         seedShotData()
