@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -36,11 +38,13 @@ import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.core.hongguo.HGSeriesDetail
+import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.category.PosterCell
 import app.iduanju.ui.components.LayoutMetrics
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
+import app.iduanju.ui.detail.DetailScreen
 import app.iduanju.ui.home.ContinueRow
 import app.iduanju.ui.home.PosterHero
 import app.iduanju.ui.home.BoardCache
@@ -213,7 +217,7 @@ class FrontendScreenshotTest {
      * assertion so a timeout names the underlying cause instead of a bare
      * "no frame".
      */
-    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = dark) {
@@ -243,6 +247,7 @@ class FrontendScreenshotTest {
         var latest: Bitmap? = null
         var lastError: String? = null
         var ready = false
+        var swipesLeft = scrollUpSwipes
         var prevSignature: List<Int>? = null
         var stablePolls = 0
         val deadline = System.currentTimeMillis() + 30_000
@@ -287,7 +292,22 @@ class FrontendScreenshotTest {
                     if (signature == prevSignature) stablePolls++ else { stablePolls = 0; prevSignature = signature }
                     latest?.recycle()
                     latest = candidate
-                    if (stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
+                    if (stablePolls >= 3 && diff > 30 && swipesLeft > 0) {
+                        // Scrolled-state scene: dispatch one synthetic upward
+                        // swipe on the compose host, then keep polling until
+                        // the scrolled frame itself settles.
+                        val w = view.width.toFloat()
+                        val h = view.height.toFloat()
+                        val downT = SystemClock.uptimeMillis()
+                        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, w / 2f, h * 0.78f, 0))
+                        for (step in 1..12) {
+                            view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, w / 2f, h * 0.78f - step * h * 0.035f, 0))
+                        }
+                        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + 13 * 16L, MotionEvent.ACTION_UP, w / 2f, h * 0.78f - 12 * h * 0.035f, 0))
+                        swipesLeft--
+                        stablePolls = 0
+                        prevSignature = null
+                    } else if (stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
                 } else {
                     candidate.recycle()
                 }
@@ -573,22 +593,78 @@ class FrontendScreenshotTest {
         }
     }
 
+    // Scrolled home (boss 11:12/11:18): swipe the real HomeScreen feed up so
+    // the header pins; the pinned band must cover the status strip and melt
+    // below the header instead of straddling the poster remnant.
+    @Test
+    fun homeScrolledPageLight() {
+        seedShotData()
+        capture("home-scrolled-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, scrollUpSwipes = 2) {
+            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+        }
+    }
+
+    @Test
+    fun homeScrolledPageDark() {
+        seedShotData()
+        capture("home-scrolled-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0, scrollUpSwipes = 2) {
+            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+        }
+    }
+
+    // Real DetailScreen over the built-in DEBUG sample (ui-detail-full):
+    // poster hero (cover seeded through Catalog preview cache, exactly as a
+    // list tap would), title/stats on the poster foot, DetailBody below with
+    // tags, actors entry, season row, episode section and cast shelf.
+    @Test
+    fun detailFullPageSampleLight() {
+        Catalog.rememberPreview("ui-detail-full", "本地界面测试", pinkPoster())
+        capture("detail-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            DetailScreen(seriesId = "ui-detail-full", onBack = {})
+        }
+    }
+
+    @Test
+    fun detailFullPageSampleLightScrolled() {
+        Catalog.rememberPreview("ui-detail-full", "本地界面测试", pinkPoster())
+        capture("detail-full-scrolled-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 3) {
+            DetailScreen(seriesId = "ui-detail-full", onBack = {})
+        }
+    }
+
+    @Test
+    fun detailFullPageSampleDarkScrolled() {
+        Catalog.rememberPreview("ui-detail-full", "本地界面测试", earthPoster())
+        capture("detail-full-scrolled-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), scrollUpSwipes = 3) {
+            DetailScreen(seriesId = "ui-detail-full", onBack = {})
+        }
+    }
+
+    // Selector shot data mirrors the boss phone (A2219505): the current
+    // group (duanju) is NOT first -- yingshi is. Opening the sheet must
+    // land on the current group, chip highlighted and scrolled into view.
+    private fun selectorShotEntries(): List<HomeTopEntry> {
+        val plugin = IdjApp.instance.plugins.plugins.first { it.id == "shotplugin" }
+        fun src(key: String, label: String) = HomePageRef(key, label, plugin, HomePageKind.PLUGIN)
+        fun folder(id: String, name: String, members: List<HomePageRef>) =
+            HomeTopEntry.Folder(HomeFolder(id = id, name = name, sourceKeys = members.map { it.key }), members)
+        return listOf(
+            folder("shot-folder-yingshi", "影视", listOf(src("icetv", "IceTV"), src("bilibili", "哔哩哔哩"), src("hanxiaoquan", "韩小圈"), src("nangua", "南瓜影视"))),
+            folder("shot-folder-duanju", "短剧", listOf(src("shotplugin", "wabi红果"), src("duoduo", "多多红果"), src("duanjuheji", "短剧合集"), src("xifan", "喜番短剧"), src("hongguo2", "红果短剧"), src("huolong", "火龙漫剧"))),
+            folder("shot-folder-manju", "漫剧", listOf(src("manju1", "快看漫剧"))),
+            folder("shot-folder-jilu", "纪录片", listOf(src("jilu1", "纪录片源"))),
+            folder("shot-folder-shaoer", "少儿动画", listOf(src("shaoer1", "少儿源"))),
+            folder("shot-folder-tiyu", "体育赛事", listOf(src("tiyu1", "体育源"))),
+        )
+    }
+
     @Test
     fun homeSelectorSheetLight() {
         seedShotData()
-        val plugin = IdjApp.instance.plugins.plugins.first { it.id == "shotplugin" }
-        val folder = HomeFolder(id = "shot-folder", name = "我的分组", sourceKeys = listOf("shotplugin"))
-        val entries = listOf(
-            HomeTopEntry.Source(HomePageRef("shotplugin", "wabi红果", plugin, HomePageKind.PLUGIN)),
-            HomeTopEntry.Folder(
-                folder,
-                listOf(HomePageRef("shotplugin", "wabi红果", plugin, HomePageKind.PLUGIN)),
-            ),
-            HomeTopEntry.Source(HomePageRef("hongguo-builtin", "红果内置", "hongguo", HomePageKind.BUILTIN)),
-        )
-        // GlassBottomSheet/ModalBottomSheet renders in a popup window that
-        // host-view drawing cannot capture (blank frame in CI 51708440183),
-        // so render the extracted sheet body directly under a replica header.
+        val entries = selectorShotEntries()
+        // GlassBottomSheet renders in a popup window host-view drawing
+        // cannot capture, so render the extracted sheet body directly
+        // under a replica header (same route as the 1.0.96 scenes).
         capture("home-selector-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
             val c = IdjThemeColors
             Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -597,11 +673,29 @@ class FrontendScreenshotTest {
                     Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
                 HomeSourceSelectorSheetContent(
-                    entries = entries, activeKey = "shotplugin", activeFolderId = null,
-                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> },
-                    onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
-                    onSearchFolder = {}, onToggleFolderLock = {}, onToast = {},
-                    onOpenChannelManager = {},
+                    entries = entries, activeKey = "shotplugin", activeFolderId = "shot-folder-duanju",
+                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ > Unit }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                    onSearchFolder = {}, onToggleFolderLock = {}, onToast = {}, onOpenChannelManager = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun homeSelectorSheetDark() {
+        seedShotData()
+        val entries = selectorShotEntries()
+        capture("home-selector-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            val c = IdjThemeColors
+            Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择分组与片源", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                HomeSourceSelectorSheetContent(
+                    entries = entries, activeKey = "shotplugin", activeFolderId = "shot-folder-duanju",
+                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ > Unit }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                    onSearchFolder = {}, onToggleFolderLock = {}, onToast = {}, onOpenChannelManager = {},
                 )
             }
         }

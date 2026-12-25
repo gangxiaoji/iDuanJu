@@ -2018,9 +2018,17 @@ internal fun HomeSourceSelectorSheet(
 
 /**
  * Body of [HomeSourceSelectorSheet] without the modal sheet shell.
- * Extracted so screenshot tests can render the selector directly
- * in the host view: GlassBottomSheet is a Material3 ModalBottomSheet
- * in a separate popup window, which host-view drawing cannot capture.
+ * Extracted so screenshot tests can render the selector directly:
+ * GlassBottomSheet is a ModalBottomSheet in a popup window that
+ * host-view drawing cannot capture.
+ *
+ * Boss ruling (1.0.97): groups are one horizontal chip row instead of a
+ * long vertical list; opening the sheet lands on the user's current
+ * group — chip highlighted and scrolled into view, its sources below.
+ * Tapping a group chip switches straight to that group (its
+ * remembered source); the list below is only for quick source
+ * switching inside the group. Locked chips go through the folder
+ * auth path in onSelectFolder first.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -2046,118 +2054,151 @@ internal fun HomeSourceSelectorSheetContent(
     val haptic = LocalHapticFeedback.current
     var menuToken by remember { mutableStateOf<String?>(null) }
     var subFolderExpanded by remember { mutableStateOf(false) }
-
     fun closeAnd(block: () -> Unit) { onDismiss(); block() }
-
     @Composable
     fun RowButton(onClick: () -> Unit, content: @Composable () -> Unit) {
         Box(Modifier.size(36.dp).clip(CircleShape).pressClick(0.9f, label = "更多操作", onClick = onClick), contentAlignment = Alignment.Center) { content() }
     }
-
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        entries.forEach { entry ->
-            when (entry) {
-                is HomeTopEntry.Folder -> {
-                    val lockedNow = entry.folder.locked && entry.folder.id !in settings.unlockedFolderIds
-                    val isActiveFolder = entry.folder.id == activeFolderId
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(if (isActiveFolder) c.accentSoft else c.card)
-                            .pressClick(0.98f, label = entry.folder.name) { closeAnd { onSelectFolder(entry.folder, entry.members) } }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(folderIconVector(entry.folder.icon, lockedNow), null, tint = if (isActiveFolder) c.accent else c.secondary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(entry.folder.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text(if (lockedNow) "已锁定" else "${entry.members.size} 个片源", color = c.secondary, fontSize = 12.sp)
-                        Box {
-                            RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
-                                Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+    // Open on the user's current group: folder id match first, then the
+    // entry that contains the active source, else the first entry.
+    val initialIndex = remember(entries, activeKey, activeFolderId) {
+        val byFolder = entries.indexOfFirst { it is HomeTopEntry.Folder && it.folder.id == activeFolderId }
+        val bySource = entries.indexOfFirst { e ->
+            when (e) {
+                is HomeTopEntry.Folder -> e.members.any { m -> m.key == activeKey }
+                is HomeTopEntry.Source -> e.page.key == activeKey
+            }
+        }
+        (if (byFolder >= 0) byFolder else bySource).coerceAtLeast(0)
+    }
+    var selectedToken by remember(entries) { mutableStateOf(entries.getOrNull(initialIndex)?.token) }
+    val selectedEntry = entries.firstOrNull { it.token == selectedToken } ?: entries.getOrNull(initialIndex)
+    val chipRowState = rememberLazyListState()
+    LaunchedEffect(initialIndex) { chipRowState.scrollToItem(initialIndex.coerceAtLeast(0)) }
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(
+            state = chipRowState,
+            modifier = Modifier.fillMaxWidth().testTag("home.selectorGroups"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(entries, key = { _, e -> e.token }) { _, entry ->
+                val selected = entry.token == selectedToken
+                val folder = entry as? HomeTopEntry.Folder
+                val lockedNow = folder != null && folder.folder.locked && folder.folder.id !in settings.unlockedFolderIds
+                val label = folder?.folder?.name ?: (entry as HomeTopEntry.Source).page.label
+                Row(
+                    Modifier.clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) c.accentSoft else c.card)
+                        .border(1.dp, if (selected) c.accent else c.hairline, RoundedCornerShape(14.dp))
+                        .pressClick(0.98f, label = label) {
+                            when (entry) {
+                                is HomeTopEntry.Folder -> closeAnd { onSelectFolder(entry.folder, entry.members) }
+                                is HomeTopEntry.Source -> closeAnd { onSelectSource(entry.page) }
                             }
-                            SelectorFolderMenu(
-                                expanded = menuToken == entry.token,
-                                onDismiss = { menuToken = null },
-                                folder = entry.folder,
-                                members = entry.members,
-                                tokens = visibleTokens,
-                                onEditFolder = { menuToken = null; onDismiss(); onEditFolder(it) },
-                                onSearchFolder = { menuToken = null; onDismiss(); onSearchFolder(it) },
-                                onToggleFolderLock = { menuToken = null; onToggleFolderLock(it) },
-                                onToast = onToast,
-                            )
                         }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (folder != null) {
+                        Icon(folderIconVector(folder.folder.icon, lockedNow), null, tint = if (selected) c.accent else c.secondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
                     }
-                    if (lockedNow) {
-                        Row(Modifier.padding(start = 34.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Lock, null, tint = c.secondary, modifier = Modifier.size(13.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("点上方文件夹验证后查看片源", color = c.secondary, fontSize = 12.sp)
+                    Text(label, color = if (selected) c.accent else c.text, fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        when (val entry = selectedEntry) {
+            is HomeTopEntry.Folder -> {
+                val lockedNow = entry.folder.locked && entry.folder.id !in settings.unlockedFolderIds
+                Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(entry.folder.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(if (lockedNow) "已锁定" else "${entry.members.size} 个片源", color = c.secondary, fontSize = 12.sp)
+                    Box {
+                        RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
+                            Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
                         }
-                    } else {
-                        entry.members.forEach { m ->
-                            val on = m.key == activeKey
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 22.dp).clip(RoundedCornerShape(12.dp))
-                                    .background(if (on) c.accentSoft else Color.Transparent)
-                                    .pressClick(0.98f, label = m.label) { closeAnd { onSelectSource(m) } }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(m.label, color = if (on) c.accent else c.text, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Box {
-                                    RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuToken = "member:" + m.key }) {
-                                        Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(17.dp))
-                                    }
-                                    SelectorMemberMenu(
-                                        expanded = menuToken == "member:" + m.key,
-                                        onDismiss = { menuToken = null },
-                                        folderName = entry.folder.name,
-                                        member = m,
-                                        onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
-                                        onToast = onToast,
-                                    )
-                                }
-                            }
-                        }
+                        SelectorFolderMenu(
+                            expanded = menuToken == entry.token,
+                            onDismiss = { menuToken = null },
+                            folder = entry.folder,
+                            members = entry.members,
+                            tokens = visibleTokens,
+                            onEditFolder = { menuToken = null; onDismiss(); onEditFolder(it) },
+                            onSearchFolder = { menuToken = null; onDismiss(); onSearchFolder(it) },
+                            onToggleFolderLock = { menuToken = null; onToggleFolderLock(it) },
+                            onToast = onToast,
+                        )
                     }
                 }
-                is HomeTopEntry.Source -> {
-                    val on = entry.page.key == activeKey
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(if (on) c.accentSoft else c.card)
-                            .pressClick(0.98f, label = entry.page.label) { closeAnd { onSelectSource(entry.page) } }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(entry.page.label, color = if (on) c.accent else c.text, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Box {
-                            RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
-                                Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+                if (lockedNow) {
+                    Row(Modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Lock, null, tint = c.secondary, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("点上方分组验证后查看片源", color = c.secondary, fontSize = 12.sp)
+                    }
+                } else {
+                    entry.members.forEach { m ->
+                        val on = m.key == activeKey
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (on) c.accentSoft else c.card)
+                                .pressClick(0.98f, label = m.label) { closeAnd { onSelectSource(m) } }
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(m.label, color = if (on) c.accent else c.text, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Box {
+                                RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuToken = "member:" + m.key }) {
+                                    Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(17.dp))
+                                }
+                                SelectorMemberMenu(
+                                    expanded = menuToken == "member:" + m.key,
+                                    onDismiss = { menuToken = null },
+                                    folderName = entry.folder.name,
+                                    member = m,
+                                    onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
+                                    onToast = onToast,
+                                )
                             }
-                            SelectorSourceMenu(
-                                expanded = menuToken == entry.token,
-                                onDismiss = { menuToken = null },
-                                entry = entry,
-                                entriesSize = entries.size,
-                                visibleTokens = visibleTokens,
-                                subExpanded = subFolderExpanded,
-                                onToggleSub = { subFolderExpanded = !subFolderExpanded },
-                                onNewFolder = { menuToken = null; onDismiss(); onNewFolderWithSource(it) },
-                                onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
-                                onToast = onToast,
-                            )
                         }
                     }
                 }
             }
+            is HomeTopEntry.Source -> {
+                val on = entry.page.key == activeKey
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .background(if (on) c.accentSoft else c.card)
+                        .pressClick(0.98f, label = entry.page.label) { closeAnd { onSelectSource(entry.page) } }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(entry.page.label, color = if (on) c.accent else c.text, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Box {
+                        RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
+                            Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+                        }
+                        SelectorSourceMenu(
+                            expanded = menuToken == entry.token,
+                            onDismiss = { menuToken = null },
+                            entry = entry,
+                            entriesSize = entries.size,
+                            visibleTokens = visibleTokens,
+                            subExpanded = subFolderExpanded,
+                            onToggleSub = { subFolderExpanded = !subFolderExpanded },
+                            onNewFolder = { menuToken = null; onDismiss(); onNewFolderWithSource(it) },
+                            onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
+                            onToast = onToast,
+                        )
+                    }
+                }
+            }
+            null -> Unit
         }
-        Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.card)
             .pressClick(0.98f, label = "频道管理") { onDismiss(); onOpenChannelManager() }
             .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

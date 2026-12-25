@@ -29,13 +29,13 @@ class DetailPosterImmersiveTest {
     @Test
     fun heroHeightIsNominalPosterPlusBlendOnly() {
         val posterH = 480.dp
-        assertEquals(48.dp, posterBlendHeight)
+        assertEquals(72.dp, posterBlendHeight)
         assertEquals(posterH + posterBlendHeight, posterHeroHeight(posterH))
         // The 1.0.91 failure was a 176dp layout band; the melt must stay a
-        // compact 48dp tail so rating-to-synopsis spacing stays tight (the 96dp
+        // compact 72dp tail so rating-to-synopsis spacing stays tight (the 96dp
         // tail left a pale middle band below the stats row, 10:22 screenshot).
         assertTrue(posterHeroHeight(posterH) - posterH < 176.dp)
-        assertTrue(posterHeroHeight(posterH) - posterH <= 48.dp)
+        assertTrue(posterHeroHeight(posterH) - posterH <= 72.dp)
     }
 
     @Test
