@@ -29,7 +29,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -484,7 +483,7 @@ internal suspend fun downloadDirectFile(
             if (offset > 0) header("Range", "bytes=$offset-")
         }.build()
     val call = client.newCall(req)
-    currentCoroutineContext()[Job]?.invokeOnCancellation { runCatching { call.cancel() } }
+    currentCoroutineContext()[Job]?.invokeOnCompletion { cause -> if (cause is CancellationException) runCatching { call.cancel() } }
     call.execute().use { resp ->
         if (resp.code == 416 && offset > 0) {
             onProgress(offset, offset)
@@ -530,7 +529,7 @@ internal suspend fun downloadBytesToFile(
     val req = Request.Builder().url(url)
         .apply { safeDownloadHeaders(headers).forEach { (k, v) -> header(k, v) } }.build()
     val call = client.newCall(req)
-    currentCoroutineContext()[Job]?.invokeOnCancellation { runCatching { call.cancel() } }
+    currentCoroutineContext()[Job]?.invokeOnCompletion { cause -> if (cause is CancellationException) runCatching { call.cancel() } }
     call.execute().use { resp ->
         if (!resp.isSuccessful) throw IOException("下载失败 HTTP ${resp.code}")
         val bytes = resp.body?.bytes() ?: throw IOException("下载失败：空响应")
