@@ -674,7 +674,7 @@ class FrontendScreenshotTest {
                 }
                 HomeSourceSelectorSheetContent(
                     entries = entries, activeKey = "shotplugin", activeFolderId = "shot-folder-duanju",
-                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ > Unit }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
                     onSearchFolder = {}, onToggleFolderLock = {}, onToast = {}, onOpenChannelManager = {},
                 )
             }
@@ -694,7 +694,7 @@ class FrontendScreenshotTest {
                 }
                 HomeSourceSelectorSheetContent(
                     entries = entries, activeKey = "shotplugin", activeFolderId = "shot-folder-duanju",
-                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ > Unit }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
                     onSearchFolder = {}, onToggleFolderLock = {}, onToast = {}, onOpenChannelManager = {},
                 )
             }
