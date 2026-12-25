@@ -59,6 +59,10 @@ import app.iduanju.ui.player.VideoDownloads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import app.iduanju.ui.profile.SettingsListPage
+import app.iduanju.ui.profile.Group
+import app.iduanju.ui.profile.RowDivider
+import app.iduanju.ui.components.GlassSlider
+import kotlin.math.roundToInt
 import app.iduanju.ui.theme.IdjThemeColors
 
 /** One-shot handoff: this drama's download page asks the detail page underneath
@@ -117,6 +121,90 @@ private fun groupHeaderSummary(group: DownloadSeriesGroup): String {
     return parts.joinToString(" · ")
 }
 
+
+internal fun downloadPickerLocked(state: VideoDownloadState): Boolean =
+    state != VideoDownloadState.FAILED
+
+internal fun downloadPickerStateLabel(state: VideoDownloadState): String = when (state) {
+    VideoDownloadState.QUEUED -> "等待下载"
+    VideoDownloadState.DOWNLOADING -> "下载中"
+    VideoDownloadState.PAUSED -> "已暂停"
+    VideoDownloadState.COMPLETED -> "已完成"
+    VideoDownloadState.FAILED -> "失败 · 可重选"
+}
+
+internal fun downloadPickerExistingStates(
+    eps: List<HGEpisode>,
+    tasks: List<VideoDownloadTask>,
+): Map<Int, VideoDownloadState> {
+    if (eps.isEmpty() || tasks.isEmpty()) return emptyMap()
+    val byVidEp = tasks.groupBy { it.vid to it.ep }
+    val byEp = tasks.groupBy { it.ep }
+    val out = LinkedHashMap<Int, VideoDownloadState>()
+    eps.forEachIndexed { idx, ep ->
+        val cand = byVidEp[ep.vid to ep.ep]?.takeIf { it.isNotEmpty() } ?: byEp[ep.ep].orEmpty()
+        val pick = cand.filter { it.state != VideoDownloadState.FAILED }.maxByOrNull { it.updatedAt }
+            ?: cand.maxByOrNull { it.updatedAt }
+        pick?.let { out[idx] = it.state }
+    }
+    return out
+}
+
+
+/**
+ * Download concurrency settings (moved 1.1.7 from SourcesScreen per boss
+ * 00:10: they belong on the Download Management page, not duplicated).
+ * Defaults/ranges/persistence unchanged: 5 episodes (1-10), 16 threads (1-32).
+ * Extracted so screenshot tests render the exact production group.
+ */
+@Composable
+internal fun DownloadSettingsGroup(
+    parallelEpisodes: Int,
+    threadsPerEpisode: Int,
+    onParallelChange: (Int) -> Unit,
+    onParallelFinished: (Int) -> Unit,
+    onThreadsChange: (Int) -> Unit,
+    onThreadsFinished: (Int) -> Unit,
+) {
+    val c = IdjThemeColors
+    Group(
+        "下载设置",
+        footer = "同时下载集数调大后，排队中的集数会立即开始下载；调小只停止新启动，已在下载的集数不会被中断。线程数只对新开始的任务生效；HLS 按线程数并发拉取分片，直链与加密流单集仍是单流，多集之间按同时下载集数并行。",
+    ) {
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("同时下载集数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text("$parallelEpisodes 集", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            GlassSlider(
+                parallelEpisodes.toFloat(),
+                { onParallelChange(it.roundToInt()) },
+                valueRange = 1f..10f,
+                steps = 8,
+                onValueChangeFinished = { onParallelFinished(parallelEpisodes) },
+                label = "同时下载集数",
+                valueText = { "${it.roundToInt()} 集" },
+            )
+        }
+        RowDivider()
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("每集下载线程数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text("$threadsPerEpisode 线程", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            GlassSlider(
+                threadsPerEpisode.toFloat(),
+                { onThreadsChange(it.roundToInt()) },
+                valueRange = 1f..32f,
+                steps = 30,
+                onValueChangeFinished = { onThreadsFinished(threadsPerEpisode) },
+                label = "每集下载线程数",
+                valueText = { "${it.roundToInt()} 线程" },
+            )
+        }
+    }
+}
+
 /**
  * Offline-download manager, two levels (boss 21:45 correction):
  * - outer ([seriesKey] == null): one row per drama — cover, name, and
@@ -166,9 +254,21 @@ fun DownloadsScreen(
     var pickerDetail by remember(seriesKey) { mutableStateOf<HGSeriesDetail?>(null) }
     var pickerEps by remember(seriesKey) { mutableStateOf<List<HGEpisode>>(emptyList()) }
     var pickerStartEp by remember(seriesKey) { mutableIntStateOf(1) }
+    var downloadParallel by remember { mutableIntStateOf(ia.settings.downloadParallelEpisodes) }
+    var downloadThreads by remember { mutableIntStateOf(ia.settings.downloadThreadsPerEpisode) }
 
     SettingsListPage(pageTitle, onBack, spacing = 12.dp, listState = listState) {
         if (seriesKey == null) {
+            item("downloads-settings") {
+                DownloadSettingsGroup(
+                    parallelEpisodes = downloadParallel,
+                    threadsPerEpisode = downloadThreads,
+                    onParallelChange = { downloadParallel = it },
+                    onParallelFinished = { ia.settings.downloadParallelEpisodes = it },
+                    onThreadsChange = { downloadThreads = it },
+                    onThreadsFinished = { ia.settings.downloadThreadsPerEpisode = it },
+                )
+            }
             if (groups.isEmpty()) {
                 item("downloads-empty") {
                     Column(Modifier.fillMaxWidth().dsCard(18.dp).padding(20.dp)) {
@@ -316,6 +416,7 @@ fun DownloadsScreen(
                 }
             },
             existingCount = group.tasks.size,
+            existingTasks = group.tasks,
             onViewDownloads = null,
         )
     }
@@ -423,7 +524,7 @@ private fun DownloadTaskRow(
     }
 }
 
-/** Episode picker for creating download tasks from the detail page. */
+/** Episode picker for creating download tasks from the detail page / inner download page. */
 @Composable
 fun DownloadEpisodeSheet(
     sid: String,
@@ -433,13 +534,16 @@ fun DownloadEpisodeSheet(
     onDismiss: () -> Unit,
     onConfirm: (List<HGEpisode>) -> Unit,
     existingCount: Int = 0,
+    existingTasks: List<VideoDownloadTask> = emptyList(),
     onViewDownloads: (() -> Unit)? = null,
 ) {
     GlassBottomSheet(onDismissRequest = onDismiss, title = "下载集数") {
         DownloadEpisodeSheetContent(
             sid = sid, eps = eps, startEp = startEp, preferQuality = preferQuality,
             onDismiss = onDismiss, onConfirm = onConfirm,
-            existingCount = existingCount, onViewDownloads = onViewDownloads,
+            existingCount = existingCount,
+            existingStates = downloadPickerExistingStates(eps, existingTasks),
+            onViewDownloads = onViewDownloads,
         )
     }
 }
@@ -447,8 +551,10 @@ fun DownloadEpisodeSheet(
 /**
  * Sheet body (extracted so screenshot tests can render the production list
  * without the popup host). Opens scrolled to [startEp] with that episode
- * already checked — at episode 200+ the boss no longer starts at episode 1
- * and hunts for the current episode; only an unknown episode starts at 1.
+ * already checked when it is not already downloading; only an unknown
+ * episode starts at 1. Episodes with an existing non-FAILED task (1.1.7)
+ * render checked and locked with their state label, so 1/2/3 already
+ * downloading no longer look selectable; FAILED rows stay selectable.
  */
 @Composable
 internal fun DownloadEpisodeSheetContent(
@@ -459,14 +565,21 @@ internal fun DownloadEpisodeSheetContent(
     onDismiss: () -> Unit,
     onConfirm: (List<HGEpisode>) -> Unit,
     existingCount: Int = 0,
+    existingStates: Map<Int, VideoDownloadState> = emptyMap(),
     onViewDownloads: (() -> Unit)? = null,
 ) {
     val c = IdjThemeColors
+    val lockedIndices = remember(existingStates) {
+        existingStates.filterValues { downloadPickerLocked(it) }.keys
+    }
     val startIndex = remember(sid, eps, startEp) {
         eps.indexOfFirst { it.ep == startEp }.coerceAtLeast(0)
     }
-    var selected by remember(sid, eps, startEp) {
-        mutableStateOf(if (eps.isEmpty()) emptySet() else setOf(startIndex))
+    var selected by remember(sid, eps, startEp, existingStates) {
+        mutableStateOf(
+            if (eps.isEmpty() || startIndex in lockedIndices) emptySet()
+            else setOf(startIndex)
+        )
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -484,24 +597,39 @@ internal fun DownloadEpisodeSheetContent(
         } else {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = listState) {
                 itemsIndexed(eps, key = { _, e -> "${e.vid}#${e.ep}" }) { idx, ep ->
+                    val epState = existingStates[idx]
+                    val isLocked = idx in lockedIndices
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable {
-                                selected = if (idx in selected) selected - idx else selected + idx
-                            }
+                            .then(
+                                if (isLocked) Modifier
+                                else Modifier.clickable {
+                                    selected = if (idx in selected) selected - idx else selected + idx
+                                }
+                            )
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
-                            checked = idx in selected,
-                            onCheckedChange = { on ->
+                            checked = isLocked || idx in selected,
+                            onCheckedChange = if (isLocked) null else { on ->
                                 selected = if (on) selected + idx else selected - idx
                             },
+                            enabled = !isLocked,
                         )
                         Text(
                             ep.title.ifBlank { "第 ${ep.ep} 集" },
-                            color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (isLocked) c.secondary else c.text,
+                            fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (epState != null) {
+                            Text(
+                                downloadPickerStateLabel(epState),
+                                color = if (epState == VideoDownloadState.FAILED) c.favorite else c.secondary,
+                                fontSize = 12.sp, maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -510,7 +638,7 @@ internal fun DownloadEpisodeSheetContent(
                 GlassTextButton(
                     "下载所选（${selected.size} 集）",
                     enabled = selected.isNotEmpty(),
-                ) { onConfirm(eps.filterIndexed { i, _ -> i in selected }) }
+                ) { onConfirm(eps.filterIndexed { i, _ -> i in selected && i !in lockedIndices }) }
             }
         }
     }

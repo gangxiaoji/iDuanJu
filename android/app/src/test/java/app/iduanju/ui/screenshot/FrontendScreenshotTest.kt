@@ -90,7 +90,7 @@ import app.iduanju.ui.profile.CrashLogScreen
 import app.iduanju.ui.profile.LicensesScreen
 import app.iduanju.ui.profile.PluginsScreen
 import app.iduanju.ui.profile.ProfileScreen
-import app.iduanju.ui.profile.DownloadSettingsGroup
+import app.iduanju.ui.downloads.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
 import app.iduanju.ui.tool.ToolLibraryScreen
@@ -1132,16 +1132,14 @@ class FrontendScreenshotTest {
         }
     }
 
-    // 1.1.6 download settings (boss 22:56): adjustable simultaneous episodes
-    // and per-episode threads on the existing playback-settings page.
-    // The production group is extracted (DownloadSettingsGroup) because the
-    // capture rig's synthetic swipes never scrolled SourcesScreen down to it
-    // (first attempt rendered the page top); the group itself is the exact
-    // composable SourcesScreen shows. Light = changed values (3 / 24),
+    // 1.1.7 (boss 00:10): the two parallel settings moved from SourcesScreen
+    // into Download Management (outer page, first item). The production group
+    // is extracted (DownloadSettingsGroup in DownloadsScreen.kt) so the rig
+    // renders the exact composable. Light = changed values (3 / 24),
     // dark = defaults (5 / 16).
     @Test
-    fun sourcesDownloadSettingsLight() {
-        capture("sources-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+    fun downloadsDownloadSettingsLight() {
+        capture("downloads-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
             Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
                 DownloadSettingsGroup(
                     parallelEpisodes = 3, threadsPerEpisode = 24,
@@ -1153,8 +1151,8 @@ class FrontendScreenshotTest {
     }
 
     @Test
-    fun sourcesDownloadSettingsDark() {
-        capture("sources-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+    fun downloadsDownloadSettingsDark() {
+        capture("downloads-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
             Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
                 DownloadSettingsGroup(
                     parallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES,
@@ -1377,6 +1375,53 @@ class FrontendScreenshotTest {
     fun downloadEpisodes237Dark() {
         capture("download-episodes-237-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
             downloadEpisodeSheetScene()
+        }
+    }
+
+    // 1.1.7 (boss 00:10 screenshot): episodes already downloading must render
+    // checked+locked with a state label, not selectable. Scene mirrors that
+    // shot: eps 1-3 DOWNLOADING, 4 COMPLETED, 5 QUEUED, 6 PAUSED (all locked),
+    // 7 FAILED (labelled reselectable), 8+ not downloaded (selectable).
+    // startEp=1 is locked, so no phantom selection is pre-checked.
+    @Composable
+    private fun downloadPickerExistingScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerExistingLight() {
+        capture("download-picker-existing-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerExistingScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerExistingDark() {
+        capture("download-picker-existing-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerExistingScene()
         }
     }
 

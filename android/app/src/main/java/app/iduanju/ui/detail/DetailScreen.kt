@@ -841,6 +841,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                     }
                 },
                 existingCount = seriesDownloadTasks.size,
+                existingTasks = seriesDownloadTasks,
                 onViewDownloads = {
                     downloadOpen = false
                     openThisSeriesDownloads()

@@ -54,60 +54,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * 离线下载并发设置（1.1.6，老板 22:56：可调，默认同时 5 集、每集 16 线程）。
- * Extracted so screenshot tests can render the production group directly —
- * the full SourcesScreen is too long for the capture rig's synthetic swipes
- * to reach this group (same route as DownloadEpisodeSheetContent).
- */
-@Composable
-internal fun DownloadSettingsGroup(
-    parallelEpisodes: Int,
-    threadsPerEpisode: Int,
-    onParallelChange: (Int) -> Unit,
-    onParallelFinished: (Int) -> Unit,
-    onThreadsChange: (Int) -> Unit,
-    onThreadsFinished: (Int) -> Unit,
-) {
-    val c = IdjThemeColors
-    Group(
-        "下载设置",
-        footer = "同时下载集数调大后，排队中的集数会立即开始下载；调小只停止新启动，已在下载的集数不会被中断。线程数只对新开始的任务生效；HLS 按线程数并发拉取分片，直链与加密流单集仍是单流，多集之间按同时下载集数并行。",
-    ) {
-        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("同时下载集数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                Text("$parallelEpisodes 集", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            GlassSlider(
-                parallelEpisodes.toFloat(),
-                { onParallelChange(it.roundToInt()) },
-                valueRange = 1f..10f,
-                steps = 8,
-                onValueChangeFinished = { onParallelFinished(parallelEpisodes) },
-                label = "同时下载集数",
-                valueText = { "${it.roundToInt()} 集" },
-            )
-        }
-        RowDivider()
-        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("每集下载线程数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                Text("$threadsPerEpisode 线程", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            GlassSlider(
-                threadsPerEpisode.toFloat(),
-                { onThreadsChange(it.roundToInt()) },
-                valueRange = 1f..32f,
-                steps = 30,
-                onValueChangeFinished = { onThreadsFinished(threadsPerEpisode) },
-                label = "每集下载线程数",
-                valueText = { "${it.roundToInt()} 线程" },
-            )
-        }
-    }
-}
-
-/**
  * iOS SourcesView (我的 → 片源管理): 内置 sources, adult gate (with 18+ confirmation), 插件与采集站 link,
  * playback options. The 红果 device override is an advanced option, folded at the bottom.
  */
@@ -121,8 +67,6 @@ fun SourcesScreen(onBack: () -> Unit) {
     var adStrip by remember { mutableStateOf(app.iduanju.core.hls.HLSAdFilter.enabled) }
     var prefetch by remember { mutableStateOf(ia.settings.prefetchEnabled) }
     var cacheMB by remember { mutableIntStateOf(ia.settings.playbackCacheMB) }
-    var downloadParallel by remember { mutableIntStateOf(ia.settings.downloadParallelEpisodes) }
-    var downloadThreads by remember { mutableIntStateOf(ia.settings.downloadThreadsPerEpisode) }
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var defaultSpeed by remember {
         val saved = PlayerPrefs.getSpeed(ctx)
@@ -329,14 +273,6 @@ fun SourcesScreen(onBack: () -> Unit) {
                     onValueChangeFinished = { ia.settings.playbackCacheMB = cacheMB }, label = "播放缓存上限", valueText = { "${it.roundToInt()} MB" })
             }
         }
-        DownloadSettingsGroup(
-            parallelEpisodes = downloadParallel,
-            threadsPerEpisode = downloadThreads,
-            onParallelChange = { downloadParallel = it },
-            onParallelFinished = { ia.settings.downloadParallelEpisodes = it },
-            onThreadsChange = { downloadThreads = it },
-            onThreadsFinished = { ia.settings.downloadThreadsPerEpisode = it },
-        )
         Group("全局弹幕偏好") {
             SwitchRow("默认开启弹幕", ProfileIcons.telegram, "进入播放器时默认展示弹幕流", danmakuOn) {
                 danmakuOn = it
