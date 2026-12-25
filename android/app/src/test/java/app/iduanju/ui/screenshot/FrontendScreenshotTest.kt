@@ -21,7 +21,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.ui.platform.AndroidComposeView
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,10 +110,14 @@ class FrontendScreenshotTest {
 
     // --- capture ------------------------------------------------------------
 
-    /** Finds the AndroidComposeView hosting the test content. */
-    private fun composeView(): AndroidComposeView? {
-        fun find(v: View): AndroidComposeView? {
-            if (v is AndroidComposeView) return v
+    /**
+     * Finds the compose host view by class name (the type itself is internal
+     * in Compose 1.9.4, so tests cannot reference it directly; CI run
+     * 51700532081 failed to compile for exactly that reason).
+     */
+    private fun composeView(): View? {
+        fun find(v: View): View? {
+            if (v.javaClass.simpleName == "AndroidComposeView" && v.width > 0) return v
             if (v is ViewGroup) {
                 for (i in 0 until v.childCount) {
                     find(v.getChildAt(i))?.let { return it }
@@ -132,7 +135,7 @@ class FrontendScreenshotTest {
      * Capture deliberately avoids semantics capture (`onRoot().captureToImage()`):
      * under Robolectric it burns the whole screen wait on semantics-root idle
      * (ComposeTimeoutException, 5/5 screenshots failed in CI 51699006941 while
-     * every other test passed). Instead this draws the AndroidComposeView
+     * every other test passed). Instead this draws the compose host view
      * straight onto a Bitmap and polls until the poster area (top strip, well
      * above the hero foot) no longer has the page-ground colour, i.e. Coil has
      * decoded the fake poster and drawn it. [bgArgb] is the page ground both
@@ -167,7 +170,7 @@ class FrontendScreenshotTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             val view = composeView()
             if (view == null || view.width <= 0 || view.height <= 0) {
-                lastError = "no laid-out AndroidComposeView"
+                lastError = "no laid-out compose host view"
                 Thread.sleep(150)
                 continue
             }
