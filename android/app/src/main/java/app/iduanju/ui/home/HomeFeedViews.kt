@@ -661,7 +661,7 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
             // ground (and the category chips below it) with no hard line.
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(88.dp)
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.28f to IdjThemeColors.bg.copy(alpha = 0.22f), 0.68f to IdjThemeColors.bg.copy(alpha = 0.72f), 1f to IdjThemeColors.bg)),
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.28f to IdjThemeColors.bg.copy(alpha = 0.10f), 0.62f to IdjThemeColors.bg.copy(alpha = 0.38f), 0.85f to IdjThemeColors.bg.copy(alpha = 0.72f), 1f to IdjThemeColors.bg)),
             )
             // Darken the very top so status-bar icons stay readable over busy art.
             Box(
