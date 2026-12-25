@@ -1476,4 +1476,92 @@ class FrontendScreenshotTest {
         }
     }
 
+    // 1.1.8 (boss 00:53 screenshot): a persisted detection made before an App
+    // update was installed must not keep counting that update on the home
+    // badge after reopening on the new version. Scenes seed a real persisted
+    // snapshot into the same SharedPreferences the home controller loads:
+    // shown = recorded update strictly newer than the installed version
+    // (badge 1 stays), cleared = recorded update equals the installed
+    // version (badge must disappear without opening the hub).
+    private fun seedBadgeSnapshot(shown: Boolean) {
+        val installed = IdjApp.instance.updater.currentVersion.ifEmpty { listOf(9, 9, 9) }
+        val installedText = installed.joinToString(".")
+        val newerText = installed.toMutableList()
+            .also { it[it.lastIndex] = it[it.lastIndex] + 1 }.joinToString(".")
+        val olderText = installed.toMutableList()
+            .also { if (it[it.lastIndex] > 0) it[it.lastIndex] -= 1 }.joinToString(".")
+        val appNew = if (shown) newerText else installedText
+        val snap = app.iduanju.update.UpdateHubSnapshot(
+            checkedAtMs = System.currentTimeMillis(),
+            appTag = "v$appNew-android",
+            appCurrentVersion = olderText,
+            appNewVersion = appNew,
+            appLatestVersion = appNew,
+            pluginUpdates = emptyList(),
+            failures = emptyList(),
+            subscriptionsChecked = 0,
+        )
+        IdjApp.instance.applicationContext
+            .getSharedPreferences("idj", android.content.Context.MODE_PRIVATE)
+            .edit().putString("updateHub.snapshot", snap.toJSON().toString()).apply()
+    }
+
+    private fun clearBadgeSnapshot() {
+        IdjApp.instance.applicationContext
+            .getSharedPreferences("idj", android.content.Context.MODE_PRIVATE)
+            .edit().remove("updateHub.snapshot").apply()
+    }
+
+    @Test
+    fun homeUpdateBadgeShownLight() {
+        seedShotData()
+        seedBadgeSnapshot(shown = true)
+        try {
+            capture("home-update-badge-shown-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            clearBadgeSnapshot()
+        }
+    }
+
+    @Test
+    fun homeUpdateBadgeShownDark() {
+        seedShotData()
+        seedBadgeSnapshot(shown = true)
+        try {
+            capture("home-update-badge-shown-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            clearBadgeSnapshot()
+        }
+    }
+
+    @Test
+    fun homeUpdateBadgeClearedLight() {
+        seedShotData()
+        seedBadgeSnapshot(shown = false)
+        try {
+            capture("home-update-badge-cleared-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            clearBadgeSnapshot()
+        }
+    }
+
+    @Test
+    fun homeUpdateBadgeClearedDark() {
+        seedShotData()
+        seedBadgeSnapshot(shown = false)
+        try {
+            capture("home-update-badge-cleared-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            clearBadgeSnapshot()
+        }
+    }
+
 }
