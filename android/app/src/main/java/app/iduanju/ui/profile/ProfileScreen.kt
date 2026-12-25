@@ -265,7 +265,7 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         GroupItem {
             val adult = ia.cms.adultUnlocked
             val n = ia.plugins.plugins.count { !it.adult || adult } + if (ia.settings.enableCMS) ia.cms.sites.count { !it.adult || adult } else 0
-            LinkRow("片源管理", ProfileIcons.sources, trailing = if (n > 0) "$n 个片源" else "插件驱动") { go("sources") }
+            LinkRow("设置", ProfileIcons.sources) { go("sources") }
             RowDivider()
             LinkRow("插件", ProfileIcons.plugin, trailing = n.takeIf { it > 0 }?.let { "$it 个" }) { go("plugins") }
             RowDivider()

@@ -957,7 +957,7 @@ private fun LazyListScope.channelWorkbenchItems(
     if (hiddenAdultCount > 0) {
         item("hidden_adult_note") {
             Text(
-                "另有 $hiddenAdultCount 个 18+ 插件已隐藏：在「片源管理」解锁后显示。",
+                "另有 $hiddenAdultCount 个 18+ 插件已隐藏：在「设置」解锁后显示。",
                 color = c.secondary,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -972,7 +972,7 @@ private fun LazyListScope.channelWorkbenchItems(
             Spacer(Modifier.height(10.dp))
             Group(
                 "推荐插件（App 内置）",
-                footer = if (visibleBundled.isEmpty()) "App 内置了 ${bundled.size} 个成人视频与漫画插件，在「片源管理」打开成人内容后显示。" else null,
+                footer = if (visibleBundled.isEmpty()) "App 内置了 ${bundled.size} 个成人视频与漫画插件，在「设置」打开成人内容后显示。" else null,
             ) {
                 if (missingBundled.size > 1) {
                     LinkRow("一键安装全部推荐（${missingBundled.size}）", ProfileIcons.add) {

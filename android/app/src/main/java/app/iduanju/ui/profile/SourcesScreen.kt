@@ -85,7 +85,7 @@ fun SourcesScreen(onBack: () -> Unit) {
     val adult = ia.cms.adultUnlocked
     LaunchedEffect(Unit) { tvboxResidueBytes = ia.tvbox.jarSandboxBytes() }
 
-    SettingsPage("片源管理", onBack) {
+    SettingsPage("设置", onBack) {
         Group("首页功能频道", footer = "可按个人使用习惯开启或隐藏首页顶部的频道、漫画、小说、音乐标签；关闭后仍可在「我的」或设置中随时重新开启。") {
             SwitchRow("频道", ProfileIcons.telegram, "显示首页「频道」标签", ia.settings.showChannelsTab) {
                 ia.settings.updateShowChannelsTab(it)

@@ -1132,6 +1132,34 @@ class FrontendScreenshotTest {
         }
     }
 
+    @Test
+    fun sourcesFullPageDark() {
+        seedShotData()
+        capture("sources-full-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            SourcesScreen(onBack = {})
+        }
+    }
+
+    // 1.1.8 rename (boss 01:03, corrected 01:04): the upper manage entry is
+    // now 「设置」 (still route "sources" / SourcesScreen), the lower entry
+    // keeps 「插件」. Scrolled profile scenes bring the manage group into
+    // view so both labels are judged on the real page in light and dark.
+    @Test
+    fun profileManageGroupLight() {
+        seedShotData()
+        capture("profile-manage-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 4, scrollUpSwipes = 8, swipeStepFraction = 0.018f) {
+            ProfileScreen(onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun profileManageGroupDark() {
+        seedShotData()
+        capture("profile-manage-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 4, scrollUpSwipes = 8, swipeStepFraction = 0.018f) {
+            ProfileScreen(onOpenDetail = {})
+        }
+    }
+
     // 1.1.7 (boss 00:10): the two parallel settings moved from SourcesScreen
     // into Download Management (outer page, first item). The production group
     // is extracted (DownloadSettingsGroup in DownloadsScreen.kt) so the rig
