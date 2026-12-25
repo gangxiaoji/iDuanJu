@@ -326,6 +326,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     var createFolderSeedKey by remember { mutableStateOf<String?>(null) }
     var renamingPage by remember { mutableStateOf<HomePageRef?>(null) }
     var homeToast by remember { mutableStateOf<String?>(null) }
+    var showSourceSelector by remember { mutableStateOf(false) }
     LaunchedEffect(homeToast) {
         if (homeToast != null) { delay(2200); homeToast = null }
     }
@@ -632,7 +633,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        HomeUpdateHubButton(updateHub, onUpdateHubClick)
+                        HomeUpdateHubButton(updateHub, onUpdateHubClick, onMedia = headerOnPoster)
                         Spacer(Modifier.width(10.dp))
                         Box(
                             Modifier
@@ -642,10 +643,10 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
-                                Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+                                Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else if (headerOnPoster) Color.White.copy(alpha = 0.9f) else c.secondary, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -666,11 +667,26 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         )
                     }
                 } else {
+                    val selectorLabel = activeFolderEntry?.folder?.name ?: current.label
                     Row(
                         Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Row(
+                            Modifier
+                                .height(44.dp)
+                                .widthIn(max = 100.dp)
+                                .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
+                                .testTag("home.sourceSelector")
+                                .pressClick(0.98f, label = "选择分组与片源") { showSourceSelector = true }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, null, tint = if (headerOnPoster) Color.White else c.secondary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(selectorLabel, color = if (headerOnPoster) Color.White else c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         Row(
                             Modifier
                                 .weight(1f)
@@ -679,27 +695,27 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                     key = "search-bar-capsule",
                                     durationMs = Motion.MENU_DRAWER,
                                 )
-                                .ymControlSurface(CircleShape, floating = true)
+                                .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
                                 .testTag("home.search")
                                 .pressClick(0.98f, label = "搜索") {
                                     SearchFolderJump.folderId = activeFolderEntry?.folder?.id
                                     SearchFolderJump.sourceKey = current.key.takeIf { it.startsWith("plugin:") || it.startsWith("cms:") }
                                     onSearch()
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(Icons.Filled.Search, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
-                                color = c.secondary,
-                                fontSize = 14.5.sp,
+                                color = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        HomeUpdateHubButton(updateHub, onUpdateHubClick)
+                        HomeUpdateHubButton(updateHub, onUpdateHubClick, onMedia = headerOnPoster)
                         Box(
                             Modifier
                                 .size(44.dp)
@@ -708,46 +724,34 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
-                                Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+                                Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else if (headerOnPoster) Color.White.copy(alpha = 0.9f) else c.secondary, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    ChannelBar(
-                        entries = topEntries,
-                        activeKey = current.key,
-                        onSelectSource = { p ->
-                            val owner = homeFolderEntryForPageKey(topEntries, p.key)?.folder
-                                ?: settings.homeFolders.firstOrNull { p.key in it.sourceKeys }
-                            if (owner != null) settings.setFolderLastActive(owner.id, p.key)
-                            val idx = pages.indexOfFirst { it.key == p.key }
-                            if (idx >= 0) jumpToPage(idx)
-                        },
-                        onSelectFolder = selectFolderAction,
-                        onEditFolder = { editingFolder = it },
-                        onNewFolderWithSource = { seedKey -> createFolderSeedKey = seedKey; showCreateFolder = true },
-                        onRenameSource = { renamingPage = it },
-                        onSearchFolder = { fid -> SearchFolderJump.folderId = fid; SearchFolderJump.sourceKey = null; onSearch() },
-                        onToggleFolderLock = toggleFolderLockAction,
-                        onToast = { homeToast = it },
-                    )
-                    activeFolderEntry?.let { fe ->
-                        FolderMemberStrip(
-                            folder = fe.folder,
-                            members = fe.members,
+                    if (showSourceSelector) {
+                        HomeSourceSelectorSheet(
+                            entries = topEntries,
                             activeKey = current.key,
-                            horizontalPadding = metrics.pagePadding,
-                            onSelectMember = { m ->
-                                settings.setFolderLastActive(fe.folder.id, m.key)
-                                val idx = pages.indexOfFirst { it.key == m.key }
+                            activeFolderId = activeFolderEntry?.folder?.id,
+                            onDismiss = { showSourceSelector = false },
+                            onSelectSource = { pg ->
+                                val owner = homeFolderEntryForPageKey(topEntries, pg.key)?.folder
+                                    ?: settings.homeFolders.firstOrNull { pg.key in it.sourceKeys }
+                                if (owner != null) settings.setFolderLastActive(owner.id, pg.key)
+                                val idx = pages.indexOfFirst { it.key == pg.key }
                                 if (idx >= 0) jumpToPage(idx)
                             },
-                            onManageFolder = { editingFolder = fe.folder },
+                            onSelectFolder = selectFolderAction,
+                            onEditFolder = { editingFolder = it },
+                            onNewFolderWithSource = { seedKey -> createFolderSeedKey = seedKey; showCreateFolder = true },
                             onRenameSource = { renamingPage = it },
+                            onSearchFolder = { fid -> SearchFolderJump.folderId = fid; SearchFolderJump.sourceKey = null; onSearch() },
+                            onToggleFolderLock = toggleFolderLockAction,
                             onToast = { homeToast = it },
+                            onOpenChannelManager = { HomeChannelSheetOpen.value = true },
                         )
                     }
                 }
@@ -1021,6 +1025,7 @@ private fun AiPage(onOpen: (String) -> Unit) {
 private fun HomeUpdateHubButton(
     hub: app.iduanju.update.UpdateHubController,
     onClick: () -> Unit,
+    onMedia: Boolean = false,
 ) {
     val c = IdjThemeColors
     val snap = hub.snapshot
@@ -1038,7 +1043,7 @@ private fun HomeUpdateHubButton(
             .pressClick(label = desc, enabled = !detecting) { onClick() },
     ) {
         Box(
-            Modifier.fillMaxSize().ymControlSurface(CircleShape, floating = true),
+            Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = onMedia, floating = true),
             contentAlignment = Alignment.Center,
         ) {
             if (detecting) {
@@ -1046,7 +1051,7 @@ private fun HomeUpdateHubButton(
             } else {
                 Icon(
                     Icons.Outlined.SystemUpdate, null,
-                    tint = if (count > 0) c.accent else c.secondary,
+                    tint = if (count > 0) c.accent else if (onMedia) Color.White.copy(alpha = 0.9f) else c.secondary,
                     modifier = Modifier.size(19.dp),
                 )
             }

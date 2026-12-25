@@ -195,11 +195,17 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     }
 
     suspend fun ensureRankCategories(pid: String) {
-        val loaded = withContext(Dispatchers.IO) {
-            val prov = ia.plugins.video(pid)
-            if (prov.categories.isEmpty()) runCatching { prov.list("", 1) }
-            prov.categories
-        }
+        // A listed plugin whose bundle is missing/broken must not take the
+        // whole page down (PluginStore.video throws PluginException):
+        // surface it as the page error state instead, like load() does.
+        val loaded = try {
+            withContext(Dispatchers.IO) {
+                val prov = ia.plugins.video(pid)
+                if (prov.categories.isEmpty()) runCatching { prov.list("", 1) }
+                prov.categories
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { err = e.message ?: "加载失败"; emptyList() }
         rankCats.clear()
         rankCats.addAll(loaded)
         if (loaded.isNotEmpty()) app.iduanju.ui.home.PluginEditorialCache.categories[pid] = loaded
