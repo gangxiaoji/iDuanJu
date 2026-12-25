@@ -200,7 +200,9 @@ class FrontendScreenshotTest {
         var latest: Bitmap? = null
         var lastError: String? = null
         var ready = false
-        val deadline = System.currentTimeMillis() + 25_000
+        var prevSignature: List<Int>? = null
+        var stablePolls = 0
+        val deadline = System.currentTimeMillis() + 30_000
         while (System.currentTimeMillis() < deadline && !ready) {
             repeat(3) { runCatching { composeRule.mainClock.advanceTimeByFrame() } }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -217,16 +219,32 @@ class FrontendScreenshotTest {
                 candidate
             }.onSuccess { candidate ->
                 if (candidate.width > 0 && candidate.height > 0) {
+                    // Poster probe below the top status scrim (the old 14%
+                    // point matched the scrim gradient before Coil decoded,
+                    // so light-theme captures showed a blank poster area).
                     val px = candidate.getPixel(
                         candidate.width / 2,
-                        (candidate.height * 0.14f).toInt().coerceIn(0, candidate.height - 1),
+                        (candidate.height * 0.30f).toInt().coerceIn(0, candidate.height - 1),
                     )
                     val diff = kotlin.math.abs(AndroidColor.red(px) - AndroidColor.red(bgArgb)) +
                         kotlin.math.abs(AndroidColor.green(px) - AndroidColor.green(bgArgb)) +
                         kotlin.math.abs(AndroidColor.blue(px) - AndroidColor.blue(bgArgb))
+                    // Settle probe: a grid signature must stop changing for
+                    // several polls (Coil finishing later posters, text
+                    // layout) before the frame counts as the final render.
+                    val signature = ArrayList<Int>()
+                    for (fy in 0..8) {
+                        for (fx in 0..4) {
+                            signature += candidate.getPixel(
+                                (candidate.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, candidate.width - 1),
+                                (candidate.height * (0.05f + fy * 0.11f)).toInt().coerceIn(0, candidate.height - 1),
+                            )
+                        }
+                    }
+                    if (signature == prevSignature) stablePolls++ else { stablePolls = 0; prevSignature = signature }
                     latest?.recycle()
                     latest = candidate
-                    if (diff > 30) ready = true
+                    if (diff > 30 && stablePolls >= 3) ready = true
                 } else {
                     candidate.recycle()
                 }

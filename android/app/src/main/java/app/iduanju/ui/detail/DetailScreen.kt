@@ -1316,18 +1316,22 @@ private fun InlineStatsRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        stats.forEach { (label, value) ->
+        // Widths proportional to each chip's own text length (floored): the
+        // old equal thirds ellipsised the rating count ("8.4 · 21…") on the
+        // 411dp screenshot render even though the row never overflowed.
+        val weights = stats.map { (label, value) -> maxOf(label.length + value.length, 10).toFloat() }
+        stats.forEachIndexed { index, (label, value) ->
             val isRating = label == "评分"
             val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
                 else if (isRating) c.accentSoft else c.glass
             val chipBorder = if (posterPalette != null) Color(posterPalette.chipLabelArgb).copy(alpha = 0.35f) else c.accentLine
             Row(
-                Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(9.dp))
+                Modifier.weight(weights[index]).height(28.dp).clip(RoundedCornerShape(9.dp))
                     .background(chipBg)
                     .then(if (isRating) Modifier.border(0.7.dp, chipBorder, RoundedCornerShape(9.dp)) else Modifier)
-                    .padding(horizontal = 9.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 if (isRating) Icon(
                     Icons.Filled.Star, null, Modifier.size(12.dp),
@@ -1346,7 +1350,7 @@ private fun InlineStatsRow(
                         isRating -> c.accentWarm
                         else -> c.text
                     },
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -1538,7 +1542,7 @@ private fun TabletPortraitHero(
                 InlineStatsRow(d)
 
                 if (d.tags.isNotEmpty()) {
-                    Text(d.tags.distinct().take(6).joinToString(" · "), color = c.secondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(d.tags.distinct().take(6).joinToString(" · "), color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 if (d.cast.isEmpty() && d.actors.isNotEmpty()) {
