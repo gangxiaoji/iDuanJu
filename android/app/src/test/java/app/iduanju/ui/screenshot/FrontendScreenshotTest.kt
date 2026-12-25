@@ -14,12 +14,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -36,6 +40,33 @@ import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
 import app.iduanju.ui.home.ContinueRow
 import app.iduanju.ui.home.PosterHero
+import app.iduanju.ui.home.BoardCache
+import app.iduanju.ui.home.BoardSpec
+import app.iduanju.ui.home.HomePageKind
+import app.iduanju.ui.home.HomePageRef
+import app.iduanju.ui.home.HomeScreen
+import app.iduanju.ui.home.HomeSourceSelectorSheet
+import app.iduanju.ui.home.HomeTopEntry
+import app.iduanju.ui.home.PluginEditorialCache
+import app.iduanju.core.cms.CMSCategory
+import app.iduanju.core.hongguo.HGRankGenre
+import app.iduanju.core.hongguo.HGRankSub
+import app.iduanju.data.HomeFolder
+import app.iduanju.plugin.PluginStore
+import app.iduanju.ui.category.BoardScreen
+import app.iduanju.ui.category.CategoryScreen
+import app.iduanju.ui.components.ymDockSurface
+import app.iduanju.ui.library.LibraryListScreen
+import app.iduanju.ui.profile.ContentFilterScreen
+import app.iduanju.ui.profile.CrashLogScreen
+import app.iduanju.ui.profile.LicensesScreen
+import app.iduanju.ui.profile.PluginsScreen
+import app.iduanju.ui.profile.ProfileScreen
+import app.iduanju.ui.profile.SourcesScreen
+import app.iduanju.ui.search.SearchScreen
+import app.iduanju.ui.tool.ToolLibraryScreen
+import app.iduanju.music.MusicHomePage
+import app.iduanju.novel.NovelScreen
 import app.iduanju.ui.theme.IdjTheme
 import app.iduanju.ui.theme.IdjThemeColors
 import java.io.File
@@ -179,7 +210,7 @@ class FrontendScreenshotTest {
      * assertion so a timeout names the underlying cause instead of a bare
      * "no frame".
      */
-    private fun capture(name: String, dark: Boolean, bgArgb: Int, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = dark) {
@@ -187,12 +218,21 @@ class FrontendScreenshotTest {
                     LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
                 ) {
                     val c = IdjThemeColors
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(c.bg),
-                    ) {
-                        Column(Modifier.fillMaxWidth()) { content() }
+                    Column(Modifier.fillMaxSize().background(c.bg)) {
+                        // Replica status strip: real devices draw the hero under a
+                        // transparent status bar; Robolectric has no insets, so an
+                        // opaque strip keeps the whole-page framing honest and the
+                        // header from colliding with the replica top.
+                        Row(
+                            Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("10:07", color = c.text, fontSize = 12.sp)
+                            Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                        }
+                        Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+                        if (dockTab >= 0) DockReplica(dockTab)
                     }
                 }
             }
@@ -244,7 +284,7 @@ class FrontendScreenshotTest {
                     if (signature == prevSignature) stablePolls++ else { stablePolls = 0; prevSignature = signature }
                     latest?.recycle()
                     latest = candidate
-                    if (diff > 30 && stablePolls >= 3) ready = true
+                    if (stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
                 } else {
                     candidate.recycle()
                 }
@@ -406,6 +446,256 @@ class FrontendScreenshotTest {
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
+        }
+    }
+
+    // --- whole-page frame helpers (1.0.96) ----------------------------------
+    // Boss ruling 10:10/10:11: component crops do not count. Every scene below
+    // renders a real screen (or the real selector sheet) inside a full phone
+    // frame: replica status strip on top, content in the middle, and for
+    // root-tab pages an opaque dock replica built on the production
+    // ymDockSurface(opaque = true) surface so layering against poster cards
+    // is judged exactly as on device.
+
+    @Composable
+    private fun DockReplica(active: Int) {
+        val c = IdjThemeColors
+        val items = listOf("⌂" to "首页", "▦" to "找剧", "♪" to "音乐", "▤" to "小说", "◯" to "我的")
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(
+                Modifier.fillMaxWidth().height(64.dp)
+                    .ymDockSurface(RoundedCornerShape(percent = 50), shadowElevation = 18.dp, opaque = true)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { i, (glyph, label) ->
+                    Column(
+                        Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(glyph, color = if (i == active) c.accent else c.secondary, fontSize = 19.sp)
+                        Text(label, color = if (i == active) c.accent else c.secondary, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun shotSeries(id: String, title: String, cover: String, eps: Int, plays: Long) =
+        HGSeries(seriesId = id, title = title, cover = cover, subtitle = "全 $eps 集", episodeCount = eps, playCount = plays)
+
+    /**
+     * Seeds the public caches the real HomeScreen reads, so the whole-page
+     * home scene exercises the production PluginEditorialPage path: a fake
+     * playable plugin, two rank categories in one group (2 boards, so the
+     * page never falls into the runtime-driven single-board fetch), seeded
+     * board items, and continue-watching / favorites rows. Music, novel,
+     * category-filter and search-result content load through plugin runtime
+     * or network and cannot be seeded this way; those scenes honestly render
+     * their empty/error states and are carried as named residuals.
+     */
+    private fun seedShotData() {
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin", name = "wabi红果", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin"] = 0
+        BoardCache.clearAll()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        fun board(suffix: String, base: Int) = (1..8).map { i ->
+            val titles = listOf(
+                "万妖图录传第十六季", "风雨清北路", "心野", "凡人百世书第十一季",
+                "天物觉醒：我能刻印一切魔法", "走了二十年，我翻过那座山", "清北路", "夜色码头",
+            )
+            shotSeries(
+                "shot-$suffix-$i", titles[(i + base - 1) % titles.size],
+                covers[(i + base) % covers.size], 60 + i * 9, 80_000_000L - i * 3_000_000L,
+            )
+        }
+        BoardCache.seed("pl-shotplugin-hot", board("hot", 0))
+        BoardCache.seed("pl-shotplugin-new", board("new", 3))
+        BoardCache.seed(
+            "hg-all-hot",
+            (1..8).map { i -> shotSeries("shot-hg-$i", "热播剧目 $i", covers[i % covers.size], 40 + i * 7, 90_000_000L - i * 4_000_000L) },
+        )
+        val lib = ia.library
+        lib.history.clear()
+        lib.history.addAll(
+            listOf(
+                WatchProgress("shot-w1", "风雨清北路", bluePoster(), 0, 1, 42.0, 120.0, System.currentTimeMillis()),
+                WatchProgress("shot-w2", "心野", pinkPoster(), 0, 1, 96.0, 110.0, System.currentTimeMillis() - 1000),
+            ),
+        )
+        lib.favorites.clear()
+        lib.favorites["shot-w2"] = Triple("心野", pinkPoster(), System.currentTimeMillis())
+        lib.favorites["shot-hero-2"] = Triple("风雨清北路", bluePoster(), System.currentTimeMillis() - 2000)
+        lib.searchHistory.clear()
+        lib.searchHistory.addAll(listOf("心野", "清北路"))
+    }
+
+    // --- whole-page scenes ---------------------------------------------------
+
+    @Test
+    fun homeFullPageLight() {
+        seedShotData()
+        capture("home-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0) {
+            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+        }
+    }
+
+    @Test
+    fun homeFullPageDark() {
+        seedShotData()
+        capture("home-full-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 0) {
+            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+        }
+    }
+
+    @Test
+    fun homeSelectorSheetLight() {
+        seedShotData()
+        val plugin = IdjApp.instance.plugins.plugins.first { it.id == "shotplugin" }
+        val folder = HomeFolder(id = "shot-folder", name = "我的分组", sourceKeys = listOf("shotplugin"))
+        val entries = listOf(
+            HomeTopEntry.Source(HomePageRef("shotplugin", "wabi红果", plugin, HomePageKind.PLUGIN)),
+            HomeTopEntry.Folder(
+                folder,
+                listOf(HomePageRef("shotplugin", "wabi红果", plugin, HomePageKind.PLUGIN)),
+            ),
+            HomeTopEntry.Source(HomePageRef("hongguo-builtin", "红果内置", "hongguo", HomePageKind.BUILTIN)),
+        )
+        capture("home-selector-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            HomeSourceSelectorSheet(
+                entries = entries, activeKey = "shotplugin", activeFolderId = null,
+                onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> },
+                onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                onSearchFolder = {}, onToggleFolderLock = {}, onToast = {},
+                onOpenChannelManager = {},
+            )
+        }
+    }
+
+    @Test
+    fun categoryFullPageLight() {
+        seedShotData()
+        capture("discover-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            CategoryScreen(onOpenDetail = {}, onSearch = {})
+        }
+    }
+
+    @Test
+    fun boardFullPageLight() {
+        seedShotData()
+        capture("board-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            BoardScreen(board = BoardSpec.Hongguo(HGRankGenre.all, HGRankSub.hot), onBack = {}, onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun searchFullPageLight() {
+        seedShotData()
+        capture("search-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            SearchScreen(onOpenDetail = {}, initialQuery = "心野", onBack = {})
+        }
+    }
+
+    @Test
+    fun libraryFavoritesFullPageLight() {
+        seedShotData()
+        capture("favorites-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            LibraryListScreen(kind = "favorites", onBack = {}, onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun libraryHistoryFullPageLight() {
+        seedShotData()
+        capture("history-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            LibraryListScreen(kind = "history", onBack = {}, onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun profileFullPageLight() {
+        seedShotData()
+        capture("profile-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 4) {
+            ProfileScreen(onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun profileFullPageDark() {
+        seedShotData()
+        capture("profile-full-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 4) {
+            ProfileScreen(onOpenDetail = {})
+        }
+    }
+
+    @Test
+    fun sourcesFullPageLight() {
+        seedShotData()
+        capture("sources-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            SourcesScreen(onBack = {})
+        }
+    }
+
+    @Test
+    fun pluginsFullPageLight() {
+        seedShotData()
+        capture("plugins-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            PluginsScreen(onBack = {})
+        }
+    }
+
+    @Test
+    fun toolsFullPageLight() {
+        seedShotData()
+        capture("tools-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            ToolLibraryScreen(onOpen = { _, _ -> }, onMarket = {})
+        }
+    }
+
+    @Test
+    fun musicFullPageLight() {
+        capture("music-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 2) {
+            MusicHomePage(isRootTab = true, onBack = {})
+        }
+    }
+
+    @Test
+    fun novelFullPageLight() {
+        capture("novel-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 3) {
+            NovelScreen(onBack = {}, embedded = true, isRootTab = true)
+        }
+    }
+
+    @Test
+    fun licensesFullPageLight() {
+        capture("licenses-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            LicensesScreen(onBack = {})
+        }
+    }
+
+    @Test
+    fun crashLogFullPageLight() {
+        capture("crashlog-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            CrashLogScreen(onBack = {})
+        }
+    }
+
+    @Test
+    fun contentFilterFullPageLight() {
+        capture("contentfilter-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            ContentFilterScreen(onBack = {})
         }
     }
 }

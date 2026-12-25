@@ -61,6 +61,9 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
@@ -1962,6 +1965,294 @@ private fun ChannelTab(
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Compact-phone source selector (boss 10:08 ruling): the horizontal channel
+ * bar and folder-member strip no longer sit over the immersive poster. The
+ * current group/source is a pill at the top-left; this sheet lists every
+ * top-bar entry (folders with their members, then standalone sources) and
+ * carries the same long-press management actions the old bar provided
+ * (pin, move to folder, rename, hide, disable/uninstall, folder edit/lock/
+ * dissolve, member remove/rename), so no function is lost by removing the
+ * strips from the header. Locked folders show no members until unlocked
+ * through their row (device-auth handled by [onSelectFolder]).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun HomeSourceSelectorSheet(
+    entries: List<HomeTopEntry>,
+    activeKey: String,
+    activeFolderId: String?,
+    onDismiss: () -> Unit,
+    onSelectSource: (HomePageRef) -> Unit,
+    onSelectFolder: (app.iduanju.data.HomeFolder, List<HomePageRef>) -> Unit,
+    onEditFolder: (app.iduanju.data.HomeFolder) -> Unit,
+    onNewFolderWithSource: (String) -> Unit,
+    onRenameSource: (HomePageRef) -> Unit,
+    onSearchFolder: (String) -> Unit,
+    onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
+    onToast: (String) -> Unit,
+    onOpenChannelManager: () -> Unit,
+) {
+    val c = IdjThemeColors
+    val app = IdjApp.instance
+    val settings = app.settings
+    val visibleTokens = remember(entries) { entries.map { it.token } }
+    val haptic = LocalHapticFeedback.current
+    var menuToken by remember { mutableStateOf<String?>(null) }
+    var subFolderExpanded by remember { mutableStateOf(false) }
+
+    fun closeAnd(block: () -> Unit) { onDismiss(); block() }
+
+    @Composable
+    fun RowButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+        Box(Modifier.size(36.dp).clip(CircleShape).pressClick(0.9f, label = "更多操作", onClick = onClick), contentAlignment = Alignment.Center) { content() }
+    }
+
+    GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true) {
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            entries.forEach { entry ->
+                when (entry) {
+                    is HomeTopEntry.Folder -> {
+                        val lockedNow = entry.folder.locked && entry.folder.id !in settings.unlockedFolderIds
+                        val isActiveFolder = entry.folder.id == activeFolderId
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (isActiveFolder) c.accentSoft else c.card)
+                                .pressClick(0.98f, label = entry.folder.name) { closeAnd { onSelectFolder(entry.folder, entry.members) } }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(folderIconVector(entry.folder.icon, lockedNow), null, tint = if (isActiveFolder) c.accent else c.secondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(entry.folder.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(if (lockedNow) "已锁定" else "${entry.members.size} 个片源", color = c.secondary, fontSize = 12.sp)
+                            Box {
+                                RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
+                                    Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+                                }
+                                SelectorFolderMenu(
+                                    expanded = menuToken == entry.token,
+                                    onDismiss = { menuToken = null },
+                                    folder = entry.folder,
+                                    members = entry.members,
+                                    tokens = visibleTokens,
+                                    onEditFolder = { menuToken = null; onDismiss(); onEditFolder(it) },
+                                    onSearchFolder = { menuToken = null; onDismiss(); onSearchFolder(it) },
+                                    onToggleFolderLock = { menuToken = null; onToggleFolderLock(it) },
+                                    onToast = onToast,
+                                )
+                            }
+                        }
+                        if (lockedNow) {
+                            Row(Modifier.padding(start = 34.dp, top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Lock, null, tint = c.secondary, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("点上方文件夹验证后查看片源", color = c.secondary, fontSize = 12.sp)
+                            }
+                        } else {
+                            entry.members.forEach { m ->
+                                val on = m.key == activeKey
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 22.dp).clip(RoundedCornerShape(12.dp))
+                                        .background(if (on) c.accentSoft else Color.Transparent)
+                                        .pressClick(0.98f, label = m.label) { closeAnd { onSelectSource(m) } }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(m.label, color = if (on) c.accent else c.text, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Box {
+                                        RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuToken = "member:" + m.key }) {
+                                            Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(17.dp))
+                                        }
+                                        SelectorMemberMenu(
+                                            expanded = menuToken == "member:" + m.key,
+                                            onDismiss = { menuToken = null },
+                                            folderName = entry.folder.name,
+                                            member = m,
+                                            onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
+                                            onToast = onToast,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is HomeTopEntry.Source -> {
+                        val on = entry.page.key == activeKey
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(if (on) c.accentSoft else c.card)
+                                .pressClick(0.98f, label = entry.page.label) { closeAnd { onSelectSource(entry.page) } }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (on) Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(16.dp)) else Spacer(Modifier.width(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(entry.page.label, color = if (on) c.accent else c.text, fontSize = 15.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Box {
+                                RowButton({ haptic.performHapticFeedback(HapticFeedbackType.LongPress); subFolderExpanded = false; menuToken = entry.token }) {
+                                    Icon(Icons.Rounded.MoreHoriz, null, tint = c.secondary, modifier = Modifier.size(18.dp))
+                                }
+                                SelectorSourceMenu(
+                                    expanded = menuToken == entry.token,
+                                    onDismiss = { menuToken = null },
+                                    entry = entry,
+                                    entriesSize = entries.size,
+                                    visibleTokens = visibleTokens,
+                                    subExpanded = subFolderExpanded,
+                                    onToggleSub = { subFolderExpanded = !subFolderExpanded },
+                                    onNewFolder = { menuToken = null; onDismiss(); onNewFolderWithSource(it) },
+                                    onRename = { menuToken = null; onDismiss(); onRenameSource(it) },
+                                    onToast = onToast,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.card)
+                .pressClick(0.98f, label = "频道管理") { onDismiss(); onOpenChannelManager() }
+                .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Tune, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("频道管理（排序、收起与显示）", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectorSourceMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    entry: HomeTopEntry.Source,
+    entriesSize: Int,
+    visibleTokens: List<String>,
+    subExpanded: Boolean,
+    onToggleSub: () -> Unit,
+    onNewFolder: (String) -> Unit,
+    onRename: (HomePageRef) -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    val app = IdjApp.instance
+    val settings = app.settings
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("置顶到最前") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); settings.pinTopBarToken(entry.token, visibleTokens); onToast("已置顶「${entry.page.label}」") })
+        if (entry.page.canHideFromHome) {
+            DropdownMenuItem(text = { Text(if (subExpanded) "加入文件夹 ▾" else "加入文件夹 ▸") }, leadingIcon = { Icon(Icons.Outlined.Folder, null, tint = c.accent, modifier = Modifier.size(18.dp)) }, onClick = onToggleSub)
+            if (subExpanded) {
+                settings.homeFolders.forEach { f ->
+                    DropdownMenuItem(text = { Text("   ↳ ${f.name} (${f.sourceKeys.size})") },
+                        onClick = { onDismiss(); settings.moveSourceToFolder(entry.page.key, f.id); onToast("已移入「${f.name}」") })
+                }
+                DropdownMenuItem(text = { Text("   + 新建文件夹并移入…", color = c.accent, fontWeight = FontWeight.SemiBold) },
+                    onClick = { onDismiss(); onNewFolder(entry.page.key) })
+            }
+            DropdownMenuItem(text = { Text("修改显示别名") }, leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onRename(entry.page) })
+            if (entriesSize > 1) {
+                DropdownMenuItem(text = { Text("仅从顶栏收起") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); settings.setHomeHidden(entry.page.key, true); onToast("已从顶栏收起「${entry.page.label}」（搜索仍可用）") })
+            }
+            HorizontalDivider()
+            when (entry.page.target) {
+                HomeSource.channels -> DropdownMenuItem(text = { Text("关闭「频道」入口", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); settings.updateShowChannelsTab(false); onToast("已关闭「频道」入口") })
+                HomeSource.manga -> DropdownMenuItem(text = { Text("关闭「漫画」入口", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); settings.updateShowMangaTab(false); onToast("已关闭「漫画」入口") })
+                HomeSource.novel -> DropdownMenuItem(text = { Text("关闭「小说」入口", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                    onClick = { onDismiss(); settings.updateShowNovelTab(false); onToast("已关闭「小说」入口") })
+                is PluginStore.Installed -> {
+                    val pl = entry.page.target
+                    DropdownMenuItem(text = { Text("停用该插件", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                        onClick = { onDismiss(); app.plugins.setEnabled(pl.id, false); onToast("已停用「${entry.page.label}」") })
+                    DropdownMenuItem(text = { Text("彻底卸载插件", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                        onClick = { onDismiss(); app.plugins.remove(pl.id); onToast("已卸载「${pl.name}」") })
+                }
+                is CMSSite -> {
+                    val site = entry.page.target
+                    DropdownMenuItem(text = { Text("停用采集站", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                        onClick = { onDismiss(); app.cms.setEnabled(site.key, false); onToast("已停用「${entry.page.label}」") })
+                    DropdownMenuItem(text = { Text("删除采集站", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+                        onClick = { onDismiss(); app.cms.remove(site.key); onToast("已删除「${site.name}」") })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectorFolderMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    folder: app.iduanju.data.HomeFolder,
+    members: List<HomePageRef>,
+    tokens: List<String>,
+    onEditFolder: (app.iduanju.data.HomeFolder) -> Unit,
+    onSearchFolder: (String) -> Unit,
+    onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    val app = IdjApp.instance
+    val settings = app.settings
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("编辑文件夹") }, leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onEditFolder(folder) })
+        DropdownMenuItem(text = { Text("添加 / 移出片源") }, leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onEditFolder(folder) })
+        DropdownMenuItem(text = { Text("仅搜此文件夹") }, leadingIcon = { Icon(Icons.Filled.Search, null, tint = c.accent, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onSearchFolder(folder.id) })
+        DropdownMenuItem(text = { Text("整组停用片源") }, leadingIcon = { Icon(Icons.Outlined.PauseCircle, null, modifier = Modifier.size(18.dp)) },
+            onClick = {
+                onDismiss()
+                val pIds = members.mapNotNull { (it.target as? PluginStore.Installed)?.id }
+                if (pIds.isNotEmpty()) app.plugins.setEnabledBatch(pIds.toSet(), false)
+                members.mapNotNull { (it.target as? CMSSite)?.key }.forEach { app.cms.setEnabled(it, false) }
+                onToast("已整组停用「${folder.name}」片源")
+            })
+        DropdownMenuItem(text = { Text(if (folder.locked) "关闭隐私锁" else "开启隐私锁") }, leadingIcon = { Icon(if (folder.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleFolderLock(folder) })
+        DropdownMenuItem(text = { Text("置顶此文件夹") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); settings.pinTopBarToken("folder:" + folder.id, tokens); onToast("已置顶「${folder.name}」") })
+        HorizontalDivider()
+        DropdownMenuItem(text = { Text("解散文件夹", color = c.danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = c.danger, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); settings.dissolveFolder(folder.id); onToast("已解散「${folder.name}」，片源已放回顶栏") })
+    }
+}
+
+@Composable
+private fun SelectorMemberMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    folderName: String,
+    member: HomePageRef,
+    onRename: (HomePageRef) -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    val app = IdjApp.instance
+    val settings = app.settings
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("移出文件夹到顶栏") },
+            onClick = { onDismiss(); settings.removeSourceFromFolder(member.key); onToast("已将「${member.label}」移出「${folderName}」") })
+        DropdownMenuItem(text = { Text("修改显示别名") }, onClick = { onDismiss(); onRename(member) })
+        (member.target as? PluginStore.Installed)?.let { pl ->
+            DropdownMenuItem(text = { Text("停用该插件", color = c.danger) },
+                onClick = { onDismiss(); app.plugins.setEnabled(pl.id, false) })
+        }
+        (member.target as? CMSSite)?.let { site ->
+            DropdownMenuItem(text = { Text("停用采集站", color = c.danger) },
+                onClick = { onDismiss(); app.cms.setEnabled(site.key, false) })
         }
     }
 }

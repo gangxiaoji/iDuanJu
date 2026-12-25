@@ -516,7 +516,7 @@ private fun FeedHero(board: BoardSpec?, onOpen: (String) -> Unit) {
     when {
         picks.isNotEmpty() -> PosterHero(board!!.title, picks, onOpen)
         items == null && failed != null -> ErrorState("加载失败", note = failed) { BoardCache.load(board, force = true) }
-        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) LocalLayoutMetrics.current.heightDp.dp * 0.52f else 248.dp), 22.dp)
+        items == null -> SkeletonBlock(Modifier.fillMaxWidth().height(if (LocalLayoutMetrics.current.tier == SizeTier.Compact) LocalLayoutMetrics.current.heightDp.dp * 0.46f else 248.dp), 22.dp)
     }
 }
 
@@ -618,7 +618,7 @@ internal fun PosterHero(board: String, picks: List<HGSeries>, onOpen: (String) -
             }.maxOrNull() ?: 149.dp
             val cardH = if (edgeToEdge && metrics.tier == SizeTier.Compact) {
                 // Immersive phone hero: big poster pinned to the top, filling the upper half of the screen.
-                maxOf(metrics.heightDp.dp * 0.52f, infoHeight + 36.dp)
+                maxOf(metrics.heightDp.dp * 0.46f, infoHeight + 36.dp)
             } else {
                 maxOf(minOf(heroWidth * 9f / 16f, 260.dp), infoHeight + 36.dp)
             }
@@ -654,10 +654,6 @@ private fun HeroPage(i: Int, s: HGSeries, board: String, count: Int, pager: Page
         }) {
         AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.fillMaxSize().background(HeroScrim))
-        HomeFmt.progress(s)?.let { progress ->
-            val badgeTop = if (LocalHomeTopInset.current == 0.dp) LocalHomeHeaderHeight.current + 8.dp else 14.dp
-            HomeBadge(DS.spaced(progress), Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = badgeTop))
-        }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
