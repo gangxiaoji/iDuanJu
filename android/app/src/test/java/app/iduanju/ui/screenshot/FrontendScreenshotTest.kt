@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
@@ -45,7 +46,7 @@ import app.iduanju.ui.home.BoardSpec
 import app.iduanju.ui.home.HomePageKind
 import app.iduanju.ui.home.HomePageRef
 import app.iduanju.ui.home.HomeScreen
-import app.iduanju.ui.home.HomeSourceSelectorSheet
+import app.iduanju.ui.home.HomeSourceSelectorSheetContent
 import app.iduanju.ui.home.HomeTopEntry
 import app.iduanju.ui.home.PluginEditorialCache
 import app.iduanju.core.cms.CMSCategory
@@ -573,14 +574,24 @@ class FrontendScreenshotTest {
             ),
             HomeTopEntry.Source(HomePageRef("hongguo-builtin", "红果内置", "hongguo", HomePageKind.BUILTIN)),
         )
+        // GlassBottomSheet/ModalBottomSheet renders in a popup window that
+        // host-view drawing cannot capture (blank frame in CI 51708440183),
+        // so render the extracted sheet body directly under a replica header.
         capture("home-selector-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
-            HomeSourceSelectorSheet(
-                entries = entries, activeKey = "shotplugin", activeFolderId = null,
-                onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> },
-                onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
-                onSearchFolder = {}, onToggleFolderLock = {}, onToast = {},
-                onOpenChannelManager = {},
-            )
+            val c = IdjThemeColors
+            Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择分组与片源", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                HomeSourceSelectorSheetContent(
+                    entries = entries, activeKey = "shotplugin", activeFolderId = null,
+                    onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> },
+                    onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                    onSearchFolder = {}, onToggleFolderLock = {}, onToast = {},
+                    onOpenChannelManager = {},
+                )
+            }
         }
     }
 

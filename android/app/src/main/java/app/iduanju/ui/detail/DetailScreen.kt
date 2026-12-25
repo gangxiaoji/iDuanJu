@@ -55,7 +55,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -64,7 +63,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -806,14 +807,16 @@ private fun PrimaryPlayButton(
 }
 
 
-/** Immersive poster melt (restored after 1.0.92 rejection): the phone poster
- * art extends [posterBlendHeight] below its nominal 3:4 box and dissolves into
- * the page ground with one long multi-stop gradient -- the accepted 1.0.86
- * immersive geometry, now driven by the sampled palette's muted extension
- * mixes so the lower stops carry poster colour without ever forming the
- * 1.0.92 colour block or the 1.0.91 blank gap. Stops are fractions of the
+/** Immersive poster melt (1.0.86 geometry, tightened 2026-12-25): the phone
+ * poster art extends a SHORT [posterBlendHeight] below its nominal 3:4 box
+ * and dissolves straight into the page ground -- title/meta/stats ride the
+ * art foot, then one short alpha-to-ground gradient at the poster bottom
+ * edge melts into c.bg and the synopsis follows immediately. No middle
+ * colour band under the stats row (the 96dp opaque zone tail left a pale
+ * strip separating poster from synopsis on the boss's 10:22 screenshot),
+ * no 1.0.92 colour block, no 1.0.91 blank gap. Stops are fractions of the
  * extended height (poster + blend), strictly increasing, ending at c.bg. */
-internal val posterBlendHeight: Dp = 96.dp
+internal val posterBlendHeight: Dp = 48.dp
 
 internal fun posterBlendStops(posterHeight: Float, blendHeight: Float): List<Float> {
     val total = (posterHeight + blendHeight).coerceAtLeast(1f)
@@ -939,11 +942,14 @@ internal fun DetailPosterHero(
         if (sampled != null) sampledPosterArgb = sampled
     }
     if (fullBleed && onPoster) {
-        // Immersive melt (1.0.86 geometry): the art extends 96dp past its
-        // nominal box and dissolves in one long gradient -- sampled zone
-        // scrim behind the title at the art foot, melting to the exact plain
-        // page ground at the box bottom, so nothing tinted continues below
-        // the hero (no colour block, no downward wash).
+        // Immersive melt (1.0.86 geometry): the art extends a short 48dp
+        // past its nominal box and dissolves in one short gradient -- sampled
+        // zone scrim behind the title at the art foot, then the 1.0.86
+        // alpha-to-ground ramp (c.bg at growing alpha over the art itself),
+        // reaching the exact plain page ground at the box bottom. The stats
+        // row rides this tail (its chips are solid zone colour, so it stays
+        // readable), only a 10dp spacer follows it, and the synopsis starts
+        // right below -- no middle band, no colour block, no downward wash.
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val posterH = maxWidth * 4f / 3f
             val blendH = posterBlendHeight
@@ -956,9 +962,9 @@ internal fun DetailPosterHero(
                             stops[0] to Color.Black.copy(alpha = 0.30f),
                             stops[1] to Color.Transparent,
                             stops[2] to Color.Transparent,
-                            stops[3] to posterZone.copy(alpha = 0.55f),
-                            stops[4] to posterZone.copy(alpha = 0.85f),
-                            stops[5] to lerpColor(posterZone, c.bg, 0.55f),
+                            stops[3] to posterZone.copy(alpha = 0.62f),
+                            stops[4] to c.bg.copy(alpha = 0.55f),
+                            stops[5] to c.bg.copy(alpha = 0.88f),
                             stops[6] to c.bg,
                         ),
                     ),
@@ -1306,58 +1312,71 @@ private fun InlineStatsRow(
     val c = IdjThemeColors
     val stats = detailStatItems(d.rating, d.ratingCount, d.hotText, d.favoriteCount.toLong())
     if (stats.isEmpty()) return
-    // Fitted row: widths shared equally so the row never overflows the right
-    // edge the way the scrolling row did (boss screenshot A2213398). Chip
-    // colours come from the sampled poster palette when present (solid zone
-    // chips keep text readable on the melt tail for light/dark posters);
+    // Adaptive fitted row (boss 10:22 screenshot A2217495: the rating chip
+    // ellipsised its count to "8.9 · ..." under equal/char-count weights --
+    // fixed per-chip overhead (star, gaps, padding) was not counted, so the
+    // rating chip came out too narrow for its own text). Chip widths are now
+    // intrinsic, sized from the MEASURED text widths plus that overhead; if
+    // the row still exceeds the available width, label/value fonts, padding
+    // and gaps scale down together (floor 72%) so all three chips show in
+    // full instead of truncating. Chip colours come from the sampled poster
+    // palette when present (solid zone chips stay readable on the melt);
     // null palette = plain page colours below the hero.
-    Row(
-        modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // Widths proportional to each chip's estimated display width
-        // (CJK chars count double; floored): equal thirds ellipsised the
-        // rating count ("8.4 · 21…"), plain char counts ellipsised the
-        // heat chip ("4830 万热…") — both seen on the 411dp renders.
-        val weights = stats.map { (label, value) ->
-            val displayWidth = (label + value).fold(0) { acc, ch -> acc + if (ch.code > 127) 2 else 1 }
-            displayWidth.coerceAtLeast(12).toFloat()
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val availDp = if (maxWidth == Dp.Infinity) Float.MAX_VALUE else maxWidth.value
+        val labelStyle = TextStyle(fontSize = 11.5.sp)
+        val valueStyle = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        fun measuredDp(text: String, style: TextStyle): Float =
+            with(density) { textMeasurer.measure(text, style).size.width.toDp().value }
+        val chipWidths = stats.map { (label, value) ->
+            val overhead = 16f + 3f + if (label == "评分") 12f + 3f else 0f
+            measuredDp(label, labelStyle) + measuredDp(value, valueStyle) + overhead
         }
-        stats.forEachIndexed { index, (label, value) ->
-            val isRating = label == "评分"
-            val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
-                else if (isRating) c.accentSoft else c.glass
-            val chipBorder = if (posterPalette != null) Color(posterPalette.chipLabelArgb).copy(alpha = 0.35f) else c.accentLine
-            Row(
-                Modifier.weight(weights[index]).height(28.dp).clip(RoundedCornerShape(9.dp))
-                    .background(chipBg)
-                    .then(if (isRating) Modifier.border(0.7.dp, chipBorder, RoundedCornerShape(9.dp)) else Modifier)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                if (isRating) Icon(
-                    Icons.Filled.Star, null, Modifier.size(12.dp),
-                    tint = if (posterPalette != null) Color(posterPalette.chipRatingArgb) else c.accentWarm,
-                )
-                Text(
-                    label,
-                    color = if (posterPalette != null) Color(posterPalette.chipLabelArgb) else c.secondary,
-                    fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    value,
-                    color = when {
-                        posterPalette != null && isRating -> Color(posterPalette.chipRatingArgb)
-                        posterPalette != null -> Color(posterPalette.chipValueArgb)
-                        isRating -> c.accentWarm
-                        else -> c.text
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+        val totalWidth = chipWidths.sum() + 8f * (stats.size - 1).coerceAtLeast(0)
+        val scale = if (totalWidth > 0f) (availDp * 0.99f / totalWidth).coerceIn(0.72f, 1f) else 1f
+        val labelSp = (11.5f * scale).sp
+        val valueSp = (12f * scale).sp
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((8f * scale).coerceAtLeast(5f).dp),
+        ) {
+            stats.forEachIndexed { index, (label, value) ->
+                val isRating = label == "评分"
+                val chipBg = if (posterPalette != null) Color(posterPalette.chipBackgroundArgb).copy(alpha = 0.92f)
+                    else if (isRating) c.accentSoft else c.glass
+                val chipBorder = if (posterPalette != null) Color(posterPalette.chipLabelArgb).copy(alpha = 0.35f) else c.accentLine
+                Row(
+                    Modifier.height(28.dp).clip(RoundedCornerShape(9.dp))
+                        .background(chipBg)
+                        .then(if (isRating) Modifier.border(0.7.dp, chipBorder, RoundedCornerShape(9.dp)) else Modifier)
+                        .padding(horizontal = (8f * scale).coerceAtLeast(5f).dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (isRating) Icon(
+                        Icons.Filled.Star, null, Modifier.size((12f * scale).coerceAtLeast(9f).dp),
+                        tint = if (posterPalette != null) Color(posterPalette.chipRatingArgb) else c.accentWarm,
+                    )
+                    Text(
+                        label,
+                        color = if (posterPalette != null) Color(posterPalette.chipLabelArgb) else c.secondary,
+                        fontSize = labelSp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        value,
+                        color = when {
+                            posterPalette != null && isRating -> Color(posterPalette.chipRatingArgb)
+                            posterPalette != null -> Color(posterPalette.chipValueArgb)
+                            isRating -> c.accentWarm
+                            else -> c.text
+                        },
+                        fontSize = valueSp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
