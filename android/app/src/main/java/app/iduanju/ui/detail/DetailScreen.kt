@@ -1321,7 +1321,8 @@ private fun InlineStatsRow(
         // rating count ("8.4 · 21…"), plain char counts ellipsised the
         // heat chip ("4830 万热…") — both seen on the 411dp renders.
         val weights = stats.map { (label, value) ->
-            (label + value).sumOf { ch -> if (ch.code > 127) 2 else 1 }.coerceAtLeast(12).toFloat()
+            val displayWidth: Int = (label + value).sumOf { ch -> if (ch.code > 127) 2 else 1 }
+            displayWidth.coerceAtLeast(12).toFloat()
         }
         stats.forEachIndexed { index, (label, value) ->
             val isRating = label == "评分"
