@@ -991,7 +991,7 @@ class AdultHistoryBackupRestoreE2ETest {
         assertFalse(unlockedFolder.first { it.seriesId == preMarked.seriesId }.homeGroupAdult)
         assertNotNull(app.library.visibleContinueWatching(adultIds, adultUnlocked = true).firstOrNull { it.seriesId == preMarked.seriesId })
         assertEquals(
-            listOf(preMarked.seriesId),
+            listOf(preMarked.seriesId, unrelated.seriesId, unknownSource.seriesId),
             app.library.visibleContinueWatching(adultIds, true, folder.id, folderAdult = true).map { it.seriesId },
         )
         assertEquals(preMarked.seriesId, app.library.progressForFolder(
@@ -1778,11 +1778,13 @@ class AdultHistoryBackupRestoreE2ETest {
                 folderId = adultOwner.id, folderAdult = true,
             ).firstOrNull { it.seriesId == sid },
         )
-        assertTrue(
+        // Display shelf follows the open gate globally (1.0.101); the repair above
+        // still proves exact-folder attribution stays partitioned in storage.
+        assertNotNull(
             app.library.visibleContinueWatching(
                 setOf(adultOwner.id, adultWrong.id), adultUnlocked = true,
                 folderId = adultWrong.id, folderAdult = true,
-            ).none { it.seriesId == sid },
+            ).firstOrNull { it.seriesId == sid },
         )
     }
 
