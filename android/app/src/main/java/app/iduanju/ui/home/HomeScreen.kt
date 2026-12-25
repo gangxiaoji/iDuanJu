@@ -414,7 +414,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 if (redirect != null) {
                     lastSettledPageIndex = redirect
                     coldRestoreDone = true
-                    pagesNow.getOrNull(redirect)?.let { settings.setLastHomePageKey(it.key) }
+                    pagesNow.getOrNull(redirect)?.let { settings.saveLastHomePageKey(it.key) }
                     pager.scrollToPage(redirect)
                     return@collect
                 }
@@ -425,7 +425,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 ?: settings.homeFolders.firstOrNull { settledPage.key in it.sourceKeys }
             if (owner != null) settings.setFolderLastActive(owner.id, settledPage.key)
             coldRestoreDone = true
-            settings.setLastHomePageKey(settledPage.key)
+            settings.saveLastHomePageKey(settledPage.key)
         }
     }
     val activeFolderEntry by remember {

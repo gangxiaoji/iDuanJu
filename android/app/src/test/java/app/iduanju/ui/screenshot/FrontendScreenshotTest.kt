@@ -880,7 +880,7 @@ class FrontendScreenshotTest {
         val covers = listOf(pinkPoster(), earthPoster(), redPoster(), bluePoster())
         BoardCache.seed("pl-shotplugin2-hot", (1..8).map { i -> shotSeries("shot2-hot-$i", "冷启第二源剧目 $i", covers[i % covers.size], 50 + i * 5, 50_000_000L - i * 2_000_000L) })
         BoardCache.seed("pl-shotplugin2-new", (1..8).map { i -> shotSeries("shot2-new-$i", "冷启第二源新剧 $i", covers[(i + 1) % covers.size], 40 + i * 5, 40_000_000L - i * 2_000_000L) })
-        ia.settings.setLastHomePageKey("plugin:shotplugin2")
+        ia.settings.saveLastHomePageKey("plugin:shotplugin2")
         try {
             capture("home-coldstart-second-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0) {
                 HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})

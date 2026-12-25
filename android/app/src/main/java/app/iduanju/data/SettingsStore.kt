@@ -546,7 +546,7 @@ class SettingsStore(ctx: Context) {
     }
 
     @Synchronized
-    fun setLastHomePageKey(key: String) {
+    fun saveLastHomePageKey(key: String) {
         if (key.isBlank()) { clearLastHomePageKey(); return }
         val norm = normalizeHomeKey(key)
         if (norm.isBlank() || norm == lastHomePageKey) return
