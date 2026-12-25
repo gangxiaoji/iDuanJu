@@ -670,17 +670,17 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     val selectorLabel = activeFolderEntry?.folder?.name ?: current.label
                     Row(
                         Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
                             Modifier
                                 .height(44.dp)
-                                .widthIn(max = 118.dp)
+                                .widthIn(max = 104.dp)
                                 .ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true)
                                 .testTag("home.sourceSelector")
                                 .pressClick(0.98f, label = "选择分组与片源") { showSourceSelector = true }
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Filled.KeyboardArrowDown, null, tint = if (headerOnPoster) Color.White else c.secondary, modifier = Modifier.size(16.dp))
@@ -702,15 +702,15 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                     SearchFolderJump.sourceKey = current.key.takeIf { it.startsWith("plugin:") || it.startsWith("cms:") }
                                     onSearch()
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Filled.Search, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 homeSearchEntryPlaceholder(current.key, current.label, activeFolderEntry?.folder?.name),
                                 color = if (headerOnPoster) Color.White.copy(alpha = 0.88f) else c.secondary,
-                                fontSize = 14.5.sp,
+                                fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

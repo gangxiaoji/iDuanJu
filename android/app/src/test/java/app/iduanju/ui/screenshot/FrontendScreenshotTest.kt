@@ -10,6 +10,8 @@ import android.graphics.Shader
 import android.net.Uri
 import android.os.Looper
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -331,25 +333,30 @@ class FrontendScreenshotTest {
             tags = listOf("爱情", "都市爱情", "故人重逢"),
         )
         val eps = (1..3).map { HGEpisode(it, "vid$it") }
-        DetailPosterHero(
-            d = d,
-            sid = "shot-detail",
-            startEp = 0,
-            eps = eps,
-            playTitle = "继续第 1 集",
-            resumeFraction = 0f,
-            canSwitchSource = false,
-            onSwitchSource = {},
-            onPlay = { _, _ -> },
-            showActions = true,
-            topInset = true,
-            horizontalPadding = 20.dp,
-        )
-        // Body below the hero on the plain page ground: the hero melt must end
-        // exactly here with no tinted rectangle continuing under the synopsis.
         val c = IdjThemeColors
-        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 20.dp, vertical = 14.dp)) {
-            Text(synopsis, color = c.text, fontSize = 15.sp, lineHeight = 23.sp)
+        // Single scrolling root: capture()'s Box stacks multiple roots on top
+        // of each other, which drew the synopsis over the poster (CI
+        // 51709837324 shots) instead of below the hero as on device.
+        Column(Modifier.fillMaxSize().background(c.bg).verticalScroll(rememberScrollState())) {
+            DetailPosterHero(
+                d = d,
+                sid = "shot-detail",
+                startEp = 0,
+                eps = eps,
+                playTitle = "继续第 1 集",
+                resumeFraction = 0f,
+                canSwitchSource = false,
+                onSwitchSource = {},
+                onPlay = { _, _ -> },
+                showActions = true,
+                topInset = true,
+                horizontalPadding = 20.dp,
+            )
+            // Body below the hero on the plain page ground: the hero melt must end
+            // exactly here with no tinted rectangle continuing under the synopsis.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                Text(synopsis, color = c.text, fontSize = 15.sp, lineHeight = 23.sp)
+            }
         }
     }
 
@@ -408,6 +415,8 @@ class FrontendScreenshotTest {
     @Test
     fun homeImmersiveHeroContinueAndRankLight() {
         capture("home-hero-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val hc = IdjThemeColors
+            Column(Modifier.fillMaxSize().background(hc.bg).verticalScroll(rememberScrollState())) {
             // Immersive hero: edge-to-edge poster pinned to the top (no side
             // gutters, no bottom corners), title/meta/CTA on its foot scrim.
             PosterHero(board = "热播榜", picks = heroPicks(), onOpen = {})
@@ -433,12 +442,14 @@ class FrontendScreenshotTest {
                     PosterCell(s, rank = i + 1, subtitle = "8850 万热度", onOpen = {}, modifier = Modifier.weight(1f))
                 }
             }
+            }
         }
     }
 
     @Test
     fun homeImmersiveHeroDarkTheme() {
         capture("home-hero-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             PosterHero(board = "热播榜", picks = heroPicks(), onOpen = {})
             val c = IdjThemeColors
             Text(
@@ -447,6 +458,7 @@ class FrontendScreenshotTest {
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
+            }
         }
     }
 
