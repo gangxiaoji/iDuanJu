@@ -295,6 +295,12 @@ class PlayerSession internal constructor(
     /** Episodes of the current line (the default line's when the title has one). */
     val episodes: List<HGEpisode> get() = line?.episodes?.takeIf { it.isNotEmpty() } ?: detail?.episodes.orEmpty()
     val episode: HGEpisode? get() = episodes.getOrNull(epIndex)
+    /** Folder ownership for a download started from here: same resolution as history writes,
+     *  so an adult-folder episode's task stays sealed while the folder is locked. */
+    val downloadOrigin: HomeFolderPlaybackOrigin?
+        get() = playbackOriginForHistoryWrite(IdjApp.instance.settings.homeFolders, seriesId, homeFolderOrigin)
+    /** The player's own quality preference, which download tasks follow by default. */
+    val downloadPreferQuality: String? get() = lib.preferredQuality(seriesId)
     private val livePlugin: Boolean = app.iduanju.core.plugin.PluginVideo.pluginId(seriesId)?.let { pid ->
         val store = IdjApp.instance.plugins
         store.plugins.firstOrNull { it.id == pid }?.type == "live" ||

@@ -76,6 +76,7 @@ import app.iduanju.ui.components.rememberSystemReduceMotion
 import app.iduanju.ui.detail.DetailScreen
 import app.iduanju.ui.home.HomeScreen
 import app.iduanju.ui.player.PlayerScreen
+import app.iduanju.ui.downloads.DownloadsScreen
 import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.search.SearchScreen
 import app.iduanju.ui.rss.RssArticleScreen
@@ -399,6 +400,12 @@ fun RootScreen(initialRoute: String? = null) {
                                 }
                             }
                         composable("profile") { ProfileScreen(onOpenDetail = { nav.navigate(Routes.detail(it)) }) }
+                        composable("downloads") {
+                            DownloadsScreen(
+                                onBack = { nav.popBackStack() },
+                                onOpenPlayer = { sid, ep, origin -> nav.navigate(Routes.player(sid, ep, origin)) },
+                            )
+                        }
                         composable("rss") {
                             RssHomeScreen(
                                 onOpenArticle = { id -> nav.navigate("rss/article/${android.net.Uri.encode(id)}") },

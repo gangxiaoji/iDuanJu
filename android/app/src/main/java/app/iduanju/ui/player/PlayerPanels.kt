@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -75,6 +76,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import app.iduanju.ui.components.GlassBackdropState
 import app.iduanju.ui.components.LocalReduceMotion
+import kotlinx.coroutines.launch
 
 /**
  * The one settings sheet: 选集 / 倍速 / 画质 / 音轨字幕 / 更多 / 弹幕设置 / 频道. Tablets get a centred floating glass
@@ -91,6 +93,31 @@ internal fun BoxScope.PanelHost(
     val last = remember { arrayOfNulls<PlayerPanel>(1) }
     if (open != null) last[0] = open
     val shown = last[0]
+    val panelCtx = androidx.compose.ui.platform.LocalContext.current
+    val panelScope = rememberCoroutineScope()
+    val onDownloadEpisode: () -> Unit = {
+        val ep = session.episode
+        when {
+            session.live -> session.hint = "直播内容不支持下载"
+            ep == null -> session.hint = "暂无可下载的集数"
+            else -> {
+                val targetEp = ep
+                val targetSid = session.seriesId
+                val targetTitle = session.detail?.title.orEmpty()
+                val targetCover = session.detail?.cover.orEmpty()
+                val targetOrigin = session.downloadOrigin
+                val targetPrefer = session.downloadPreferQuality
+                val targetLive = session.live
+                panelScope.launch {
+                    val msg = VideoDownloads.enqueueEpisodes(
+                        panelCtx, targetSid, targetTitle, targetCover,
+                        listOf(targetEp), targetOrigin, targetLive, targetPrefer,
+                    )
+                    session.hint = msg
+                }
+            }
+        }
+    }
     val metrics = dims.metrics
     val danmaku = shown == PlayerPanel.Danmaku
     val centered = dims.tablet && !danmaku
@@ -141,7 +168,7 @@ internal fun BoxScope.PanelHost(
                         PlayerPanel.Speed -> SpeedPanel(session) { ui.panel = null }
                         PlayerPanel.Quality -> QualityPanel(session) { ui.panel = null }
                         PlayerPanel.Tracks -> TracksPanel(session)
-                        PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onCopyTitle)
+                        PlayerPanel.More -> MorePanel(session, ui, enhance, nextDrama, onDownloadEpisode, onCopyTitle)
                         PlayerPanel.Danmaku -> DanmakuSettingsSheet(pc = IdjDarkColors, onDismiss = { ui.panel = null }, onReset = { session.hint = "弹幕设置已重置" })
                         PlayerPanel.Channels -> ChannelList(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { session.select(it) }
                         PlayerPanel.Guide -> GuidePanel(session, Modifier.fillMaxWidth().weight(1f, fill = false)) { ui.panel = null }
@@ -467,7 +494,7 @@ private fun TracksPanel(session: PlayerSession) {
 // ── 更多 ────────────────────────────────────────────────────────────────────────────────────────────────
 
 @Composable
-private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, onCopyTitle: () -> Unit) {
+private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceState, nextDrama: NextDramaController, onDownloadEpisode: () -> Unit = {}, onCopyTitle: () -> Unit) {
     val sleepNote = when {
         session.sleepMode == -1 -> "定时：播完本集"
         session.sleepMode > 0 && session.sleepEndMs > 0L -> "定时：约 ${((session.sleepEndMs - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L) + 1} 分钟后暂停"
@@ -521,6 +548,8 @@ private fun MorePanel(session: PlayerSession, ui: PlayerUi, enhance: EnhanceStat
         QuickPill(if (session.muted) "已静音" else "静音", if (session.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp, session.muted, Modifier.weight(1f)) { session.toggleMute() }
         QuickPill(if (session.channelList) "复制频道名" else "复制剧名", Icons.Filled.ContentCopy, false, Modifier.weight(1f), onCopyTitle)
     }
+    Spacer(Modifier.height(8.dp))
+    QuickPill("下载本集", Icons.Rounded.Download, false, Modifier.fillMaxWidth()) { onDownloadEpisode() }
 }
 
 @Composable

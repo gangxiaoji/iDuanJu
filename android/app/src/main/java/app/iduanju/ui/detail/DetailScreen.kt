@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -173,10 +174,12 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     var errorCode by remember(seriesId) { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var switchSourceOpen by remember { mutableStateOf(false) }
+    var downloadOpen by remember { mutableStateOf(false) }
     var nestedLoadingMore by remember(activeSid) { mutableStateOf(false) }
     var nestedLoadError by remember(activeSid) { mutableStateOf<String?>(null) }
     var verifyingSite by remember(activeSid) { mutableStateOf(false) }
     val detailScope = rememberCoroutineScope()
+    val ctx = LocalContext.current
 
     val availableSwitchSources = remember(activeSid, ia.plugins.plugins.toList(), ia.cms.sites.toList(), ia.cms.adultUnlocked, ia.tvbox.activeRepo) {
         collectSwitchableSources(ia, activeSid)
@@ -311,7 +314,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val pinned by remember(pinThresholdPx) { derivedStateOf { scroll.value > pinThresholdPx } }
     var episodeDrawerOpen by remember { mutableStateOf(false) }
     val predictiveBackProgress = remember { Animatable(0f) }
-    PredictiveBackHandler(enabled = !episodeDrawerOpen && !switchSourceOpen) { progressFlow ->
+    PredictiveBackHandler(enabled = !episodeDrawerOpen && !switchSourceOpen && !downloadOpen) { progressFlow ->
         try {
             progressFlow.collect { event ->
                 predictiveBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
@@ -330,6 +333,13 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
+    val openDownloads: () -> Unit = {
+        when {
+            live -> GlassToast.show("直播内容不支持下载")
+            eps.isEmpty() -> GlassToast.show("暂无可下载集数")
+            else -> downloadOpen = true
+        }
+    }
     // 海报版入口：主按钮、选集、选季直达内容与富内容视频块统一走既有全屏播放器路由，
     // 参数与旧内嵌一致（sid/集号、续播由会话按进度恢复、文件夹来源、记住的源与画质偏好）。
     val play: (String, Int) -> Unit = { s, ep ->
@@ -441,6 +451,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     resumeFraction = resumeFraction,
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
+                                    onDownload = openDownloads,
                                     onPlay = play,
                                     showActions = true,
                                     topInset = false,
@@ -471,6 +482,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                     startEp = startEp,
                                     canSwitchSource = canSwitchSource,
                                     onSwitchSource = { switchSourceOpen = true },
+                                    onDownload = openDownloads,
                                     showActions = false,
                                     nestedLoadingMore = nestedLoadingMore,
                                     nestedLoadError = nestedLoadError,
@@ -504,6 +516,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             eps = eps,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
+                            onDownload = openDownloads,
                             onPlay = play,
                             showActions = true,
                             topInset = false,
@@ -585,6 +598,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                             resumeFraction = resumeFraction,
                             canSwitchSource = canSwitchSource,
                             onSwitchSource = { switchSourceOpen = true },
+                            onDownload = openDownloads,
                             onPlay = play,
                             showActions = false,
                             topInset = true,
@@ -609,6 +623,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                                 startEp = startEp,
                                 canSwitchSource = canSwitchSource,
                                 onSwitchSource = { switchSourceOpen = true },
+                                onDownload = openDownloads,
                                 nestedLoadingMore = nestedLoadingMore,
                                 nestedLoadError = nestedLoadError,
                                 onLoadMoreNested = loadMoreNested,
@@ -674,6 +689,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             ) {
                 PrimaryPlayButton(playTitle, resumeFraction, true, Modifier.weight(1f), height = 46.dp) { play(activeSid, startEp) }
                 d?.let { Heart(activeSid, it, 46.dp, floating = true) }
+                DownloadButton(46.dp, floating = true) { openDownloads() }
                 if (canSwitchSource) SwitchSourceButton(46.dp, floating = true) { switchSourceOpen = true }
             }
         }
@@ -763,6 +779,34 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 switchActive(cand.series.seriesId, target?.origin)
             },
         )
+    }
+
+    if (downloadOpen && !detailInPip) {
+        val ddDownload = d
+        if (ddDownload != null) {
+            app.iduanju.ui.downloads.DownloadEpisodeSheet(
+                sid = activeSid,
+                eps = eps,
+                startEp = startEp,
+                preferQuality = lib.preferredQuality(activeSid),
+                onDismiss = { downloadOpen = false },
+                onConfirm = { selected ->
+                    downloadOpen = false
+                    val targetSid = activeSid
+                    val targetTitle = ddDownload.title
+                    val targetCover = ddDownload.cover
+                    val targetOrigin = activeHomeFolderOrigin
+                    val targetLive = live
+                    val targetPrefer = lib.preferredQuality(activeSid)
+                    detailScope.launch {
+                        val msg = app.iduanju.ui.player.VideoDownloads.enqueueEpisodes(
+                            ctx, targetSid, targetTitle, targetCover, selected, targetOrigin, targetLive, targetPrefer,
+                        )
+                        GlassToast.show(msg, long = true)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -881,6 +925,7 @@ internal fun DetailPosterHero(
     resumeFraction: Float,
     canSwitchSource: Boolean,
     onSwitchSource: () -> Unit,
+    onDownload: () -> Unit = {},
     onPlay: (String, Int) -> Unit,
     showActions: Boolean,
     topInset: Boolean,
@@ -1176,6 +1221,7 @@ internal fun DetailPosterHero(
                     Heart(sid, d, 48.dp)
                     if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
                     ShareButton(d.title, 48.dp)
+                    DownloadButton(48.dp) { onDownload() }
                 }
             }
         }
@@ -1492,6 +1538,23 @@ private fun ShareButton(title: String, size: Dp) {
     }
 }
 
+@Composable
+private fun DownloadButton(size: Dp, floating: Boolean = false, onClick: () -> Unit) {
+    val c = IdjThemeColors
+    val haptics = rememberHaptics()
+    Box(
+        Modifier.size(size)
+            .ymControlSurface(CircleShape, floating = floating)
+            .pressClick(label = "下载") {
+                haptics.tick()
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.Download, null, Modifier.size(21.dp), tint = c.text)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TabletPortraitHero(
@@ -1502,6 +1565,7 @@ private fun TabletPortraitHero(
     startEp: Int,
     canSwitchSource: Boolean = false,
     onSwitchSource: () -> Unit = {},
+    onDownload: () -> Unit = {},
     onPlay: (String, Int) -> Unit,
 ) {
     val c = IdjThemeColors
@@ -1605,6 +1669,7 @@ private fun TabletPortraitHero(
                     Heart(sid, d, 50.dp)
                     if (canSwitchSource) SwitchSourceButton(50.dp, onClick = onSwitchSource)
                     ShareButton(d.title, 50.dp)
+                    DownloadButton(50.dp) { onDownload() }
                 }
             }
         }
@@ -1690,6 +1755,7 @@ private fun DetailBody(
     startEp: Int,
     canSwitchSource: Boolean = false,
     onSwitchSource: () -> Unit = {},
+    onDownload: () -> Unit = {},
     nestedLoadingMore: Boolean = false,
     nestedLoadError: String? = null,
     onLoadMoreNested: () -> Unit = {},
@@ -1715,6 +1781,7 @@ private fun DetailBody(
             Heart(sid, d, 48.dp)
             if (canSwitchSource) SwitchSourceButton(48.dp, onClick = onSwitchSource)
             ShareButton(d.title, 48.dp)
+            DownloadButton(48.dp) { onDownload() }
         }
     }
 
