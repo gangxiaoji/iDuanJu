@@ -21,6 +21,7 @@ import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -448,7 +450,7 @@ class VideoDownloadService : Service() {
 
 internal fun safeDownloadHeaders(headers: Map<String, String>): Map<String, String> =
     headers.entries
-        .filter { (k, v) -> k.isNotBlank() && !k.equals("range", true) && k.all { it.code in 0x21..0x7e && it != ':' } && v.all { it.code >= 0x20 && it.code != 0x7f.toChar() } }
+        .filter { (k, v) -> k.isNotBlank() && !k.equals("range", true) && k.all { it.code in 0x21..0x7e && it != ':' } && v.all { it.code >= 0x20 && it.code != 0x7f } }
         .associate { (k, v) -> k to v.trim() }
 
 internal fun contentRangeTotal(header: String?): Long? =
