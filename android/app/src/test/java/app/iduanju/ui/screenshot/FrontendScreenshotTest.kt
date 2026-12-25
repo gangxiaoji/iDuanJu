@@ -43,6 +43,7 @@ import app.iduanju.ui.theme.IdjTheme
 import app.iduanju.ui.theme.IdjThemeColors
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -153,7 +154,7 @@ class FrontendScreenshotTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             val layer = layerRef
             if (layer != null && layer.size.width > 0 && layer.size.height > 0) {
-                val candidate = runCatching { layer.toImageBitmap().asAndroidBitmap() }.getOrNull()
+                val candidate = runCatching { runBlocking { layer.toImageBitmap() }.asAndroidBitmap() }.getOrNull()
                 if (candidate != null) {
                     val px = candidate.getPixel(
                         candidate.width / 2,
