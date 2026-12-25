@@ -18,7 +18,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -33,10 +40,12 @@ import android.view.ViewGroup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGSeries
+import app.iduanju.core.hongguo.HGPage
 import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
@@ -46,6 +55,8 @@ import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
 import app.iduanju.ui.detail.DetailScreen
 import app.iduanju.ui.home.ContinueRow
+import app.iduanju.ui.home.FeedGrid
+import app.iduanju.ui.home.fullBleedWidth
 import app.iduanju.ui.home.PosterHero
 import app.iduanju.ui.home.BoardCache
 import app.iduanju.ui.home.BoardSpec
@@ -735,6 +746,120 @@ class FrontendScreenshotTest {
         Catalog.rememberPreview("ui-detail-full", "本地界面测试", earthPoster())
         capture("detail-full-scrolled-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), scrollUpSwipes = 3) {
             DetailScreen(seriesId = "ui-detail-full", onBack = {})
+        }
+    }
+
+    // --- emergency-fix scenes (1.0.100 candidate) ---------------------------
+    // Boss device reports on 1.0.99 (15:15-15:19): continue-watching bound to
+    // the first group/source only; a brought-out hidden group's hero showing
+    // a blank strip on the right (A2228697) with its history covers missing;
+    // cold start always returning to the first group.
+
+    /** Grid-path hero replica: single-board LazyVerticalGrid (16.dp content
+     * padding) with the production fullBleedWidth hero item. Column/editorial
+     * heroes already measure full-width (home-hero-light); the grid slot is
+     * the suspect, so the hero right edge is pixel-checked on this capture. */
+    @Test
+    fun homeGridHeroLight() {
+        capture("home-grid-hero-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val c = IdjThemeColors
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize().background(c.bg),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fullBleedWidth(16.dp)) {
+                        PosterHero(board = "梦影资源", picks = heroPicks(), onOpen = {}, horizontalPadding = 0.dp, edgeToEdge = true)
+                    }
+                }
+                item(key = "tabs", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("成人AI短剧    成人视频    全部榜单", color = c.text, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+                }
+                items(6) { i ->
+                    PosterCell(shotSeries("shot-grid-$i", "网格剧目 $i", bluePoster(), 60, 10_000_000L), rank = null, subtitle = "更新至7集", onOpen = {})
+                }
+            }
+        }
+    }
+
+    /** Continue-watching gate: a non-primary page (isPrimary=false on
+     * purpose) must show the row on its default tab after the fix. History
+     * is seeded by seedShotData; rows use folder=null (global ordinary). */
+    @Test
+    fun homeContinueNonPrimaryLight() {
+        seedShotData()
+        capture("home-continue-nonprimary-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            FeedGrid(
+                key = "shotgrid-continue",
+                cats = listOf("" to "推荐", "movie" to "电影"),
+                load = { _, _ ->
+                    HGPage(
+                        items = (1..8).map { i -> shotSeries("shot-fg-$i", "网格剧目 $i", bluePoster(), 60, 10_000_000L) },
+                        hasMore = false,
+                    )
+                },
+                onOpen = {},
+                isPrimary = false,
+                showHero = true,
+                homeFolder = null,
+            )
+        }
+    }
+
+    /** Cover fallback: a history row stored with a blank cover still shows
+     * the catalog preview cover for the same series. */
+    @Test
+    fun homeContinueCoverFallbackLight() {
+        Catalog.rememberPreview("shot-cover-fb", "封面回退剧", pinkPoster())
+        capture("home-continue-cover-fallback-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxSize().background(IdjThemeColors.bg)) {
+                ContinueRow(
+                    list = listOf(
+                        WatchProgress("shot-cover-fb", "封面回退剧", "", 0, 1, 42.0, 120.0, 0L),
+                        WatchProgress("shot-w2", "心野", pinkPoster(), 0, 1, 96.0, 110.0, 0L),
+                    ),
+                    onOpen = {},
+                )
+            }
+        }
+    }
+
+    /** Cold-start restore: with the last settled page saved as the second
+     * plugin page, HomeScreen must open on that page (header shows its
+     * source name), not the first group. Cleanup restores shared fixtures. */
+    @Test
+    fun homeColdStartSecondPageLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "影视源二", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers = listOf(pinkPoster(), earthPoster(), redPoster(), bluePoster())
+        BoardCache.seed("pl-shotplugin2-hot", (1..8).map { i -> shotSeries("shot2-hot-$i", "冷启第二源剧目 $i", covers[i % covers.size], 50 + i * 5, 50_000_000L - i * 2_000_000L) })
+        BoardCache.seed("pl-shotplugin2-new", (1..8).map { i -> shotSeries("shot2-new-$i", "冷启第二源新剧 $i", covers[(i + 1) % covers.size], 40 + i * 5, 40_000_000L - i * 2_000_000L) })
+        ia.settings.saveLastHomePageKey("plugin:shotplugin2")
+        try {
+            capture("home-coldstart-second-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+            BoardCache.items.remove("pl-shotplugin2-hot")
+            BoardCache.items.remove("pl-shotplugin2-new")
         }
     }
 

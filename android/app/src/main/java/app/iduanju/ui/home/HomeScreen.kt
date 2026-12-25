@@ -320,7 +320,13 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     val allManageable by remember { derivedStateOf { allManageableHomePages() } }
     val topEntries by remember { derivedStateOf { homeTopBarEntries(allManageable) } }
     val pages by remember { derivedStateOf { homePages() } }
-    val pager = rememberPagerState { pages.size }
+    // Cold-start restore (boss 15:19): reopening the app returns to the group/source
+    // last settled on instead of always restarting at page 0. The first pages
+    // snapshot reads already-loaded stores synchronously; the restore effect
+    // below covers pages that only appear later. A saved key whose page is now
+    // hidden/locked/deleted is absent from pages and falls back to page 0.
+    val startPage = remember { homeInitialPageIndex(pages, settings.lastHomePageKey) }
+    val pager = rememberPagerState(initialPage = startPage) { pages.size }
     var editingFolder by remember { mutableStateOf<app.iduanju.data.HomeFolder?>(null) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var createFolderSeedKey by remember { mutableStateOf<String?>(null) }
@@ -348,6 +354,22 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             pendingExplicitJumpPage = i
             pager.scrollToPage(i); HomeJump.label = null
         }
+    }
+    var coldRestoreDone by remember { mutableStateOf(startPage > 0) }
+    LaunchedEffect(pages.size) {
+        if (coldRestoreDone || pages.isEmpty()) return@LaunchedEffect
+        if (HomeJump.label != null || pendingExplicitJumpPage != -1) { coldRestoreDone = true; return@LaunchedEffect }
+        val target = homeInitialPageIndex(pages, settings.lastHomePageKey)
+        if (pager.currentPage == target) {
+            // Already on the restore target (initialPage path, or the saved page is
+            // the first visible one). Keep waiting only while pages may still grow
+            // and reveal the saved page; a no-op scroll would be wrong here.
+            if (target > 0) coldRestoreDone = true
+            return@LaunchedEffect
+        }
+        coldRestoreDone = true
+        pendingExplicitJumpPage = target
+        pager.scrollToPage(target)
     }
     val scope = rememberCoroutineScope()
     var tabScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -391,6 +413,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 val redirect = homeSwipeRedirectIndex(pagesNow, latestTopEntries, fromIndex, pageIndex)
                 if (redirect != null) {
                     lastSettledPageIndex = redirect
+                    coldRestoreDone = true
+                    pagesNow.getOrNull(redirect)?.let { settings.saveLastHomePageKey(it.key) }
                     pager.scrollToPage(redirect)
                     return@collect
                 }
@@ -400,6 +424,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
             val owner = homeFolderEntryForPageKey(latestTopEntries, settledPage.key)?.folder
                 ?: settings.homeFolders.firstOrNull { settledPage.key in it.sourceKeys }
             if (owner != null) settings.setFolderLastActive(owner.id, settledPage.key)
+            coldRestoreDone = true
+            settings.saveLastHomePageKey(settledPage.key)
         }
     }
     val activeFolderEntry by remember {

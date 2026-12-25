@@ -193,7 +193,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
             if (!heroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(headerH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (subs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
-            if (source == HomeSource.hongguo && watching.isNotEmpty()) item("watching", "watching") {
+            if (watching.isNotEmpty()) item("watching", "watching") {
                 Box(Modifier.padding(top = 24.dp)) { ContinueRow(watching, onOpen) }
             }
             itemsIndexed(boards, key = { _, b -> b.id }, contentType = { _, _ -> "shelf" }) { n, b -> BoardShelf(b, n == 0, onOpen) }
@@ -319,7 +319,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
             if (!edHeroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(edHeaderH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (tabs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
-            if (isPrimary && watching.isNotEmpty()) item("watching", "watching") {
+            if (watching.isNotEmpty()) item("watching", "watching") {
                 Box(Modifier.padding(top = 24.dp)) { ContinueRow(watching, onOpen) }
             }
             itemsIndexed(boards, key = { _, b -> b.id }, contentType = { _, _ -> "shelf" }) { n, b -> BoardShelf(b, n == 0, onOpen) }
@@ -475,7 +475,7 @@ private fun PluginSingleBoardPage(
                 }
             }
             if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(top = 14.dp, bottom = 8.dp)) }
-            if (isPrimary && watching.isNotEmpty()) item("watching", full, "watching") {
+            if (watching.isNotEmpty()) item("watching", full, "watching") {
                 Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
             }
             val dropCount = if (heroVisible) HERO_PICKS else 0
@@ -572,11 +572,21 @@ private class HeroMetrics(val contentWidth: Dp, val cardHeight: Dp, val ctaWidth
  * back by one padding, so the hero fills edge to edge with no white side
  * bands while the poster cells below keep their grid padding. */
 internal fun Modifier.fullBleedWidth(padding: Dp): Modifier = this.layout { measurable, constraints ->
-    val extraPx = padding.roundToPx() * 2
-    val wide = constraints.copy(minWidth = constraints.maxWidth + extraPx, maxWidth = constraints.maxWidth + extraPx)
+    // Measured on the 1.0.99 grid hero (Robolectric 411dp and the boss device):
+    // a full-span LazyGrid item arrives with maxWidth already one padding
+    // short of its slot, so measuring only +2*padding left the hero exactly
+    // one padding short on the right (16dp white strip, boss A2228697).
+    // Measure +3*padding to restore the full window width, but report only
+    // the slot width (constraints.maxWidth) and place shifted by -padding:
+    // reporting the measured width as the layout width left 8dp of white on
+    // the right and pushed the hero's left text off-screen, while reporting
+    // the slot width (CI 51752127798 diagnostic D) filled edge to edge with
+    // the title/CTA intact.
+    val padPx = padding.roundToPx()
+    val wide = constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + padPx * 3)
     val placeable = measurable.measure(wide)
-    layout(placeable.width, placeable.height) {
-        placeable.placeRelative(-padding.roundToPx(), 0)
+    layout(constraints.maxWidth, placeable.height) {
+        placeable.placeRelative(-padPx, 0)
     }
 }
 
@@ -966,8 +976,9 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 .background(Brush.linearGradient(listOf(Color(0xFF232836), Color(0xFF141720))))
                 .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
-            if (p.cover.isNotBlank()) {
-                AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+            val cover = p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+            if (cover.isNotBlank()) {
+                AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
             } else {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.align(Alignment.Center).size(30.dp), tint = Color.White.copy(0.22f))
             }
@@ -1011,7 +1022,10 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             .dsCard(18.dp).padding(start = 10.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
-                AsyncImage(p.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                val cover = p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+                if (cover.isNotBlank()) {
+                    AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                }
             }
             Column(Modifier.weight(1f)) {
                 Text(p.title, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

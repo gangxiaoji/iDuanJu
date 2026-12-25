@@ -199,6 +199,11 @@ class SettingsStore(ctx: Context) {
         private set
     var pinnedSearchSources by mutableStateOf<List<String>>(readStringList(KEY_PINNED_SEARCH))
         private set
+    /** Last settled home page (group + source), restored on cold start; null until first settle/save. */
+    var lastHomePageKey by mutableStateOf(
+        sp.getString(KEY_HOME_LAST_PAGE, null)?.takeIf { it.isNotBlank() }?.let(::normalizeHomeKey),
+    )
+        private set
     var unlockedFolderIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
@@ -332,6 +337,7 @@ class SettingsStore(ctx: Context) {
         homeFolders = readFolders()
         homeAliases = readStringMap(KEY_HOME_ALIASES)
         pinnedSearchSources = readStringList(KEY_PINNED_SEARCH)
+        lastHomePageKey = sp.getString(KEY_HOME_LAST_PAGE, null)?.takeIf { it.isNotBlank() }?.let(::normalizeHomeKey)
     }
 
     fun displayLabel(key: String, fallback: String): String =
@@ -540,6 +546,22 @@ class SettingsStore(ctx: Context) {
     }
 
     @Synchronized
+    fun saveLastHomePageKey(key: String) {
+        if (key.isBlank()) { clearLastHomePageKey(); return }
+        val norm = normalizeHomeKey(key)
+        if (norm.isBlank() || norm == lastHomePageKey) return
+        lastHomePageKey = norm
+        sp.edit().putString(KEY_HOME_LAST_PAGE, norm).apply()
+    }
+
+    @Synchronized
+    fun clearLastHomePageKey() {
+        if (lastHomePageKey == null) return
+        lastHomePageKey = null
+        sp.edit().remove(KEY_HOME_LAST_PAGE).apply()
+    }
+
+    @Synchronized
     fun dissolveFolder(folderId: String, foldMembers: Boolean = false) {
         val target = homeFolders.firstOrNull { it.id == folderId } ?: return
         val next = homeFolders.filterNot { it.id == folderId }
@@ -658,6 +680,7 @@ class SettingsStore(ctx: Context) {
         private const val KEY_HOME_HIDDEN = "stv.home.hiddenSources"
         internal const val KEY_HOME_FOLDERS = "stv.home.folders"
         private const val KEY_HOME_ALIASES = "stv.home.sourceAliases"
+        private const val KEY_HOME_LAST_PAGE = "stv.home.lastPageKey"
         private const val KEY_PINNED_SEARCH = "stv.search.pinnedSources"
         const val KEY_AUTO_REFRESH_SUBS = "stv.plugins.autoRefreshSubs"
         const val KEY_LAST_AUTO_REFRESH_SUBS_AT = "stv.plugins.lastAutoRefreshSubsAt"
