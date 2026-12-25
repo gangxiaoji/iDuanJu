@@ -167,7 +167,8 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     val gridTopInset = LocalHomeTopInset.current
     val gridHeaderH = LocalHomeHeaderHeight.current
     val gridHeroVisible = showHero && safeSel == 0 && items.size >= 5
-    SideEffect { LocalHomeHeroVisible.current(gridHeroVisible && gridTopInset == 0.dp) }
+    val gridHeroReport = LocalHomeHeroVisible.current
+    SideEffect { gridHeroReport(gridHeroVisible && gridTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     Box(Modifier.fillMaxSize()) {
         GlassPullToRefresh(

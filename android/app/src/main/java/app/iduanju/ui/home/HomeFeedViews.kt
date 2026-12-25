@@ -271,7 +271,8 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     }
 
     if (active is PluginSubTab.ActorRank) {
-        SideEffect { LocalHomeHeroVisible.current(false) }
+        val rankHeroReport = LocalHomeHeroVisible.current
+        SideEffect { rankHeroReport(false) }
         Box(Modifier.fillMaxSize().padding(top = LocalHomeHeaderHeight.current)) {
             app.iduanju.ui.profile.ActorRankList(rootBottomInset() + 16.dp, list, preferredPluginId = p.id) {
                 if (tabs.size > 1) subTabs(Modifier.padding(bottom = 6.dp))
@@ -305,7 +306,8 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val edHeaderH = LocalHomeHeaderHeight.current
     val edTopInset = LocalHomeTopInset.current
     val edHeroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
-    SideEffect { LocalHomeHeroVisible.current(edHeroVisible && edTopInset == 0.dp) }
+    val edHeroReport = LocalHomeHeroVisible.current
+    SideEffect { edHeroReport(edHeroVisible && edTopInset == 0.dp) }
 
     GlassPullToRefresh(refreshing, {
         if (!refreshing) scope.launch {
@@ -443,7 +445,8 @@ private fun PluginSingleBoardPage(
     val singleTopInset = LocalHomeTopInset.current
     val singleHeaderH = LocalHomeHeaderHeight.current
     val singleHeroVisible = items.size >= HERO_PICKS
-    SideEffect { LocalHomeHeroVisible.current(singleHeroVisible && singleTopInset == 0.dp) }
+    val singleHeroReport = LocalHomeHeroVisible.current
+    SideEffect { singleHeroReport(singleHeroVisible && singleTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val c = IdjThemeColors
     GlassPullToRefresh(refreshing, {
