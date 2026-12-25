@@ -19,9 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onRoot
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.platform.AndroidComposeView
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,14 +111,34 @@ class FrontendScreenshotTest {
 
     // --- capture ------------------------------------------------------------
 
+    /** Finds the AndroidComposeView hosting the test content. */
+    private fun composeView(): AndroidComposeView? {
+        fun find(v: View): AndroidComposeView? {
+            if (v is AndroidComposeView) return v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    find(v.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+        return find(composeRule.activity.window.decorView)
+    }
+
     /**
      * Renders [content] at phone width and writes `<name>.png` under
-     * `build/screenshot-tests/`. Polls semantics-root captures until the
-     * poster area (top strip, well above the hero foot) no longer has the
-     * page-ground colour, i.e. Coil has decoded the fake poster and drawn it.
-     * [bgArgb] is the page ground both themes resolve to for the check.
-     * The last capture failure is reported in the assertion so a timeout
-     * names the underlying cause instead of a bare "no frame".
+     * `build/screenshot-tests/`.
+     *
+     * Capture deliberately avoids semantics capture (`onRoot().captureToImage()`):
+     * under Robolectric it burns the whole screen wait on semantics-root idle
+     * (ComposeTimeoutException, 5/5 screenshots failed in CI 51699006941 while
+     * every other test passed). Instead this draws the AndroidComposeView
+     * straight onto a Bitmap and polls until the poster area (top strip, well
+     * above the hero foot) no longer has the page-ground colour, i.e. Coil has
+     * decoded the fake poster and drawn it. [bgArgb] is the page ground both
+     * themes resolve to for the check; the last draw error is reported in the
+     * assertion so a timeout names the underlying cause instead of a bare
+     * "no frame".
      */
     private fun capture(name: String, dark: Boolean, bgArgb: Int, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
@@ -143,10 +163,19 @@ class FrontendScreenshotTest {
         var ready = false
         val deadline = System.currentTimeMillis() + 25_000
         while (System.currentTimeMillis() < deadline && !ready) {
-            runCatching { composeRule.mainClock.advanceTimeByFrame() }
+            repeat(3) { runCatching { composeRule.mainClock.advanceTimeByFrame() } }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val view = composeView()
+            if (view == null || view.width <= 0 || view.height <= 0) {
+                lastError = "no laid-out AndroidComposeView"
+                Thread.sleep(150)
+                continue
+            }
             runCatching {
-                composeRule.onRoot().captureToImage().asAndroidBitmap()
+                val candidate = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(candidate)
+                view.draw(canvas)
+                candidate
             }.onSuccess { candidate ->
                 if (candidate.width > 0 && candidate.height > 0) {
                     val px = candidate.getPixel(
