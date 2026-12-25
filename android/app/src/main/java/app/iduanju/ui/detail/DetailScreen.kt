@@ -816,7 +816,7 @@ private fun PrimaryPlayButton(
  * strip separating poster from synopsis on the boss's 10:22 screenshot),
  * no 1.0.92 colour block, no 1.0.91 blank gap. Stops are fractions of the
  * extended height (poster + blend), strictly increasing, ending at c.bg. */
-internal val posterBlendHeight: Dp = 48.dp
+internal val posterBlendHeight: Dp = 72.dp
 
 internal fun posterBlendStops(posterHeight: Float, blendHeight: Float): List<Float> {
     val total = (posterHeight + blendHeight).coerceAtLeast(1f)
@@ -942,7 +942,7 @@ internal fun DetailPosterHero(
         if (sampled != null) sampledPosterArgb = sampled
     }
     if (fullBleed && onPoster) {
-        // Immersive melt (1.0.86 geometry): the art extends a short 48dp
+        // Immersive melt (1.0.86 geometry): the art extends a 72dp
         // past its nominal box and dissolves in one short gradient -- sampled
         // zone scrim behind the title at the art foot, then the 1.0.86
         // alpha-to-ground ramp (c.bg at growing alpha over the art itself),
@@ -962,7 +962,13 @@ internal fun DetailPosterHero(
                             stops[0] to Color.Black.copy(alpha = 0.30f),
                             stops[1] to Color.Transparent,
                             stops[2] to Color.Transparent,
-                            stops[3] to posterZone.copy(alpha = 0.62f),
+                            // Intermediate zone stops soften the ramp's slope
+                            // breaks so flat poster areas never show a contour
+                            // line at the title level (Mach band on the old
+                            // single transparent -> 0.75 jump).
+                            (stops[2] + (stops[3] - stops[2]) * 0.35f) to posterZone.copy(alpha = 0.28f),
+                            (stops[2] + (stops[3] - stops[2]) * 0.70f) to posterZone.copy(alpha = 0.52f),
+                            stops[3] to posterZone.copy(alpha = 0.75f),
                             stops[4] to c.bg.copy(alpha = 0.55f),
                             stops[5] to c.bg.copy(alpha = 0.88f),
                             stops[6] to c.bg,
@@ -984,8 +990,8 @@ internal fun DetailPosterHero(
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
-                            .padding(bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         val srcLabel = d?.source?.takeIf { it.isNotBlank() }
                         if (srcLabel != null) SourceBadgePill(srcLabel, canSwitchSource, onSwitchSource, posterPalette)
@@ -1042,11 +1048,11 @@ internal fun DetailPosterHero(
                 Column(
                     Modifier.fillMaxWidth()
                         .padding(horizontal = horizontalPadding)
-                        .padding(top = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                        .padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (d != null) InlineStatsRow(d, posterPalette = posterPalette)
-                    Spacer(Modifier.height((blendH - 38.dp).coerceAtLeast(0.dp)))
+                    Spacer(Modifier.height(10.dp))
                 }
             }
         }

@@ -469,7 +469,7 @@ fun Modifier.ymControlSurface(
     val c = IdjThemeColors
     val isDark = onMedia || c.dark
     val fill = when {
-        onMedia -> Color(0x990B0B0F)
+        onMedia -> Color(0xB30B0B0F)
         floating -> if (isDark) Color(0xD9121216) else Color(0xEBFCFBF8)
         else -> c.card
     }
@@ -543,7 +543,7 @@ fun Modifier.dsPinned(on: Boolean, haze: HazeState? = null): Modifier {
     return this
         .then(if (blur) Modifier.hazeEffect(haze!!, HazeStyle(c.pin, emptyList(), 20.dp, noiseFactor = 0f)) else Modifier)
         .drawWithContent {
-            drawRect(if (blur) Color.Transparent else c.bg.copy(alpha = 0.96f * a))
+            drawRect(if (blur) Color.Transparent else c.bg.copy(alpha = a))
             drawRect(c.pin.copy(alpha = c.pin.alpha * a))
             drawRect(c.hairline.copy(alpha = c.hairline.alpha * a), topLeft = Offset(0f, size.height - 1.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
             drawContent()

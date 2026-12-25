@@ -56,23 +56,30 @@ internal fun isPlayerWindowActive(): Boolean = windowOwner != null
  * Pure orientation resolver for player playback:
  * - explicit manual landscape uses `SCREEN_ORIENTATION_LANDSCAPE` (not raw `SENSOR_LANDSCAPE`) so holding
  *   the phone upright or lying down never flaps 90° <-> 270°;
- * - portrait media stays locked to portrait unless the user explicitly enters landscape.
+ * - portrait media stays locked to portrait unless the user explicitly enters landscape;
+ * - entering fullscreen playback follows the content on phones (boss 2026-12-25): known landscape
+ *   content ([contentLandscape]) forces landscape instead of falling back to sensor-follow portrait,
+ *   while the pre-first-frame portrait hold ([lockPortraitAutoRotate]) still wins until the real
+ *   aspect arrives, so a mis-inferred stream never rotates landscape -> portrait mid-load. Tablets
+ *   pass `contentLandscape = false` and keep the previous sensor-follow behaviour (pad drawer).
  */
 internal fun resolvePlayerOrientation(
     locked: Boolean,
     manual: Boolean?,
     lockPortraitAutoRotate: Boolean,
+    contentLandscape: Boolean = false,
 ): Int = when {
     locked -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
     manual == true -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     manual == false -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     lockPortraitAutoRotate -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    contentLandscape -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
     else -> ActivityInfo.SCREEN_ORIENTATION_USER
 }
 
-private fun requestOrientation(activity: Activity?, locked: Boolean, manual: Boolean?, lockPortraitAutoRotate: Boolean = false) {
+private fun requestOrientation(activity: Activity?, locked: Boolean, manual: Boolean?, lockPortraitAutoRotate: Boolean = false, contentLandscape: Boolean = false) {
     val act = activity ?: return
-    val target = resolvePlayerOrientation(locked, manual, lockPortraitAutoRotate)
+    val target = resolvePlayerOrientation(locked, manual, lockPortraitAutoRotate, contentLandscape)
     if (act.requestedOrientation != target) {
         act.requestedOrientation = target
     }
@@ -149,14 +156,23 @@ internal fun PlayerWindowEffects(
 ) {
     // Keep phones in portrait while video aspect is still unknown before first frame so portrait streams never
     // rotate landscape -> portrait mid-load when system auto-rotate is enabled.
-    val lockPortraitAutoRotate = !isTablet && (isPortraitMedia(session) || (session.videoAspect <= 0f && !session.firstFrame))
-    if (!embedded) LaunchedEffect(ui.locked, ui.manualLandscape, lockPortraitAutoRotate, activity) {
-        requestOrientation(activity, ui.locked, ui.manualLandscape, lockPortraitAutoRotate)
+    val portraitMedia = isPortraitMedia(session)
+    val lockPortraitAutoRotate = !isTablet && (portraitMedia || (session.videoAspect <= 0f && !session.firstFrame))
+    // Entering playback follows the content on phones: landscape content is forced landscape once its
+    // aspect is known (the portrait hold above still covers the unknown-aspect window), portrait
+    // content stays portrait via the lock. Tablets keep sensor-follow so the landscape pad drawer works.
+    val contentLandscape = !isTablet && !portraitMedia
+    val contentForcedLandscape = contentLandscape && !lockPortraitAutoRotate
+    if (!embedded) LaunchedEffect(ui.locked, ui.manualLandscape, lockPortraitAutoRotate, contentLandscape, activity) {
+        requestOrientation(activity, ui.locked, ui.manualLandscape, lockPortraitAutoRotate, contentLandscape)
     }
     // Only run the hardware orientation sensor for landscape-capable playback while waiting for the device to align
     // with a manual toggle. For portrait media, keep manual landscape stable until the user exits fullscreen.
-    val watchSensor = !embedded && ui.manualLandscape != null && !ui.locked && !lockPortraitAutoRotate
+    // When the content itself already forces landscape, a manual portrait override must stick instead of
+    // being handed back to the sensor (which would immediately snap back to the content landscape).
+    val watchSensor = !embedded && ui.manualLandscape != null && !ui.locked && !lockPortraitAutoRotate && !contentForcedLandscape
     val lockPortraitLatest by rememberUpdatedState(lockPortraitAutoRotate)
+    val contentLandscapeLatest by rememberUpdatedState(contentLandscape)
     DisposableEffect(activity, watchSensor) {
         if (!watchSensor) return@DisposableEffect onDispose {}
         val tracker = OrientationReleaseTracker()
@@ -179,7 +195,7 @@ internal fun PlayerWindowEffects(
                 ) {
                     tracker.reset()
                     ui.manualLandscape = null
-                    requestOrientation(activity, ui.locked, null, lockPortraitLatest)
+                    requestOrientation(activity, ui.locked, null, lockPortraitLatest, contentLandscapeLatest)
                 }
             }
         }

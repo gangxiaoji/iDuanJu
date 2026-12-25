@@ -77,6 +77,53 @@ class PlayerChromeTest {
     }
 
     @Test
+    fun playerEntryOrientationFollowsContentOnPhones() {
+        // Boss 2026-12-25: entering fullscreen playback follows the content instead of
+        // always entering portrait. Known landscape content (aspect > 1, so no portrait
+        // hold) with no manual override must force landscape, not sensor-follow USER.
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            resolvePlayerOrientation(locked = false, manual = null, lockPortraitAutoRotate = false, contentLandscape = true),
+        )
+        // Portrait content stays portrait (the caller also sets the portrait hold).
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            resolvePlayerOrientation(locked = false, manual = null, lockPortraitAutoRotate = true, contentLandscape = false),
+        )
+        // Unknown aspect before first frame: the portrait hold still wins over an
+        // inferred-landscape guess, so playback never rotates landscape -> portrait
+        // mid-load; once the real aspect arrives the hold drops and landscape applies.
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            resolvePlayerOrientation(locked = false, manual = null, lockPortraitAutoRotate = true, contentLandscape = true),
+        )
+        // Manual override beats the content direction both ways: the orientation
+        // toggle stays authoritative over content-forced landscape.
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            resolvePlayerOrientation(locked = false, manual = false, lockPortraitAutoRotate = false, contentLandscape = true),
+        )
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            resolvePlayerOrientation(locked = false, manual = true, lockPortraitAutoRotate = true, contentLandscape = false),
+        )
+        // Screen lock beats everything, content included.
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+            resolvePlayerOrientation(locked = true, manual = null, lockPortraitAutoRotate = false, contentLandscape = true),
+        )
+        // Tablets pass contentLandscape = false and keep sensor-follow (pad drawer path).
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_USER,
+            resolvePlayerOrientation(locked = false, manual = null, lockPortraitAutoRotate = false, contentLandscape = false),
+        )
+        // Leaving playback restores the app default (existing dispose path): portrait
+        // on phones, unrestricted on tablets, so exit never sticks in landscape.
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, defaultAppOrientation(smallestScreenWidthDp = 412))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, defaultAppOrientation(smallestScreenWidthDp = 600))
+    }
+
+    @Test
     fun orientationReleaseTrackerNeverSnapsPortraitVideoBackAndDebouncesHandoff() {
         val tracker = OrientationReleaseTracker(settleCooldownMs = 600L, holdDurationMs = 450L)
         // Portrait video manually toggled to landscape must NEVER release back to portrait when phone is held sideways

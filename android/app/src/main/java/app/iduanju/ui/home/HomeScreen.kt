@@ -517,12 +517,22 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent))),
                 )
             }
+            if (pinned) {
+                val statusTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
+                val meltTotal = headerHeightDp + statusTop + 28.dp
+                val meltSolid = if (meltTotal > 0.dp) ((headerHeightDp + statusTop) / meltTotal).coerceIn(0.3f, 0.9f) else 0.72f
+                Box(
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth().height(meltTotal)
+                        .background(Brush.verticalGradient(0f to c.bg, meltSolid to c.bg, 1f to c.bg.copy(alpha = 0f))),
+                )
+            }
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                 CompositionLocalProvider(LocalHomeHeaderLight provides headerOnPoster) {
                     Column(
-                        Modifier.fillMaxWidth().statusBarsPadding()
+                        Modifier.fillMaxWidth()
+                            .dsPinned(pinned, haze).statusBarsPadding()
                             .onSizeChanged { headerHeightPx = it.height }
-                            .dsPinned(pinned, haze).padding(top = 6.dp),
+                            .padding(top = 6.dp),
                     ) {
                 val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
@@ -646,7 +656,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else if (headerOnPoster) Color.White.copy(alpha = 0.9f) else c.secondary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Filled.FilterList, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.95f) else if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -667,7 +677,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         )
                     }
                 } else {
-                    val selectorLabel = activeFolderEntry?.folder?.name ?: current.label
+                    val selectorLabel = current.label
                     Row(
                         Modifier.padding(horizontal = metrics.pagePadding).fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -727,7 +737,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 Modifier.fillMaxSize().ymControlSurface(CircleShape, onMedia = headerOnPoster, floating = true),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.FilterList, null, tint = if (hasCustomChannels) c.accent else if (headerOnPoster) Color.White.copy(alpha = 0.9f) else c.secondary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Filled.FilterList, null, tint = if (headerOnPoster) Color.White.copy(alpha = 0.95f) else if (hasCustomChannels) c.accent else c.secondary, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -1047,11 +1057,11 @@ private fun HomeUpdateHubButton(
             contentAlignment = Alignment.Center,
         ) {
             if (detecting) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = if (onMedia) Color.White.copy(alpha = 0.95f) else c.accent)
             } else {
                 Icon(
                     Icons.Outlined.SystemUpdate, null,
-                    tint = if (count > 0) c.accent else if (onMedia) Color.White.copy(alpha = 0.9f) else c.secondary,
+                    tint = if (onMedia) Color.White.copy(alpha = 0.95f) else if (count > 0) c.accent else c.secondary,
                     modifier = Modifier.size(19.dp),
                 )
             }
