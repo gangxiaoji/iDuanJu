@@ -337,7 +337,7 @@ class FrontendScreenshotTest {
                         prevSignature = null
                     } else if (dragDone && stablePolls >= 2) {
                         ready = true
-                    } else if (stablePolls >= 3 && diff > 30 && swipesLeft > 0) {
+                    } else if (stablePolls >= 3 && swipesLeft > 0 && (diff > 30 || stablePolls >= 6)) {
                         // Scrolled-state scene: dispatch one synthetic upward
                         // swipe on the compose host, then keep polling until
                         // the scrolled frame itself settles.
@@ -352,7 +352,7 @@ class FrontendScreenshotTest {
                         swipesLeft--
                         stablePolls = 0
                         prevSignature = null
-                    } else if (!needsDrag && stablePolls >= 3 && (diff > 30 || stablePolls >= 8)) ready = true
+                    } else if (!needsDrag && stablePolls >= 3 && swipesLeft == 0 && (diff > 30 || stablePolls >= 8)) ready = true
                 } else {
                     candidate.recycle()
                 }
@@ -1147,7 +1147,7 @@ class FrontendScreenshotTest {
     @Test
     fun profileManageGroupLight() {
         seedShotData()
-        capture("profile-manage-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 4, scrollUpSwipes = 8, swipeStepFraction = 0.018f) {
+        capture("profile-manage-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 4, scrollUpSwipes = 5, swipeStepFraction = 0.018f) {
             ProfileScreen(onOpenDetail = {})
         }
     }
@@ -1155,7 +1155,7 @@ class FrontendScreenshotTest {
     @Test
     fun profileManageGroupDark() {
         seedShotData()
-        capture("profile-manage-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 4, scrollUpSwipes = 8, swipeStepFraction = 0.018f) {
+        capture("profile-manage-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), dockTab = 4, scrollUpSwipes = 5, swipeStepFraction = 0.018f) {
             ProfileScreen(onOpenDetail = {})
         }
     }
