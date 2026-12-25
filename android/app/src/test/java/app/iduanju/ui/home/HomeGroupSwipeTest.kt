@@ -65,6 +65,31 @@ class HomeGroupSwipeTest {
     }
 
     @Test
+    fun swipeInsideGroupStepsToAdjacentGroupRememberedSource() {
+        val (pages, entries) = fixture()
+        // Boss T439/T451: from A (a2) swiping right past a3 must switch GROUP
+        // to B's remembered b2 (index 4), not settle on a3 inside A.
+        assertEquals(4, homeSwipeRedirectIndex(pages, entries, fromIndex = 1, toIndex = 2))
+        // From B (b2) swiping left past b1 must switch to A's remembered a2 (1).
+        assertEquals(1, homeSwipeRedirectIndex(pages, entries, fromIndex = 4, toIndex = 3))
+    }
+
+    @Test
+    fun swipeAcrossGroupLandsOnRememberedAndEdgeBounces() {
+        val (pages, entries) = fixture()
+        // Cross-group settle on an edge plugin redirects to the remembered one.
+        assertEquals(1, homeSwipeRedirectIndex(pages, entries, fromIndex = 4, toIndex = 2))
+        assertEquals(4, homeSwipeRedirectIndex(pages, entries, fromIndex = 1, toIndex = 3))
+        // Landing exactly on the remembered source needs no redirect.
+        assertNull(homeSwipeRedirectIndex(pages, entries, fromIndex = 1, toIndex = 4))
+        // Same-group swipe at the first group edge bounces back to the start page.
+        assertEquals(2, homeSwipeRedirectIndex(pages, entries, fromIndex = 2, toIndex = 1))
+        // Invalid / equal indices never redirect.
+        assertNull(homeSwipeRedirectIndex(pages, entries, fromIndex = -1, toIndex = 3))
+        assertNull(homeSwipeRedirectIndex(pages, entries, fromIndex = 1, toIndex = 1))
+    }
+
+    @Test
     fun standaloneTargetAndInvalidIndicesNeedNoRedirect() {
         val (pages, entries) = fixture()
         assertNull(homeGroupEntryRedirectIndex(pages, entries, fromIndex = 4, toIndex = 5))

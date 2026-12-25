@@ -1995,7 +1995,6 @@ internal fun HomeSourceSelectorSheet(
     onSearchFolder: (String) -> Unit,
     onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
     onToast: (String) -> Unit,
-    onOpenChannelManager: () -> Unit,
 ) {
     GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true) {
         HomeSourceSelectorSheetContent(
@@ -2011,7 +2010,6 @@ internal fun HomeSourceSelectorSheet(
             onSearchFolder = onSearchFolder,
             onToggleFolderLock = onToggleFolderLock,
             onToast = onToast,
-            onOpenChannelManager = onOpenChannelManager,
         )
     }
 }
@@ -2045,7 +2043,6 @@ internal fun HomeSourceSelectorSheetContent(
     onSearchFolder: (String) -> Unit,
     onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
     onToast: (String) -> Unit,
-    onOpenChannelManager: () -> Unit,
 ) {
     val c = IdjThemeColors
     val app = IdjApp.instance
@@ -2198,13 +2195,6 @@ internal fun HomeSourceSelectorSheetContent(
                 }
             }
             null -> Unit
-        }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.card)
-            .pressClick(0.98f, label = "频道管理") { onDismiss(); onOpenChannelManager() }
-            .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Tune, null, tint = c.accent, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("频道管理（排序、收起与显示）", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }

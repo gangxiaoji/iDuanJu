@@ -284,6 +284,59 @@ internal fun homeGroupEntryRedirectIndex(
     return targetIndex.takeIf { it >= 0 && it != toIndex }
 }
 
+internal fun homeEntryLandingIndex(pages: List<HomePageRef>, entry: HomeTopEntry): Int? =
+    when (entry) {
+        is HomeTopEntry.Source -> pages.indexOfFirst { it.key == entry.page.key }.takeIf { it >= 0 }
+        is HomeTopEntry.Folder -> {
+            val present = entry.members.map { it.key }.filter { k -> pages.any { it.key == k } }
+            if (present.isEmpty()) null else {
+                val remembered = entry.folder.lastActiveKey
+                    ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+                    ?.takeIf { it in present }
+                    ?: present.first()
+                pages.indexOfFirst { it.key == remembered }.takeIf { it >= 0 }
+            }
+        }
+    }
+
+private fun homeEntryIndexForPage(entries: List<HomeTopEntry>, pages: List<HomePageRef>, pageIndex: Int): Int? {
+    val key = pages.getOrNull(pageIndex)?.key ?: return null
+    return entries.indexOfFirst { e ->
+        when (e) {
+            is HomeTopEntry.Folder -> e.members.any { it.key == key }
+            is HomeTopEntry.Source -> e.page.key == key
+        }
+    }.takeIf { it >= 0 }
+}
+
+/**
+ * Boss ruling (T439/T451): a horizontal swipe switches GROUP, never a plugin
+ * inside the group. Same-group settles step to the adjacent entry in the
+ * swipe direction (bouncing back at the ends); cross-group settles land on
+ * the target group's remembered source. Explicit jumps (selector etc.) are
+ * filtered by the caller via pendingExplicitJumpPage and never reach here.
+ */
+internal fun homeSwipeRedirectIndex(
+    pages: List<HomePageRef>,
+    entries: List<HomeTopEntry>,
+    fromIndex: Int,
+    toIndex: Int,
+): Int? {
+    if (fromIndex !in pages.indices || toIndex !in pages.indices || fromIndex == toIndex) return null
+    val dir = if (toIndex > fromIndex) 1 else -1
+    val fromEntryIdx = homeEntryIndexForPage(entries, pages, fromIndex)
+    val toEntryIdx = homeEntryIndexForPage(entries, pages, toIndex) ?: return null
+    val targetEntryIdx: Int = if (fromEntryIdx == toEntryIdx) {
+        var idx = toEntryIdx + dir
+        while (idx in entries.indices && homeEntryLandingIndex(pages, entries[idx]) == null) idx += dir
+        if (idx !in entries.indices) return fromIndex.takeIf { it != toIndex }
+        idx
+    } else toEntryIdx
+    val landing = homeEntryLandingIndex(pages, entries[targetEntryIdx])
+        ?: return fromIndex.takeIf { it != toIndex }
+    return landing.takeIf { it != toIndex }
+}
+
 internal sealed interface PluginSubTab {
     val id: String
     val label: String
