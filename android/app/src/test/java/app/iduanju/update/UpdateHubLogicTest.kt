@@ -26,9 +26,10 @@ class UpdateHubLogicTest {
         plugins: List<PluginUpdateItem> = emptyList(),
         failures: List<UpdateHubFailure> = emptyList(),
         checkedAt: Long = 1_000_000L,
+        appCurrent: String = "1.0.48",
     ) = UpdateHubSnapshot(
         checkedAtMs = checkedAt, appTag = if (appNew != null) "v$appNew-android" else null,
-        appCurrentVersion = "1.0.48", appNewVersion = appNew, appLatestVersion = appLatest,
+        appCurrentVersion = appCurrent, appNewVersion = appNew, appLatestVersion = appLatest,
         pluginUpdates = plugins, failures = failures, subscriptionsChecked = 1,
     )
 
@@ -243,5 +244,71 @@ class UpdateHubLogicTest {
         val pluginFailed = snapshot(failures = listOf(UpdateHubFailure("订阅S", "HTTP 403")))
         assertFalse(UpdateHubLogic.hasAppFailure(pluginFailed))
         assertEquals("App 本身 v1.0.48，已是最新", UpdateHubLogic.appStatusLine(pluginFailed))
+    }
+
+    @Test
+    fun `reconcile clears app update already installed but keeps plugin updates`() {
+        // Persisted before the update was installed: current 1.1.6, new 1.1.7.
+        // Reopening on 1.1.7 must not count the just-installed App update again.
+        val stale = snapshot(
+            appCurrent = "1.1.6", appNew = "1.1.7", appLatest = "1.1.7",
+            plugins = listOf(item("a"), item("b")),
+        )
+        val next = UpdateHubLogic.reconcileWithInstalled(stale, listOf(1, 1, 7))
+        assertEquals(null, next.appNewVersion)
+        assertEquals(null, next.appTag)
+        assertEquals("1.1.7", next.appCurrentVersion)
+        assertEquals(listOf("a", "b"), next.pluginUpdates.map { it.pluginId })
+        assertEquals(2, next.updateCount)
+        assertFalse(next.hasAppUpdate)
+        assertEquals(setOf("a", "b"), UpdateHubLogic.defaultSelectedKeys(next))
+    }
+
+    @Test
+    fun `reconcile keeps app update that is still newer than installed`() {
+        val stale = snapshot(
+            appCurrent = "1.1.6", appNew = "1.1.8", appLatest = "1.1.8",
+            plugins = listOf(item("a")),
+        )
+        // An intermediate install (1.1.7) is still older than the recorded update.
+        val next = UpdateHubLogic.reconcileWithInstalled(stale, listOf(1, 1, 7))
+        assertEquals("1.1.8", next.appNewVersion)
+        assertEquals("v1.1.8-android", next.appTag)
+        assertEquals("1.1.7", next.appCurrentVersion)
+        assertEquals(2, next.updateCount)
+        // Same installed version as recorded at detection time: unchanged.
+        assertEquals(stale, UpdateHubLogic.reconcileWithInstalled(stale, listOf(1, 1, 6)))
+    }
+
+    @Test
+    fun `reconcile clears app update when installed version passed it`() {
+        val stale = snapshot(appCurrent = "1.1.6", appNew = "1.1.7", appLatest = "1.1.7")
+        val next = UpdateHubLogic.reconcileWithInstalled(stale, listOf(1, 1, 8))
+        assertEquals(0, next.updateCount)
+        assertEquals("1.1.8", next.appCurrentVersion)
+        assertTrue(next.isFullyLatest)
+    }
+
+    @Test
+    fun `reconcile leaves snapshot untouched when installed version unknown`() {
+        val stale = snapshot(appCurrent = "1.1.6", appNew = "1.1.7", appLatest = "1.1.7")
+        assertEquals(stale, UpdateHubLogic.reconcileWithInstalled(stale, emptyList()))
+    }
+
+    @Test
+    fun `reconcile does not resurrect adult locked plugin updates`() {
+        val built = UpdateHubLogic.buildPluginUpdates(
+            installed = listOf(installed("secret", "1.0.0", adult = true), installed("b", "1.0.0")),
+            subscriptions = listOf(
+                sub("https://example.com/s.json", "S", entry("secret", "2.0.0"), entry("b", "2.0.0")),
+            ),
+            adultUnlocked = false,
+        )
+        val next = UpdateHubLogic.reconcileWithInstalled(
+            snapshot(appCurrent = "1.1.6", appNew = "1.1.7", plugins = built),
+            listOf(1, 1, 7),
+        )
+        assertEquals(listOf("b"), next.pluginUpdates.map { it.pluginId })
+        assertEquals(1, next.updateCount)
     }
 }

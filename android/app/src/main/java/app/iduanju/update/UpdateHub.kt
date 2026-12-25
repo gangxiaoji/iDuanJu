@@ -199,6 +199,27 @@ object UpdateHubLogic {
 
     fun withoutUpgraded(snapshot: UpdateHubSnapshot, upgradedPluginIds: Set<String>): UpdateHubSnapshot =
         snapshot.copy(pluginUpdates = snapshot.pluginUpdates.filterNot { it.pluginId in upgradedPluginIds })
+
+    /**
+     * Reconciles a persisted snapshot with the App version installed now.
+     * A detection made before an App update was installed still carries that
+     * update as appNewVersion; counting it again after the update (or after a
+     * newer one) would keep a stale badge on the home entry. The App component
+     * is kept only while the recorded new version is strictly newer than the
+     * installed version; plugin updates and failures are preserved unchanged.
+     */
+    fun reconcileWithInstalled(snapshot: UpdateHubSnapshot, installedVersion: List<Int>): UpdateHubSnapshot {
+        if (installedVersion.isEmpty()) return snapshot
+        val installedText = installedVersion.joinToString(".")
+        val newVersion = snapshot.appNewVersion?.let { AppRelease.parseVersion(it) }
+        val appStillNewer = newVersion != null && AppRelease.compare(newVersion, installedVersion) > 0
+        return if (appStillNewer) {
+            if (snapshot.appCurrentVersion == installedText) snapshot
+            else snapshot.copy(appCurrentVersion = installedText)
+        } else {
+            snapshot.copy(appCurrentVersion = installedText, appTag = null, appNewVersion = null)
+        }
+    }
 }
 
 /**
@@ -224,7 +245,10 @@ class UpdateHubController(
 
     private fun loadPersisted(): UpdateHubSnapshot? = runCatching {
         val raw = sp.getString(KEY_SNAPSHOT, null)?.takeIf { it.isNotBlank() } ?: return null
-        UpdateHubSnapshot.fromJSON(JSONObject(raw))
+        val loaded = UpdateHubSnapshot.fromJSON(JSONObject(raw))
+        val reconciled = UpdateHubLogic.reconcileWithInstalled(loaded, updater.currentVersion)
+        if (reconciled != loaded) persist(reconciled)
+        reconciled
     }.getOrNull()
 
     private fun persist(s: UpdateHubSnapshot?) {
