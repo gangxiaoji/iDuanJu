@@ -90,6 +90,7 @@ import app.iduanju.ui.profile.CrashLogScreen
 import app.iduanju.ui.profile.LicensesScreen
 import app.iduanju.ui.profile.PluginsScreen
 import app.iduanju.ui.profile.ProfileScreen
+import app.iduanju.ui.profile.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
 import app.iduanju.ui.tool.ToolLibraryScreen
@@ -1133,33 +1134,35 @@ class FrontendScreenshotTest {
 
     // 1.1.6 download settings (boss 22:56): adjustable simultaneous episodes
     // and per-episode threads on the existing playback-settings page.
-    // Light scene uses changed values (3 / 24), dark scene the defaults
-    // (5 / 16); both scroll the production SourcesScreen down to the
-    // download-settings group instead of rendering a fake panel.
+    // The production group is extracted (DownloadSettingsGroup) because the
+    // capture rig's synthetic swipes never scrolled SourcesScreen down to it
+    // (first attempt rendered the page top); the group itself is the exact
+    // composable SourcesScreen shows. Light = changed values (3 / 24),
+    // dark = defaults (5 / 16).
     @Test
     fun sourcesDownloadSettingsLight() {
-        seedShotData()
-        val st = IdjApp.instance.settings
-        st.downloadParallelEpisodes = 3
-        st.downloadThreadsPerEpisode = 24
-        try {
-            capture("sources-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 4) {
-                SourcesScreen(onBack = {})
+        capture("sources-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                DownloadSettingsGroup(
+                    parallelEpisodes = 3, threadsPerEpisode = 24,
+                    onParallelChange = {}, onParallelFinished = {},
+                    onThreadsChange = {}, onThreadsFinished = {},
+                )
             }
-        } finally {
-            st.downloadParallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES
-            st.downloadThreadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE
         }
     }
 
     @Test
     fun sourcesDownloadSettingsDark() {
-        seedShotData()
-        val st = IdjApp.instance.settings
-        st.downloadParallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES
-        st.downloadThreadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE
-        capture("sources-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), scrollUpSwipes = 4) {
-            SourcesScreen(onBack = {})
+        capture("sources-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                DownloadSettingsGroup(
+                    parallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES,
+                    threadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
+                    onParallelChange = {}, onParallelFinished = {},
+                    onThreadsChange = {}, onThreadsFinished = {},
+                )
+            }
         }
     }
 
