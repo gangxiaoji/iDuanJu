@@ -67,6 +67,8 @@ fun SourcesScreen(onBack: () -> Unit) {
     var adStrip by remember { mutableStateOf(app.iduanju.core.hls.HLSAdFilter.enabled) }
     var prefetch by remember { mutableStateOf(ia.settings.prefetchEnabled) }
     var cacheMB by remember { mutableIntStateOf(ia.settings.playbackCacheMB) }
+    var downloadParallel by remember { mutableIntStateOf(ia.settings.downloadParallelEpisodes) }
+    var downloadThreads by remember { mutableIntStateOf(ia.settings.downloadThreadsPerEpisode) }
     val speedOptions = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var defaultSpeed by remember {
         val saved = PlayerPrefs.getSpeed(ctx)
@@ -271,6 +273,42 @@ fun SourcesScreen(onBack: () -> Unit) {
                 }
                 GlassSlider(cacheMB.toFloat(), { cacheMB = (it / 100f).roundToInt() * 100 }, valueRange = 100f..2000f, steps = 18,
                     onValueChangeFinished = { ia.settings.playbackCacheMB = cacheMB }, label = "播放缓存上限", valueText = { "${it.roundToInt()} MB" })
+            }
+        }
+        Group(
+            "下载设置",
+            footer = "同时下载集数调大后，排队中的集数会立即开始下载；调小只停止新启动，已在下载的集数不会被中断。线程数只对新开始的任务生效；HLS 按线程数并发拉取分片，直链与加密流单集仍是单流，多集之间按同时下载集数并行。",
+        ) {
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("同时下载集数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Text("${downloadParallel} 集", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                GlassSlider(
+                    downloadParallel.toFloat(),
+                    { downloadParallel = it.roundToInt() },
+                    valueRange = 1f..10f,
+                    steps = 8,
+                    onValueChangeFinished = { ia.settings.downloadParallelEpisodes = downloadParallel },
+                    label = "同时下载集数",
+                    valueText = { "${it.roundToInt()} 集" },
+                )
+            }
+            RowDivider()
+            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("每集下载线程数", color = c.text, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Text("${downloadThreads} 线程", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                GlassSlider(
+                    downloadThreads.toFloat(),
+                    { downloadThreads = it.roundToInt() },
+                    valueRange = 1f..32f,
+                    steps = 30,
+                    onValueChangeFinished = { ia.settings.downloadThreadsPerEpisode = downloadThreads },
+                    label = "每集下载线程数",
+                    valueText = { "${it.roundToInt()} 线程" },
+                )
             }
         }
         Group("全局弹幕偏好") {

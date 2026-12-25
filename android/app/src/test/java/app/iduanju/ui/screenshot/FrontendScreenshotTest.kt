@@ -74,6 +74,7 @@ import app.iduanju.core.hongguo.HGRankGenre
 import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
+import app.iduanju.data.DownloadParallelPrefs
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
@@ -1126,6 +1127,38 @@ class FrontendScreenshotTest {
     fun sourcesFullPageLight() {
         seedShotData()
         capture("sources-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            SourcesScreen(onBack = {})
+        }
+    }
+
+    // 1.1.6 download settings (boss 22:56): adjustable simultaneous episodes
+    // and per-episode threads on the existing playback-settings page.
+    // Light scene uses changed values (3 / 24), dark scene the defaults
+    // (5 / 16); both scroll the production SourcesScreen down to the
+    // download-settings group instead of rendering a fake panel.
+    @Test
+    fun sourcesDownloadSettingsLight() {
+        seedShotData()
+        val st = IdjApp.instance.settings
+        st.downloadParallelEpisodes = 3
+        st.downloadThreadsPerEpisode = 24
+        try {
+            capture("sources-download-settings-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 4) {
+                SourcesScreen(onBack = {})
+            }
+        } finally {
+            st.downloadParallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES
+            st.downloadThreadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE
+        }
+    }
+
+    @Test
+    fun sourcesDownloadSettingsDark() {
+        seedShotData()
+        val st = IdjApp.instance.settings
+        st.downloadParallelEpisodes = DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES
+        st.downloadThreadsPerEpisode = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE
+        capture("sources-download-settings-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), scrollUpSwipes = 4) {
             SourcesScreen(onBack = {})
         }
     }

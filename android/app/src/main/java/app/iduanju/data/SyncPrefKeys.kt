@@ -21,7 +21,8 @@ internal object SyncPrefKeys {
     private val deviceLocalKeys = mapOf(
         PREFS_IDJ to setOf(
             "stv.onboarding.done", "update.lastCheck", "update.ignoredTag", "stv.danmaku.did", "stv.danmaku.iid",
-            "hg.purePlayerDevice", "dev.playerSystemProxy", "playbackCacheMB", MusicStore.CLOUD_PLAYLISTS_KEY,
+            "hg.purePlayerDevice", "dev.playerSystemProxy", "playbackCacheMB",
+            "downloadParallelEpisodes", "downloadThreadsPerEpisode", MusicStore.CLOUD_PLAYLISTS_KEY,
             SettingsStore.KEY_LAST_AUTO_REFRESH_SUBS_AT,
         ),
         PREFS_NOVEL to setOf("rankSource"),

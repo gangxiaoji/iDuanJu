@@ -28,7 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,15 +43,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.iduanju.IdjApp
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGSeriesDetail
+import app.iduanju.data.Catalog
 import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
 import app.iduanju.ui.components.GlassBottomSheet
+import app.iduanju.ui.components.GlassToast
 import app.iduanju.ui.components.GlassTextButton
 import app.iduanju.ui.components.PosterArt
 import app.iduanju.ui.components.dsCard
+import app.iduanju.ui.player.StartLinePlanner
 import app.iduanju.ui.player.VideoDownloads
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import app.iduanju.ui.profile.SettingsListPage
 import app.iduanju.ui.theme.IdjThemeColors
 
@@ -148,6 +156,16 @@ fun DownloadsScreen(
         initialFirstVisibleItemIndex = if (group != null && focusIndex >= 0) focusIndex + 1 else 0,
     )
     val pageTitle = group?.title?.takeIf { it.isNotBlank() } ?: "下载管理"
+    // Inner-page "下载更多集数" (1.1.6): open this drama's episode picker in place
+    // instead of popping to the outer list. The old DownloadSheetRequest handoff
+    // only worked when a matching detail page sat underneath; entered from the
+    // outer list it popped one level and orphaned the request (boss 22:55).
+    val pickerScope = rememberCoroutineScope()
+    var pickerOpen by remember(seriesKey) { mutableStateOf(false) }
+    var pickerLoading by remember(seriesKey) { mutableStateOf(false) }
+    var pickerDetail by remember(seriesKey) { mutableStateOf<HGSeriesDetail?>(null) }
+    var pickerEps by remember(seriesKey) { mutableStateOf<List<HGEpisode>>(emptyList()) }
+    var pickerStartEp by remember(seriesKey) { mutableIntStateOf(1) }
 
     SettingsListPage(pageTitle, onBack, spacing = 12.dp, listState = listState) {
         if (seriesKey == null) {
@@ -206,10 +224,41 @@ fun DownloadsScreen(
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        GlassTextButton("下载更多集数") {
-                            DownloadSheetRequest.sid = group.sid
-                            DownloadSheetRequest.seriesKey = group.key
-                            onBack()
+                        GlassTextButton(if (pickerLoading) "加载选集…" else "下载更多集数") {
+                            if (!pickerLoading && group.sid.isNotBlank()) {
+                                pickerScope.launch {
+                                    pickerLoading = true
+                                    try {
+                                        val detail = Catalog.load(group.sid)
+                                        if (detail.isLive) {
+                                            GlassToast.show("直播内容不支持下载")
+                                        } else {
+                                            val lineIndex = StartLinePlanner.chooseIndex(
+                                                detail.lines.map { it.id to it.episodes.isNotEmpty() },
+                                                null, ia.library.preferredLine(group.sid), false,
+                                            )
+                                            val eps = detail.lines.getOrNull(lineIndex)?.episodes
+                                                ?.takeIf { it.isNotEmpty() } ?: detail.episodes
+                                            if (eps.isEmpty()) {
+                                                GlassToast.show("暂无可下载集数")
+                                            } else {
+                                                pickerDetail = detail
+                                                pickerEps = eps
+                                                pickerStartEp = focusEp
+                                                    ?: ia.library.progress(group.sid)?.episodeNumber
+                                                    ?: eps.first().ep
+                                                pickerOpen = true
+                                            }
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        GlassToast.show("加载集数失败，可稍后再试")
+                                    } finally {
+                                        pickerLoading = false
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -236,6 +285,39 @@ fun DownloadsScreen(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
+    }
+
+    // Picker opened in place from this drama's inner page: confirm creates tasks
+    // and stays here (counts update via the task store), cancel just closes the
+    // sheet, and system back from the inner page still returns to the outer list.
+    // A locked adult drama never reaches this branch (group stays null), so the
+    // picker cannot bypass the lock.
+    if (pickerOpen && group != null) {
+        val detail = pickerDetail
+        DownloadEpisodeSheet(
+            sid = group.sid,
+            eps = pickerEps,
+            startEp = pickerStartEp,
+            preferQuality = ia.library.preferredQuality(group.sid),
+            onDismiss = { pickerOpen = false },
+            onConfirm = { selected ->
+                pickerOpen = false
+                val originTask = group.tasks.firstOrNull { it.sid == group.sid && it.homeFolderId.isNotBlank() }
+                    ?: group.tasks.firstOrNull { it.homeFolderId.isNotBlank() }
+                val origin = originTask?.let { HomeFolderPlaybackOrigin(it.homeFolderId, it.homeFolderAdult) }
+                val targetTitle = detail?.title?.takeIf { it.isNotBlank() } ?: group.title
+                val targetCover = detail?.cover?.takeIf { it.isNotBlank() } ?: group.cover
+                val prefer = ia.library.preferredQuality(group.sid)
+                pickerScope.launch {
+                    val msg = VideoDownloads.enqueueEpisodes(
+                        ctx, group.sid, targetTitle, targetCover, selected, origin, false, prefer,
+                    )
+                    GlassToast.show(msg, long = true)
+                }
+            },
+            existingCount = group.tasks.size,
+            onViewDownloads = null,
+        )
     }
 }
 

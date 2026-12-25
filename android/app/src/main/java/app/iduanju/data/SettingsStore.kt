@@ -161,6 +161,19 @@ object BottomTabPrefs {
     }
 }
 
+/** Offline-download concurrency defaults and bounds (boss 22:56: adjustable,
+ *  default 5 simultaneous episodes and 16 segments per episode). Kept as a pure
+ *  object so defaults/clamps are unit-testable without Android. */
+object DownloadParallelPrefs {
+    const val DEFAULT_PARALLEL_EPISODES = 5
+    const val DEFAULT_THREADS_PER_EPISODE = 16
+    const val MAX_PARALLEL_EPISODES = 10
+    const val MAX_THREADS_PER_EPISODE = 32
+
+    fun clampParallelEpisodes(value: Int): Int = value.coerceIn(1, MAX_PARALLEL_EPISODES)
+    fun clampThreadsPerEpisode(value: Int): Int = value.coerceIn(1, MAX_THREADS_PER_EPISODE)
+}
+
 /** Public hygiene: optional player device override "did,iid" — never hard-coded. */
 class SettingsStore(ctx: Context) {
     private val sp = ctx.getSharedPreferences("idj", Context.MODE_PRIVATE)
@@ -771,6 +784,24 @@ class SettingsStore(ctx: Context) {
     var playbackCacheMB: Int
         get() = sp.getInt("playbackCacheMB", 600).coerceIn(100, 2000)
         set(v) { sp.edit().putInt("playbackCacheMB", v.coerceIn(100, 2000)).apply() }
+
+    /** 同时下载的集数上限（默认 5，1..10）；无已保存值（含从 1.1.5 升级的首开）取默认。 */
+    var downloadParallelEpisodes: Int
+        get() = DownloadParallelPrefs.clampParallelEpisodes(
+            sp.getInt("downloadParallelEpisodes", DownloadParallelPrefs.DEFAULT_PARALLEL_EPISODES),
+        )
+        set(v) {
+            sp.edit().putInt("downloadParallelEpisodes", DownloadParallelPrefs.clampParallelEpisodes(v)).apply()
+        }
+
+    /** 每集下载线程数（默认 16，1..32）；只作用于新启动的任务，HLS 分片并发拉取。 */
+    var downloadThreadsPerEpisode: Int
+        get() = DownloadParallelPrefs.clampThreadsPerEpisode(
+            sp.getInt("downloadThreadsPerEpisode", DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE),
+        )
+        set(v) {
+            sp.edit().putInt("downloadThreadsPerEpisode", DownloadParallelPrefs.clampThreadsPerEpisode(v)).apply()
+        }
 
     var danmakuArea: Float
         get() = sp.getFloat("danmakuArea", 1f / 3f)
