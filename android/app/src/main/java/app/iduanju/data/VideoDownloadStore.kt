@@ -139,6 +139,14 @@ object VideoDownloadStore {
         saveLocked()
     }
 
+    /** Remove several tasks in one save (whole-series delete); unknown ids are ignored. */
+    fun removeAll(ids: Collection<String>) = synchronized(lock) {
+        if (ids.isEmpty()) return@synchronized
+        val drop = ids.toSet()
+        _tasks.value = _tasks.value.filterNot { it.id in drop }
+        saveLocked()
+    }
+
     private fun saveLocked() {
         val sp = prefs ?: return
         val arr = JSONArray()

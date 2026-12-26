@@ -20,6 +20,36 @@ object CoverCrypto {
         return Kind.plain
     }
 
+    /** True when bytes start with a known image signature (JPEG/PNG/GIF/WebP/AVIF/HEIF). */
+    fun looksLikeImage(data: ByteArray): Boolean {
+        if (data.size >= 3 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte() && data[2] == 0xFF.toByte()) return true
+        if (data.size >= 8 && data[0] == 0x89.toByte() && data[1] == 0x50.toByte() && data[2] == 0x4E.toByte() && data[3] == 0x47.toByte()) return true
+        if (data.size >= 6 && data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte()) return true
+        if (data.size >= 12 && data[0] == 'R'.code.toByte() && data[1] == 'I'.code.toByte() && data[2] == 'F'.code.toByte() && data[3] == 'F'.code.toByte()) {
+            if (String(data.copyOfRange(8, 12), Charsets.US_ASCII) == "WEBP") return true
+        }
+        if (data.size >= 12 && data[4] == 'f'.code.toByte() && data[5] == 't'.code.toByte() && data[6] == 'y'.code.toByte() && data[7] == 'p'.code.toByte()) {
+            val brand = String(data.copyOfRange(8, 12), Charsets.US_ASCII)
+            if (brand == "avif" || brand == "avis" || brand == "heic" || brand == "heix" || brand == "mif1" || brand == "msf1") return true
+        }
+        return false
+    }
+
+    /**
+     * Resolve fetched cover bytes: plain images pass through; otherwise decrypt per [kind]
+     * when that yields a recognisable image. Throws when an encrypted body cannot be decoded
+     * as an image (wrong declared transform handled by callers falling back to this).
+     */
+    fun resolveCoverBytes(data: ByteArray, kind: Kind): ByteArray {
+        if (looksLikeImage(data)) return data
+        if (kind == Kind.plain) return data
+        val d = decrypt(data, kind)
+        if (looksLikeImage(d)) return d
+        // Encrypted body that still is not an image: return decrypted bytes so the image
+        // decoder fails visibly instead of feeding ciphertext as if it were a picture.
+        return d
+    }
+
     fun decrypt(data: ByteArray, kind: Kind): ByteArray = when (kind) {
         Kind.plain -> data
         Kind.aiAES -> {

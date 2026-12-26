@@ -2,6 +2,7 @@ package app.iduanju.ui.downloads
 
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
+import app.iduanju.data.WatchProgress
 import app.iduanju.data.seasonMergeBaseKey
 import app.iduanju.data.sourceKeyOfSid
 
@@ -161,4 +162,66 @@ fun groupDownloadTasks(tasks: List<VideoDownloadTask>): List<DownloadSeriesGroup
             .thenByDescending { it.latestUpdatedAt }
             .thenBy { it.key },
     )
+}
+
+/** Resume point of one download series, mirrored from its newest mapped history row. */
+data class DownloadWatchedInfo(
+    val seriesId: String,
+    val episodeNumber: Int,
+    val updatedAt: Long,
+) {
+    val label: String get() = "看到第${episodeNumber}集"
+}
+
+/**
+ * Latest watched row per download series, keyed by download series key.
+ * A history row maps to a group by (a) the same viewer-visible series key
+ * (same source + season-stripped base title), or (b) an exact sid present
+ * among the group's tasks (covers non-mergeable titles and blank-title
+ * rows). Different sources never match on title alone, live rows and rows
+ * without a valid episode never map, and the newest updatedAt wins — the
+ * same row the merged history shelf would show for that series.
+ */
+fun downloadWatchedBySeries(
+    tasks: List<VideoDownloadTask>,
+    history: List<WatchProgress>,
+): Map<String, DownloadWatchedInfo> {
+    if (tasks.isEmpty() || history.isEmpty()) return emptyMap()
+    val groups = groupDownloadTasks(tasks)
+    val rows = history.filter { !it.isLive && it.episodeNumber >= 1 && it.seriesId.isNotBlank() }
+    if (rows.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, DownloadWatchedInfo>()
+    for (group in groups) {
+        val sids = group.tasks.map { it.sid }.toSet()
+        val best = rows.filter { row ->
+            row.seriesId in sids || downloadSeriesKey(row.seriesId, row.title) == group.key
+        }.maxWithOrNull(
+            compareBy<WatchProgress> { it.updatedAt }
+                .thenBy { it.episodeNumber }
+                .thenBy { it.seriesId }
+        ) ?: continue
+        out[group.key] = DownloadWatchedInfo(best.seriesId, best.episodeNumber, best.updatedAt)
+    }
+    return out
+}
+
+/** True only for the exact sid+episode the resume row points at — never across season sids. */
+fun isWatchedDownloadEpisode(task: VideoDownloadTask, info: DownloadWatchedInfo?): Boolean =
+    info != null && task.sid == info.seriesId && task.ep == info.episodeNumber
+
+/** Confirmation copy for whole-series download deletion: title, total, non-zero states, history kept. */
+fun deleteSeriesConfirmMessage(group: DownloadSeriesGroup): String {
+    val parts = ArrayList<String>()
+    fun add(label: String, state: VideoDownloadState) {
+        val n = group.tasks.count { it.state == state }
+        if (n > 0) parts += "$label $n 集"
+    }
+    add("下载中", VideoDownloadState.DOWNLOADING)
+    add("等待", VideoDownloadState.QUEUED)
+    add("已暂停", VideoDownloadState.PAUSED)
+    add("已完成", VideoDownloadState.COMPLETED)
+    add("失败", VideoDownloadState.FAILED)
+    val title = group.title.ifBlank { "未命名" }
+    return "将删除《$title》共 ${group.totalCount} 集下载（${parts.joinToString("、")}），" +
+        "并停止该剧正在下载的任务。播放历史不会删除。"
 }

@@ -90,6 +90,8 @@ import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
 import app.iduanju.ui.downloads.DownloadEpisodeSheetContent
+import app.iduanju.ui.downloads.DownloadSeriesDeleteConfirmContent
+import app.iduanju.ui.downloads.groupDownloadTasks
 import app.iduanju.ui.downloads.DownloadsScreen
 import app.iduanju.ui.downloads.downloadSeriesKeyForSid
 import app.iduanju.ui.category.BoardScreen
@@ -1522,6 +1524,16 @@ class FrontendScreenshotTest {
         )
     }
 
+    /** Watched rows for the 1.1.12 download-label scenes: shot-dl-b reached ep2 (newest wins over ep1). */
+    private fun seedShotWatchHistory() {
+        IdjApp.instance.library.history.addAll(
+            listOf(
+                WatchProgress("shot-dl-b", "风雨清北路", bluePoster(), 0, 1, 42.0, 120.0, System.currentTimeMillis() - 2000),
+                WatchProgress("shot-dl-b", "风雨清北路", bluePoster(), 1, 2, 10.0, 120.0, System.currentTimeMillis()),
+            ),
+        )
+    }
+
     private fun clearShotDownloads() = shotDownloadIds.forEach { VideoDownloadStore.remove(it) }
 
     private fun shotSeriesKey(sid: String, title: String): String =
@@ -1581,6 +1593,107 @@ class FrontendScreenshotTest {
                     onBack = {}, onOpenPlayer = { _, _, _ -> },
                     seriesKey = key,
                 )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsOuterWatchedLight() {
+        seedShotData()
+        seedShotDownloads()
+        seedShotWatchHistory()
+        try {
+            capture("downloads-outer-watched-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsOuterWatchedDark() {
+        seedShotData()
+        seedShotDownloads()
+        seedShotWatchHistory()
+        try {
+            capture("downloads-outer-watched-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                DownloadsScreen(onBack = {}, onOpenPlayer = { _, _, _ -> })
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsInnerWatchedLight() {
+        seedShotData()
+        seedShotDownloads()
+        seedShotWatchHistory()
+        try {
+            val key = shotSeriesKey("shot-dl-b", "风雨清北路")
+            capture("downloads-inner-watched-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                DownloadsScreen(
+                    onBack = {}, onOpenPlayer = { _, _, _ -> },
+                    seriesKey = key,
+                )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsInnerWatchedDark() {
+        seedShotData()
+        seedShotDownloads()
+        seedShotWatchHistory()
+        try {
+            val key = shotSeriesKey("shot-dl-b", "风雨清北路")
+            capture("downloads-inner-watched-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                DownloadsScreen(
+                    onBack = {}, onOpenPlayer = { _, _, _ -> },
+                    seriesKey = key,
+                )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    // Whole-series delete confirmation body rendered directly (production hosts
+    // it in GlassDialog; the popup host is not visible to the capture draw).
+    @Composable
+    private fun downloadDeleteSeriesScene() {
+        val c = app.iduanju.ui.theme.IdjThemeColors
+        val group = groupDownloadTasks(VideoDownloadStore.snapshot()).first { it.sid == "shot-dl-b" }
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(20.dp)) {
+            DownloadSeriesDeleteConfirmContent(group = group, onDismiss = {}, onConfirm = {})
+        }
+    }
+
+    @Test
+    fun downloadsDeleteSeriesConfirmLight() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            capture("downloads-delete-series-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                downloadDeleteSeriesScene()
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsDeleteSeriesConfirmDark() {
+        seedShotData()
+        seedShotDownloads()
+        try {
+            capture("downloads-delete-series-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                downloadDeleteSeriesScene()
             }
         } finally {
             clearShotDownloads()

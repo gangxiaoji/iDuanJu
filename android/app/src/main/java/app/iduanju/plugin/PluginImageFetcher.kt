@@ -77,24 +77,29 @@ class PluginImageFetcher(private val ref: String, private val options: Options) 
             if (bytes != null) break
             throw lastError ?: error("图片加载失败 · ${url.host}")
         }
-        var data = bytes ?: error("跳转过多")
+        val raw = bytes ?: error("跳转过多")
+        var data = raw
         val t = r.transform
         if (t != null) {
             when (t.optString("type")) {
-                "aes" -> data = PluginMedia.aes(t, data)
-                "xor" -> data = PluginMedia.xor(t, data)
+                "aes" -> data = runCatching { PluginMedia.aes(t, raw) }.getOrDefault(raw)
+                "xor" -> data = runCatching { PluginMedia.xor(t, raw) }.getOrDefault(raw)
                 "stripes" -> {
-                    val bmp = unscrambleBitmap(data, t.optInt("segments"))
+                    val bmp = runCatching { unscrambleBitmap(raw, t.optInt("segments")) }.getOrNull()
                     if (bmp != null) {
                         return DrawableResult(BitmapDrawable(options.context.resources, bmp), false, DataSource.NETWORK)
                     }
                 }
             }
-        } else {
-            val ck = app.iduanju.core.huangguo.CoverCrypto.kind(r.url)
-            if (ck != app.iduanju.core.huangguo.CoverCrypto.Kind.plain) {
-                data = app.iduanju.core.huangguo.CoverCrypto.decrypt(data, ck)
-            }
+        }
+        // Fallback segment: a declared transform that fails (e.g. PKCS7 padding declared for
+        // NoPadding ciphertext) or yields non-image bytes must not blank the poster when the
+        // site's own cover rule (CoverCrypto) can still decode the raw body. Likewise a plain
+        // image already in hand is never re-decrypted.
+        val ck = app.iduanju.core.huangguo.CoverCrypto.kind(r.url)
+        if (ck != app.iduanju.core.huangguo.CoverCrypto.Kind.plain && !app.iduanju.core.huangguo.CoverCrypto.looksLikeImage(data)) {
+            val resolved = runCatching { app.iduanju.core.huangguo.CoverCrypto.decrypt(raw, ck) }.getOrNull()
+            if (resolved != null && app.iduanju.core.huangguo.CoverCrypto.looksLikeImage(resolved)) data = resolved
         }
         return SourceResult(ImageSource(Buffer().write(data), options.context), null, DataSource.NETWORK)
     }

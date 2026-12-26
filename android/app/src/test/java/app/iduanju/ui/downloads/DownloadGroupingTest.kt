@@ -2,6 +2,7 @@ package app.iduanju.ui.downloads
 
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
+import app.iduanju.data.WatchProgress
 import app.iduanju.core.hongguo.HGEpisode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -353,6 +354,110 @@ class DownloadGroupingTest {
             task("q1", "s", "v1", 1, VideoDownloadState.QUEUED, updatedAt = 1),
         )
         assertEquals(VideoDownloadState.QUEUED, downloadPickerExistingStates(eps, tasks)[0])
+    }
+
+    private fun watch(sid: String, title: String, ep: Int, updatedAt: Long) = WatchProgress(
+        seriesId = sid, title = title, cover = "", episodeIndex = ep - 1,
+        episodeNumber = ep, seconds = 0.0, duration = 0.0, updatedAt = updatedAt,
+    )
+
+    @Test fun watchedMapsByExactSidWithLabelAndEpisodeTag() {
+        val t1 = task("w1", "s1", "v1", 1, VideoDownloadState.COMPLETED, title = "风雨清北路")
+        val t2 = task("w2", "s1", "v2", 2, VideoDownloadState.COMPLETED, title = "风雨清北路")
+        val groups = groupDownloadTasks(listOf(t1, t2))
+        val mapped = downloadWatchedBySeries(listOf(t1, t2), listOf(watch("s1", "风雨清北路", 2, 100)))
+        val info = mapped[groups[0].key]
+        assertEquals(DownloadWatchedInfo("s1", 2, 100), info)
+        assertEquals("看到第2集", info?.label)
+        assertTrue(isWatchedDownloadEpisode(t2, info))
+        assertFalse(isWatchedDownloadEpisode(t1, info))
+        assertFalse(isWatchedDownloadEpisode(t2, null))
+    }
+
+    @Test fun watchedMergesAcrossSeasonSidsAndPicksNewestRow() {
+        val s15e3 = task("s15e3", "hg:1001", "v-a", 3, VideoDownloadState.COMPLETED, title = "万妖图录传第十五季")
+        val s16e3 = task("s16e3", "hg:1002", "v-b", 3, VideoDownloadState.COMPLETED, title = "万妖图录传第十六季")
+        val tasks = listOf(s15e3, s16e3)
+        val groups = groupDownloadTasks(tasks)
+        assertEquals(1, groups.size)
+        val mapped = downloadWatchedBySeries(
+            tasks,
+            listOf(
+                watch("hg:1001", "万妖图录传第十五季", 9, 20),
+                watch("hg:1002", "万妖图录传第十六季", 3, 30),
+            ),
+        )
+        val info = mapped[groups[0].key]
+        assertEquals("hg:1002", info?.seriesId)
+        assertEquals(3, info?.episodeNumber)
+        // Per-episode tag is exact sid+ep: the same ep on the other season sid is not tagged.
+        assertTrue(isWatchedDownloadEpisode(s16e3, info))
+        assertFalse(isWatchedDownloadEpisode(s15e3, info))
+    }
+
+    @Test fun watchedNeverMatchesDifferentSourceOrMissingHistory() {
+        val tasks = listOf(
+            task("p1", "plugin:alpha:1", "v", 1, VideoDownloadState.COMPLETED, title = "同名剧"),
+            task("n1", "s-nohist", "v", 1, VideoDownloadState.COMPLETED, title = "无历史剧"),
+        )
+        val mapped = downloadWatchedBySeries(tasks, listOf(watch("cms:site1:1", "同名剧", 5, 99)))
+        assertTrue(mapped.isEmpty())
+        assertTrue(downloadWatchedBySeries(tasks, emptyList()).isEmpty())
+        assertTrue(downloadWatchedBySeries(emptyList(), listOf(watch("s1", "风雨清北路", 2, 1))).isEmpty())
+    }
+
+    @Test fun watchedBlankTitleRowStillMapsByExactSid() {
+        val t = task("b1", "s9", "v1", 4, VideoDownloadState.COMPLETED, title = "某剧名")
+        val groups = groupDownloadTasks(listOf(t))
+        val mapped = downloadWatchedBySeries(listOf(t), listOf(watch("s9", "", 4, 50)))
+        assertEquals(4, mapped[groups[0].key]?.episodeNumber)
+    }
+
+    @Test fun watchedPicksNewestThenHigherEpisodeAndIgnoresLive() {
+        val t = task("n1", "s5", "v1", 1, VideoDownloadState.COMPLETED, title = "追剧中")
+        val groups = groupDownloadTasks(listOf(t))
+        val live = WatchProgress(
+            seriesId = "tvl:1", title = "追剧中", cover = "", episodeIndex = 0,
+            episodeNumber = 1, seconds = 0.0, duration = 0.0, updatedAt = 999,
+            episodeTitle = "CCTV1",
+        )
+        val mapped = downloadWatchedBySeries(
+            listOf(t),
+            listOf(
+                watch("s5", "追剧中", 2, 20),
+                watch("s5", "追剧中", 7, 20),
+                watch("s5", "追剧中", 5, 10),
+                live,
+            ),
+        )
+        assertEquals(7, mapped[groups[0].key]?.episodeNumber)
+    }
+
+    @Test fun deleteSeriesMessageListsTitleTotalAndNonZeroStatesOnly() {
+        val tasks = listOf(
+            task("d1", "del", "v1", 1, VideoDownloadState.DOWNLOADING, title = "测试剧"),
+            task("d2", "del", "v2", 2, VideoDownloadState.QUEUED, title = "测试剧"),
+            task("d3", "del", "v3", 3, VideoDownloadState.PAUSED, title = "测试剧"),
+            task("d4", "del", "v4", 4, VideoDownloadState.COMPLETED, title = "测试剧"),
+            task("d5", "del", "v5", 5, VideoDownloadState.COMPLETED, title = "测试剧"),
+            task("d6", "del", "v6", 6, VideoDownloadState.FAILED, title = "测试剧"),
+        )
+        val group = groupDownloadTasks(tasks).single()
+        val msg = deleteSeriesConfirmMessage(group)
+        assertTrue(msg.contains("《测试剧》共 6 集"))
+        assertTrue(msg.contains("下载中 1 集"))
+        assertTrue(msg.contains("等待 1 集"))
+        assertTrue(msg.contains("已暂停 1 集"))
+        assertTrue(msg.contains("已完成 2 集"))
+        assertTrue(msg.contains("失败 1 集"))
+        assertTrue(msg.contains("播放历史不会删除"))
+        val doneOnly = groupDownloadTasks(
+            listOf(task("x1", "done", "v1", 1, VideoDownloadState.COMPLETED, title = "完结剧")),
+        ).single()
+        val doneMsg = deleteSeriesConfirmMessage(doneOnly)
+        assertTrue(doneMsg.contains("已完成 1 集"))
+        assertFalse(doneMsg.contains("下载中"))
+        assertFalse(doneMsg.contains("失败"))
     }
 
 }

@@ -49,6 +49,19 @@ class HuangguoTest {
         assertEquals(CoverCrypto.Kind.legacyXOR, CoverCrypto.kind("https://zzzznnn.lkkwip.cn/cf230705/image/d3/x.jpg"))
         val og = """<meta property="og:image" content="/uploads/lib/series/1987/cover.webp?v=1">"""
         assertEquals("https://huangguo.video/uploads/lib/series/1987/cover.webp?v=1", HGHtml.resolve("https://huangguo.video/series/s5wm9tsc", HGHtml.ogImage(og)))
+        // Fetcher fallback helpers: recognise real image magic, decrypt ciphertext, never
+        // treat an encrypted body as a picture or re-decrypt a plain image.
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0xFF.toByte(), 0xD9.toByte())
+        assertTrue(CoverCrypto.looksLikeImage(jpeg))
+        assertFalse(CoverCrypto.looksLikeImage(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)))
+        assertArrayEquals(jpeg, CoverCrypto.resolveCoverBytes(jpeg, CoverCrypto.Kind.aiAES))
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec("f5d965df75336270".toByteArray(), "AES"), javax.crypto.spec.IvParameterSpec("97b60394abc2fbe1".toByteArray()))
+        }
+        val ct = cipher.doFinal(jpeg.copyOf(16))
+        assertFalse(CoverCrypto.looksLikeImage(ct))
+        assertArrayEquals(jpeg.copyOf(16), CoverCrypto.resolveCoverBytes(ct, CoverCrypto.Kind.aiAES))
+        assertArrayEquals(jpeg, CoverCrypto.resolveCoverBytes(jpeg, CoverCrypto.Kind.plain))
     }
 
     @Test fun idsAndFilters() {
