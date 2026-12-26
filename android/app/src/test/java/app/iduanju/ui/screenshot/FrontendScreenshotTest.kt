@@ -56,6 +56,8 @@ import app.iduanju.ui.components.GlassStylePref
 import app.iduanju.ui.components.LayoutMetrics
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
+import app.iduanju.ui.detail.EpisodeGroups
+import app.iduanju.ui.detail.EpisodeRangeTabRow
 import app.iduanju.ui.detail.DetailScreen
 import app.iduanju.ui.home.ContinueRow
 import app.iduanju.ui.home.FeedGrid
@@ -71,6 +73,12 @@ import app.iduanju.ui.home.HomeSourceSelectorSheetContent
 import app.iduanju.ui.home.ChannelSheetContent
 import app.iduanju.ui.home.LocalHomeHeaderHeight
 import app.iduanju.ui.home.HomeTopEntry
+import app.iduanju.ui.home.HomeUpdateSheetContent
+import app.iduanju.ui.home.UpdateIgnoreChoicePanel
+import app.iduanju.update.PluginUpdateItem
+import app.iduanju.update.UpdateHubLogic
+import app.iduanju.update.UpdateHubSnapshot
+import app.iduanju.update.UpdateIgnores
 import app.iduanju.ui.home.PluginEditorialCache
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.HGRankGenre
@@ -98,6 +106,10 @@ import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.downloads.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
+import app.iduanju.core.tool.ToolDescriptor
+import app.iduanju.core.tool.ToolMode
+import app.iduanju.ui.tool.ToolEntry
+import app.iduanju.ui.tool.ToolLibraryContent
 import app.iduanju.ui.tool.ToolLibraryScreen
 import app.iduanju.music.MusicHomePage
 import app.iduanju.novel.NovelScreen
@@ -404,6 +416,9 @@ class FrontendScreenshotTest {
         hotText: String,
         favoriteCount: Long,
         synopsis: String,
+        playTitle: String = "继续第 1 集",
+        canSwitchSource: Boolean = false,
+        heroFullBleed: Boolean = true,
     ) {
         val d = HGSeriesDetail(
             seriesId = "shot-detail",
@@ -431,13 +446,17 @@ class FrontendScreenshotTest {
                 sid = "shot-detail",
                 startEp = 0,
                 eps = eps,
-                playTitle = "继续第 1 集",
+                playTitle = playTitle,
                 resumeFraction = 0f,
-                canSwitchSource = false,
+                canSwitchSource = canSwitchSource,
                 onSwitchSource = {},
                 onPlay = { _, _ -> },
                 showActions = true,
-                topInset = true,
+                // Full-bleed phone hero returns before the action row (phone
+                // actions live in DetailBody); the non-full-bleed hero draws
+                // the same PrimaryPlayButton + icon row, so these scenes use
+                // it to actually capture the row on screen.
+                topInset = heroFullBleed,
                 horizontalPadding = 20.dp,
             )
             // Body below the hero on the plain page ground: the hero melt must end
@@ -483,6 +502,41 @@ class FrontendScreenshotTest {
                 title = "走了二十年，我翻过那座山",
                 rating = 7.8, ratingCount = "645", hotText = "4813 万热度", favoriteCount = 124_000,
                 synopsis = "林昭在夜色里关上了那扇门，把十八岁的马小军留在了身后。她翻过山，搭上货车，口袋里只有两百块，和一张写着马林氏的户口页。",
+            )
+        }
+    }
+
+    // Boss 2026-12-26 (A2280233): with all four icon buttons present the
+    // primary pill was starved and 开始播放 ellipsized to 开…; long label
+    // with switch-source present must stay fully visible (light + dark).
+    @Test
+    fun detailPlayButtonLongTitleLight() {
+        capture("detail-play-long-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            detailScene(
+                dark = false,
+                poster = pinkPoster(),
+                title = "丑小鸭与万人迷",
+                rating = 9.0, ratingCount = "20984", hotText = "4372 万热度", favoriteCount = 643_000,
+                synopsis = "米珂生得又胖又丑，只是万人迷宋静伊身边不起眼的陪衬。后来米珂绑定系统，靠祛痘变白瘦身，从不起眼的小胖妞活成顶级美人，也不再做受气的那个孩子。",
+                playTitle = "继续第 183 集",
+                canSwitchSource = true,
+                heroFullBleed = false,
+            )
+        }
+    }
+
+    @Test
+    fun detailPlayButtonStartDark() {
+        capture("detail-play-start-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            detailScene(
+                dark = true,
+                poster = earthPoster(),
+                title = "心野",
+                rating = 8.4, ratingCount = "2163", hotText = "4830 万热度", favoriteCount = 320_000,
+                synopsis = "体育新闻主播沈西柠撞破未婚夫不可告人秘密失望离开，失意之时遇梁行野，第二天仓皇逃离。",
+                playTitle = "开始播放",
+                canSwitchSource = true,
+                heroFullBleed = false,
             )
         }
     }
@@ -1214,6 +1268,165 @@ class FrontendScreenshotTest {
     }
 
     @Test
+    fun toolsLoadingLight() {
+        capture("tools-loading-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            ToolLibraryContent(
+                entries = emptyList(), favorites = emptySet(), recent = emptyList(), history = emptyList(),
+                onFavorite = {}, onOpen = {}, onMarket = {}, loading = true,
+            )
+        }
+    }
+
+    @Test
+    fun toolsLoadingDark() {
+        capture("tools-loading-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            ToolLibraryContent(
+                entries = emptyList(), favorites = emptySet(), recent = emptyList(), history = emptyList(),
+                onFavorite = {}, onOpen = {}, onMarket = {}, loading = true,
+            )
+        }
+    }
+
+    private fun shotToolEntries() = listOf(
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "clean", name = "文本清理", description = "清理多余空格和换行", mode = ToolMode.RECIPE)),
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "poster", name = "海报拼图", description = "把多张图片拼成一张", mode = ToolMode.NATIVE)),
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "page", name = "网页工具", description = "在应用内打开的网页小工具", mode = ToolMode.WEB)),
+    )
+
+    @Test
+    fun toolsLoadedLight() {
+        capture("tools-loaded-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val entries = shotToolEntries()
+            ToolLibraryContent(
+                entries = entries, favorites = setOf(entries[0].key), recent = listOf(entries[1].key),
+                history = emptyList(), onFavorite = {}, onOpen = {}, onMarket = {},
+            )
+        }
+    }
+
+    @Test
+    fun toolsLoadedDark() {
+        capture("tools-loaded-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            val entries = shotToolEntries()
+            ToolLibraryContent(
+                entries = entries, favorites = setOf(entries[0].key), recent = listOf(entries[1].key),
+                history = emptyList(), onFavorite = {}, onOpen = {}, onMarket = {},
+            )
+        }
+    }
+
+    // --- update centre grouped ignore scenes (boss 2026-12-26) --------------
+    // Grouped by subscription with App as its own group; group/plugin/App
+    // ignore offers permanent vs this-version; ignored items stay restorable.
+    private fun updateShotItem(
+        id: String, name: String, current: String, new: String, subUrl: String, subName: String,
+    ) = PluginUpdateItem(
+        pluginId = id, name = name, currentVersion = current, newVersion = new,
+        subscriptionUrl = subUrl, subscriptionName = subName,
+        manifestUrl = "https://example.com/$id.idjplugin",
+    )
+
+    private fun updateShotSnapshot(
+        appNew: String?, plugins: List<PluginUpdateItem>,
+    ) = UpdateHubSnapshot(
+        checkedAtMs = 1_700_000_000_000L,
+        appTag = appNew?.let { "v$it-android" },
+        appCurrentVersion = "1.1.10", appNewVersion = appNew, appLatestVersion = appNew,
+        pluginUpdates = plugins, failures = emptyList(), subscriptionsChecked = 2,
+    )
+
+    private fun updateGroupedPlugins() = listOf(
+        updateShotItem("com.cue.bilibili", "哔哩哔哩", "0.1.19", "0.1.20", "https://example.com/wabi.json", "Wabi-i短剧订阅源"),
+        updateShotItem("com.gangxiaoji.wabihongguo", "wabi红果", "1.1.29", "1.1.30", "https://example.com/wabi.json", "Wabi-i短剧订阅源"),
+        updateShotItem("com.gangxiaoji.icetv", "IceTV", "0.1.3", "0.1.4", "https://example.com/ice.json", "IceTV订阅"),
+    )
+
+    @Composable
+    private fun updateSheetShotContent(
+        snapshot: UpdateHubSnapshot,
+        ignores: UpdateIgnores,
+        ignoredSnapshot: UpdateHubSnapshot?,
+    ) {
+        Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+            HomeUpdateSheetContent(
+                detecting = false, progressText = null, snapshot = snapshot, ignores = ignores,
+                ignoredSnapshot = ignoredSnapshot,
+                selectedKeys = UpdateHubLogic.defaultSelectedKeys(snapshot),
+                onToggleKey = { _, _ -> }, results = emptyMap(), upgrading = false,
+                onRedetect = {}, onUpgradeSelected = {},
+                onIgnoreApp = { _ -> }, onIgnorePlugin = { _, _ -> },
+                onIgnoreGroup = { _, _, _, _ -> }, onRestoreIgnore = {},
+            )
+        }
+    }
+
+    @Test
+    fun updateGroupedLight() {
+        val snap = updateShotSnapshot("1.1.11", updateGroupedPlugins())
+        capture("update-grouped-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            updateSheetShotContent(snap, UpdateIgnores(), null)
+        }
+    }
+
+    @Test
+    fun updateGroupedDark() {
+        val snap = updateShotSnapshot("1.1.11", updateGroupedPlugins())
+        capture("update-grouped-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            updateSheetShotContent(snap, UpdateIgnores(), null)
+        }
+    }
+
+    @Test
+    fun updateIgnoreChoiceLight() {
+        capture("update-ignore-choice-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                UpdateIgnoreChoicePanel(
+                    message = "忽略「哔哩哔哩」的更新（v0.1.19 → v0.1.20）？\n永久忽略：今后所有版本都不再提示。\n忽略这个版本：只忽略 v0.1.20，有更新版本再提示。",
+                    onPermanent = {}, onThisVersion = {}, onCancel = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun updateIgnoreChoiceDark() {
+        capture("update-ignore-choice-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                UpdateIgnoreChoicePanel(
+                    message = "忽略订阅「Wabi-i短剧订阅源」整组的 2 项更新？\n永久忽略：这个订阅今后所有更新都不再提示。\n忽略这个版本：只忽略组内当前检测到的版本，组内有更新版本再提示。",
+                    onPermanent = {}, onThisVersion = {}, onCancel = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun updateIgnoredLight() {
+        val plugins = updateGroupedPlugins()
+        val raw = updateShotSnapshot("1.1.11", plugins)
+        var ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), plugins[0], permanent = true)
+        ignores = UpdateHubLogic.ignoreGroup(ignores, plugins[2].subscriptionUrl, listOf(plugins[2]), permanent = false)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(raw, ignores)
+        capture("update-ignored-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            updateSheetShotContent(visible, ignores, ignored)
+        }
+    }
+
+    @Test
+    fun updateIgnoredDark() {
+        val plugins = updateGroupedPlugins()
+        val raw = updateShotSnapshot("1.1.11", plugins)
+        var ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), plugins[0], permanent = true)
+        ignores = UpdateHubLogic.ignoreGroup(ignores, plugins[2].subscriptionUrl, listOf(plugins[2]), permanent = false)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(raw, ignores)
+        capture("update-ignored-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            updateSheetShotContent(visible, ignores, ignored)
+        }
+    }
+
+    @Test
     fun musicFullPageLight() {
         capture("music-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 2) {
             MusicHomePage(isRootTab = true, onBack = {})
@@ -1598,6 +1811,158 @@ class FrontendScreenshotTest {
     fun downloadPickerRangeDoneDark() {
         capture("download-picker-range-done-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
             downloadPickerRangeScene(armed = false)
+        }
+    }
+
+    // 1.1.11 (boss 10:12 fig1): playback drawer REOPENED at ep183 of 210 — the
+    // production EpisodeRangeTabRow must scroll the selected 181-210 segment
+    // into view (previously the tab row sat on 1-30 while the grid was already
+    // at 181-210). First-segment variant guards the unchanged start case.
+    @Composable
+    private fun episodeRangeTabsScene(group: Int, currentEpNo: Int) {
+        val c = IdjThemeColors
+        val eps210 = (1..210).map { HGEpisode(it, "shot-range-vid-$it", 60, "第 $it 集") }
+        val ranges = EpisodeGroups.ranges(eps210.size)
+        val segment = ranges[group].toList()
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("全部选集（210）", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            EpisodeRangeTabRow(ranges, eps210, group, reversed = false, modifier = Modifier.padding(top = 10.dp)) {}
+            LazyVerticalGrid(
+                GridCells.Fixed(5),
+                Modifier.fillMaxWidth().height(240.dp).padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(segment) { idx ->
+                    val ep = eps210[idx]
+                    Box(
+                        Modifier.background(
+                            if (ep.ep == currentEpNo) c.accentSoft else c.card,
+                            RoundedCornerShape(10.dp),
+                        ).padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("${ep.ep}", color = if (ep.ep == currentEpNo) c.accent else c.text, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun episodeRangeTabs183Light() {
+        capture("episode-range-tabs183-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            episodeRangeTabsScene(group = 6, currentEpNo = 183)
+        }
+    }
+
+    @Test
+    fun episodeRangeTabs183Dark() {
+        capture("episode-range-tabs183-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            episodeRangeTabsScene(group = 6, currentEpNo = 183)
+        }
+    }
+
+    @Test
+    fun episodeRangeTabsFirstLight() {
+        capture("episode-range-tabsfirst-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            episodeRangeTabsScene(group = 0, currentEpNo = 3)
+        }
+    }
+
+    // 1.1.11 (boss 10:12 follow-up): download picker OPENED at ep183 of 210 —
+    // same range tabs as playback: tab row lands on 181-210, grid opens
+    // located at the current episode (pre-checked, uncounted if locked).
+    @Composable
+    private fun downloadPickerRangeTabsScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-long",
+                eps = (1..210).map { HGEpisode(it, "shot-long-vid-$it", 60, "第 $it 集") },
+                startEp = 183,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.COMPLETED,
+                    3 to VideoDownloadState.QUEUED,
+                    4 to VideoDownloadState.PAUSED,
+                    5 to VideoDownloadState.COMPLETED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeTabs183Light() {
+        capture("download-picker-rangetabs183-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeTabsScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeTabs183Dark() {
+        capture("download-picker-rangetabs183-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeTabsScene()
+        }
+    }
+
+    // 1.1.11 (boss 10:12 follow-up): AFTER 「反选」— pre-invert manual picks
+    // were eps 8/9/19 (idx 7/8/18); invertible set is idx 6..19 (FAILED idx 6
+    // included, locked idx 0..5 excluded), so the seeded after-state is
+    // 6..19 minus {7,8,18}. Locked rows keep grey-checked labels; count in the
+    // confirm button (11 集) excludes them.
+    @Composable
+    private fun downloadPickerInvertScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                initialSelectedIndices = (6..19).toSet() - setOf(7, 8, 18),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerInvertLight() {
+        capture("download-picker-invert-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerInvertScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerInvertDark() {
+        capture("download-picker-invert-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerInvertScene()
         }
     }
 

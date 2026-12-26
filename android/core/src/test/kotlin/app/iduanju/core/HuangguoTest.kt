@@ -26,6 +26,18 @@ class HuangguoTest {
         assertEquals("https://pic.drleao.cn/upload_01/upload/20261107/a.jpeg?auth_key=1-0-0-ab", c)
         assertEquals(CoverCrypto.Kind.aiAES, CoverCrypto.kind(c))
         assertEquals(CoverCrypto.Kind.aiAES, CoverCrypto.kind("https://pic.gwvoos.com/upload_01/upload/20261107/a.jpeg"))
+        // New AI cover CDN (hfdqcn / generic pic.* + /upload_01/): must decrypt as aiAES, not plain.
+        assertEquals(CoverCrypto.Kind.aiAES, CoverCrypto.kind("https://pic.hfdqcn.cn/upload_01/upload/20261201/b.jpeg?auth_key=3"))
+        assertEquals(CoverCrypto.Kind.aiAES, CoverCrypto.kind("https://pic.some-new-cdn.example.net/upload_01/upload/20261201/c.jpeg"))
+        assertEquals("https://pic.hfdqcn.cn/u/x.jpg?auth_key=4", HuangguoClient.aiDetailCover("""<img data-src="https://pic.hfdqcn.cn/u/x.jpg?auth_key=4">""", page, ""))
+        assertEquals("https://pic.brand-new.example.org/upload_01/upload/9/d.jpeg", HuangguoClient.aiDetailCover("""<img data-src="https://pic.brand-new.example.org/upload_01/upload/9/d.jpeg">""", page, ""))
+        assertEquals(CoverCrypto.Kind.plain, CoverCrypto.kind("https://images.example.com/normal/photo.jpg"))
+        // Rank JSON-LD list covers on the new CDN hosts.
+        val rankHtml = """<a href="/video/123/x">t</a><img src="https://pic.hfdqcn.cn/upload_01/upload/2026/a.jpeg"><a href="/video/456/x">t</a><img src="https://pic.newcdn.example.com/upload_01/upload/2026/b.jpeg"><script type="application/ld+json">{"@graph":[{"@type":"ItemList","@id":"https://m.example.com/ranks/recommend/#itemlist","itemListElement":[{"@type":"ListItem","position":1,"url":"https://m.example.com/video/123","name":"剧一"},{"@type":"ListItem","position":2,"url":"https://m.example.com/video/456","name":"剧二"}]}]}</script>"""
+        val ranked = HuangguoClient().parseRankJSONLD(rankHtml, "recommend", "https://m.example.com")
+        assertEquals(2, ranked.size)
+        assertEquals("https://pic.hfdqcn.cn/upload_01/upload/2026/a.jpeg", ranked[0].cover)
+        assertEquals("https://pic.newcdn.example.com/upload_01/upload/2026/b.jpeg", ranked[1].cover)
         assertEquals("https://pic.gwvoos.com/u/b.jpg?auth_key=2", HuangguoClient.aiDetailCover("""<img data-src="https://pic.gwvoos.com/u/b.jpg?auth_key=2">""", page, ""))
         val onlyOG = """<meta property="og:image" content="https://expose.eisees.com/x.jpg">"""
         assertEquals("https://pic.drleao.cn/list.jpeg", HuangguoClient.aiDetailCover(onlyOG, page, "https://pic.drleao.cn/list.jpeg"))

@@ -1155,6 +1155,7 @@ private fun HomeUpdateRow(
     checked: Boolean,
     enabled: Boolean,
     result: String?,
+    onIgnore: (() -> Unit)? = null,
     onToggle: (Boolean) -> Unit,
 ) {
     val c = IdjThemeColors
@@ -1178,6 +1179,259 @@ private fun HomeUpdateRow(
                 Text(result, color = if (ok) c.ok else c.accentWarm, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
+        if (onIgnore != null) {
+            Text(
+                "忽略",
+                color = c.accent,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled) { onIgnore() }
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeUpdateGroupHeader(
+    title: String,
+    count: Int,
+    enabled: Boolean = true,
+    onIgnoreGroup: () -> Unit,
+) {
+    val c = IdjThemeColors
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("$count 项", color = c.secondary, fontSize = 12.sp)
+        Spacer(Modifier.weight(1f))
+        Text(
+            "忽略整组",
+            color = if (enabled) c.accent else c.tertiary,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled) { onIgnoreGroup() }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+        )
+    }
+}
+
+private sealed interface UpdateIgnoreTarget {
+    data class App(val currentVersion: String, val newVersion: String) : UpdateIgnoreTarget
+    data class Plugin(val item: app.iduanju.update.PluginUpdateItem) : UpdateIgnoreTarget
+    data class Group(
+        val subscriptionUrl: String,
+        val subscriptionName: String,
+        val items: List<app.iduanju.update.PluginUpdateItem>,
+    ) : UpdateIgnoreTarget
+}
+
+/** Permanent-vs-this-version choice shown by the ignore dialog (also rendered directly in screenshots). */
+@Composable
+internal fun UpdateIgnoreChoicePanel(
+    message: String,
+    onPermanent: () -> Unit,
+    onThisVersion: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val c = IdjThemeColors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(message, color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp)
+        GlassButton("永久忽略", Modifier.fillMaxWidth(), ButtonTone.Primary) { onPermanent() }
+        GlassButton("忽略这个版本", Modifier.fillMaxWidth(), ButtonTone.Glass) { onThisVersion() }
+        GlassButton("取消", Modifier.fillMaxWidth(), ButtonTone.Plain) { onCancel() }
+    }
+}
+
+/**
+ * 可选升级清单内容：按订阅分组（App 单独成组），组级/插件级/App 均可忽略
+ * （永久忽略或忽略这个版本），被忽略项进「已忽略」区可恢复。抽出为可截图的
+ * 纯内容，[HomeUpdateSheet] 只负责套玻璃弹窗壳与升级动作。
+ */
+@Composable
+internal fun HomeUpdateSheetContent(
+    detecting: Boolean,
+    progressText: String?,
+    snapshot: app.iduanju.update.UpdateHubSnapshot?,
+    ignores: app.iduanju.update.UpdateIgnores,
+    ignoredSnapshot: app.iduanju.update.UpdateHubSnapshot?,
+    selectedKeys: Set<String>,
+    onToggleKey: (String, Boolean) -> Unit,
+    results: Map<String, String>,
+    upgrading: Boolean,
+    onRedetect: () -> Unit,
+    onUpgradeSelected: () -> Unit,
+    onIgnoreApp: (Boolean) -> Unit,
+    onIgnorePlugin: (app.iduanju.update.PluginUpdateItem, Boolean) -> Unit,
+    onIgnoreGroup: (String, String, List<app.iduanju.update.PluginUpdateItem>, Boolean) -> Unit,
+    onRestoreIgnore: (app.iduanju.update.UpdateIgnoreEntry) -> Unit,
+) {
+    val c = IdjThemeColors
+    var pendingIgnore by remember { mutableStateOf<UpdateIgnoreTarget?>(null) }
+    val canIgnore = !upgrading && !detecting
+    Column(
+        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (detecting) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
+                Text(progressText ?: "正在检测更新…", color = c.secondary, fontSize = 13.sp)
+            }
+        }
+        if (snapshot == null) {
+            Text("还没有检测结果，点「重新检测」开始。", color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp)
+        } else {
+            val snap = snapshot
+            val ignoredEntries = app.iduanju.update.UpdateHubLogic.ignoredEntries(ignores, ignoredSnapshot)
+            Text(
+                "上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)} · 已检测 ${snap.subscriptionsChecked} 个订阅",
+                color = c.secondary, fontSize = 12.sp,
+            )
+            val appIgnored = ignores.permanentApp || ignores.appIgnoredVersion != null
+            app.iduanju.update.UpdateHubLogic.appStatusLine(snap, appIgnored = appIgnored)?.let { line ->
+                Text(line, color = c.secondary, fontSize = 12.sp)
+            }
+            if (snap.hasAppUpdate) {
+                val target = UpdateIgnoreTarget.App(snap.appCurrentVersion, snap.appNewVersion.orEmpty())
+                HomeUpdateGroupHeader("App 本身", 1, enabled = canIgnore) { pendingIgnore = target }
+                HomeUpdateRow(
+                    title = "App 本身",
+                    sub = "${snap.appCurrentVersion} → ${snap.appNewVersion}",
+                    checked = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys,
+                    enabled = !upgrading,
+                    result = results[app.iduanju.update.UpdateHubLogic.APP_KEY],
+                    onIgnore = { pendingIgnore = target },
+                ) { on -> onToggleKey(app.iduanju.update.UpdateHubLogic.APP_KEY, on) }
+            }
+            val groups = snap.pluginUpdates
+                .groupBy { it.subscriptionUrl }
+                .entries
+                .sortedWith(compareBy({ it.value.first().subscriptionName }, { it.key }))
+            groups.forEach { (url, items) ->
+                val groupName = items.first().subscriptionName
+                val target = UpdateIgnoreTarget.Group(url, groupName, items)
+                HomeUpdateGroupHeader(groupName, items.size, enabled = canIgnore) { pendingIgnore = target }
+                items.forEach { item ->
+                    HomeUpdateRow(
+                        title = item.name,
+                        sub = "v${item.currentVersion} → v${item.newVersion} · ${item.subscriptionName}",
+                        checked = item.pluginId in selectedKeys,
+                        enabled = !upgrading,
+                        result = results[item.pluginId],
+                        onIgnore = { pendingIgnore = UpdateIgnoreTarget.Plugin(item) },
+                    ) { on -> onToggleKey(item.pluginId, on) }
+                }
+            }
+            if (!snap.hasUpdates && snap.failures.isEmpty()) {
+                Text(
+                    if (ignoredEntries.isEmpty()) "App 与插件订阅已是最新。"
+                    else "没有可升级的更新，已忽略的更新见下方「已忽略」。",
+                    color = c.ok, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                )
+            }
+            snap.failures.forEach { f ->
+                Text("检测失败：${f.label} — ${f.message}", color = c.accentWarm, fontSize = 12.5.sp, lineHeight = 18.sp)
+            }
+            if (ignoredEntries.isNotEmpty()) {
+                Text(
+                    "已忽略（${ignoredEntries.size}）",
+                    color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                ignoredEntries.forEach { entry ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.surface.copy(alpha = 0.65f))
+                            .border(0.6.dp, c.hairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.title, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.detail, color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp)
+                        }
+                        Text(
+                            "取消忽略",
+                            color = c.accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = canIgnore) { onRestoreIgnore(entry) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            GlassButton(
+                "重新检测",
+                Modifier.weight(1f),
+                ButtonTone.Glass,
+                enabled = !detecting && !upgrading,
+            ) { onRedetect() }
+            GlassButton(
+                if (upgrading) "升级中…" else "升级选中项（${selectedKeys.size}）",
+                Modifier.weight(1f),
+                ButtonTone.Primary,
+                enabled = !upgrading && !detecting && selectedKeys.isNotEmpty(),
+                loading = upgrading,
+            ) { onUpgradeSelected() }
+        }
+    }
+    pendingIgnore?.let { target ->
+        val message = when (target) {
+            is UpdateIgnoreTarget.App ->
+                "忽略 App 本身的更新（${target.currentVersion} → ${target.newVersion}）？\n" +
+                    "永久忽略：今后所有 App 版本都不再提示。\n" +
+                    "忽略这个版本：只忽略 v${target.newVersion}，App 有更新版本再提示。"
+            is UpdateIgnoreTarget.Plugin ->
+                "忽略「${target.item.name}」的更新（v${target.item.currentVersion} → v${target.item.newVersion}）？\n" +
+                    "永久忽略：今后所有版本都不再提示。\n" +
+                    "忽略这个版本：只忽略 v${target.item.newVersion}，有更新版本再提示。"
+            is UpdateIgnoreTarget.Group ->
+                "忽略订阅「${target.subscriptionName}」整组的 ${target.items.size} 项更新？\n" +
+                    "永久忽略：这个订阅今后所有更新都不再提示。\n" +
+                    "忽略这个版本：只忽略组内当前检测到的版本，组内有更新版本再提示。"
+        }
+        GlassAlert(
+            onDismissRequest = { pendingIgnore = null },
+            title = "忽略更新",
+            actions = emptyList(),
+        ) {
+            UpdateIgnoreChoicePanel(
+                message = message,
+                onPermanent = {
+                    when (target) {
+                        is UpdateIgnoreTarget.App -> onIgnoreApp(true)
+                        is UpdateIgnoreTarget.Plugin -> onIgnorePlugin(target.item, true)
+                        is UpdateIgnoreTarget.Group -> onIgnoreGroup(target.subscriptionUrl, target.subscriptionName, target.items, true)
+                    }
+                    pendingIgnore = null
+                },
+                onThisVersion = {
+                    when (target) {
+                        is UpdateIgnoreTarget.App -> onIgnoreApp(false)
+                        is UpdateIgnoreTarget.Plugin -> onIgnorePlugin(target.item, false)
+                        is UpdateIgnoreTarget.Group -> onIgnoreGroup(target.subscriptionUrl, target.subscriptionName, target.items, false)
+                    }
+                    pendingIgnore = null
+                },
+                onCancel = { pendingIgnore = null },
+            )
+        }
     }
 }
 
@@ -1188,99 +1442,62 @@ private fun HomeUpdateSheet(
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
 ) {
-    val c = IdjThemeColors
     val snap = hub.snapshot
     var selectedKeys by remember(snap?.checkedAtMs, snap?.pluginUpdates?.size, snap?.appNewVersion) {
         mutableStateOf(app.iduanju.update.UpdateHubLogic.defaultSelectedKeys(snap))
     }
     var upgrading by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val selectedCount = selectedKeys.size
 
     GlassBottomSheet(onDismiss, title = "检测更新", doneText = "完成", scroll = true) {
-        Column(
-            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (hub.detecting) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.accent)
-                    Text(hub.progressText ?: "正在检测更新…", color = c.secondary, fontSize = 13.sp)
-                }
-            }
-            if (snap == null) {
-                Text("还没有检测结果，点「重新检测」开始。", color = c.secondary, fontSize = 13.sp, lineHeight = 19.sp)
-            } else {
-                Text(
-                    "上次检测 ${app.iduanju.update.UpdateHubController.formatCheckedAt(snap.checkedAtMs)} · 已检测 ${snap.subscriptionsChecked} 个订阅",
-                    color = c.secondary, fontSize = 12.sp,
+        HomeUpdateSheetContent(
+            detecting = hub.detecting,
+            progressText = hub.progressText,
+            snapshot = snap,
+            ignores = hub.ignores,
+            ignoredSnapshot = hub.ignoredSnapshot,
+            selectedKeys = selectedKeys,
+            onToggleKey = { key, on ->
+                selectedKeys = if (on) selectedKeys + key else selectedKeys - key
+            },
+            results = results,
+            upgrading = upgrading,
+            onRedetect = {
+                results = emptyMap()
+                hub.detectAsync { }
+            },
+            onUpgradeSelected = {
+                val current = hub.snapshot
+                val items = current?.pluginUpdates.orEmpty().filter { it.pluginId in selectedKeys }
+                val appSelected = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys && current?.hasAppUpdate == true
+                upgrading = true
+                hub.upgradePlugins(
+                    items = items,
+                    openAppAfter = appSelected,
+                    onItem = { key, msg -> results = results + (key to msg) },
+                    onAppOpened = {
+                        onToast("App 更新已打开，请按提示下载安装")
+                        onDismiss()
+                    },
+                    onFinished = { upgrading = false },
                 )
-                app.iduanju.update.UpdateHubLogic.appStatusLine(snap)?.let { line ->
-                    Text(line, color = c.secondary, fontSize = 12.sp)
-                }
-                if (snap.hasAppUpdate) {
-                    HomeUpdateRow(
-                        title = "App 本身",
-                        sub = "${snap.appCurrentVersion} → ${snap.appNewVersion}",
-                        checked = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys,
-                        enabled = !upgrading,
-                        result = results[app.iduanju.update.UpdateHubLogic.APP_KEY],
-                    ) { on ->
-                        selectedKeys = if (on) selectedKeys + app.iduanju.update.UpdateHubLogic.APP_KEY
-                        else selectedKeys - app.iduanju.update.UpdateHubLogic.APP_KEY
-                    }
-                }
-                snap.pluginUpdates.forEach { item ->
-                    HomeUpdateRow(
-                        title = item.name,
-                        sub = "v${item.currentVersion} → v${item.newVersion} · ${item.subscriptionName}",
-                        checked = item.pluginId in selectedKeys,
-                        enabled = !upgrading,
-                        result = results[item.pluginId],
-                    ) { on ->
-                        selectedKeys = if (on) selectedKeys + item.pluginId else selectedKeys - item.pluginId
-                    }
-                }
-                if (!snap.hasUpdates && snap.failures.isEmpty()) {
-                    Text("App 与插件订阅已是最新。", color = c.ok, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                snap.failures.forEach { f ->
-                    Text("检测失败：${f.label} — ${f.message}", color = c.accentWarm, fontSize = 12.5.sp, lineHeight = 18.sp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                GlassButton(
-                    "重新检测",
-                    Modifier.weight(1f),
-                    ButtonTone.Glass,
-                    enabled = !hub.detecting && !upgrading,
-                ) {
-                    results = emptyMap()
-                    hub.detectAsync { }
-                }
-                GlassButton(
-                    if (upgrading) "升级中…" else "升级选中项（$selectedCount）",
-                    Modifier.weight(1f),
-                    ButtonTone.Primary,
-                    enabled = !upgrading && !hub.detecting && selectedCount > 0,
-                    loading = upgrading,
-                ) {
-                    val current = hub.snapshot
-                    val items = current?.pluginUpdates.orEmpty().filter { it.pluginId in selectedKeys }
-                    val appSelected = app.iduanju.update.UpdateHubLogic.APP_KEY in selectedKeys && current?.hasAppUpdate == true
-                    upgrading = true
-                    hub.upgradePlugins(
-                        items = items,
-                        openAppAfter = appSelected,
-                        onItem = { key, msg -> results = results + (key to msg) },
-                        onAppOpened = {
-                            onToast("App 更新已打开，请按提示下载安装")
-                            onDismiss()
-                        },
-                        onFinished = { upgrading = false },
-                    )
-                }
-            }
-        }
+            },
+            onIgnoreApp = { permanent ->
+                hub.ignoreApp(permanent)
+                onToast(if (permanent) "已永久忽略 App 更新" else "已忽略这个 App 版本")
+            },
+            onIgnorePlugin = { item, permanent ->
+                hub.ignorePlugin(item, permanent)
+                onToast(if (permanent) "已永久忽略 ${item.name}" else "已忽略 ${item.name} 的这个版本")
+            },
+            onIgnoreGroup = { url, name, _, permanent ->
+                hub.ignoreGroup(url, permanent)
+                onToast(if (permanent) "已永久忽略订阅 $name" else "已忽略订阅 $name 的当前版本")
+            },
+            onRestoreIgnore = { entry ->
+                hub.restoreIgnore(entry)
+                onToast("已取消忽略：${entry.title}")
+            },
+        )
     }
 }

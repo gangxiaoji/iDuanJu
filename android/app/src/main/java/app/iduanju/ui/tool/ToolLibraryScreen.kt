@@ -49,6 +49,7 @@ import app.iduanju.ui.components.GlassSearchField
 import app.iduanju.ui.components.GlassTextButton
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.components.PlainIconButton
+import app.iduanju.ui.components.RowSkeleton
 import app.iduanju.ui.components.ToneChip
 import app.iduanju.ui.components.dsCard
 import app.iduanju.ui.components.pressClick
@@ -60,13 +61,21 @@ data class ToolEntry(val pluginId: String, val pluginName: String, val descripto
     val key get() = "$pluginId:${descriptor.id}"
 }
 
+/** Cold first entry: catalogs load on IO (first call lazily creates the
+ *  plugin QuickJS instance), so show a skeleton, not the empty state.
+ *  A refresh with entries on screen keeps showing them. */
+internal fun toolLibraryShowSkeleton(loading: Boolean, entryCount: Int): Boolean =
+    loading && entryCount == 0
+
 @Composable
 fun ToolLibraryScreen(onOpen: (String, String) -> Unit, onMarket: () -> Unit) {
     val app = IdjApp.instance
     var entries by remember { mutableStateOf<List<ToolEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val installed = app.plugins.plugins.filter { it.enabled && it.type == "tool" && (!it.adult || app.cms.adultUnlocked) }
     LaunchedEffect(installed.map { it.id to it.version }) {
+        loading = true
         error = null
         entries = withContext(Dispatchers.IO) {
             installed.flatMap { plugin ->
@@ -74,6 +83,7 @@ fun ToolLibraryScreen(onOpen: (String, String) -> Unit, onMarket: () -> Unit) {
                     .onFailure { error = it.message }.getOrElse { emptyList() }
             }
         }
+        loading = false
     }
     val store = app.toolStore
     val wide = LocalLayoutMetrics.current.useRail
@@ -90,6 +100,7 @@ fun ToolLibraryScreen(onOpen: (String, String) -> Unit, onMarket: () -> Unit) {
             onMarket = onMarket,
             onClearHistory = store::clearHistory,
             onClearRecent = store::clearRecent,
+            loading = loading,
             error = error,
             modifier = if (wide) Modifier.weight(1f) else Modifier,
         )
@@ -111,6 +122,7 @@ fun ToolLibraryContent(
     onClearHistory: () -> Unit = {},
     onClearRecent: () -> Unit = {},
     error: String? = null,
+    loading: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val c = IdjThemeColors
@@ -121,6 +133,7 @@ fun ToolLibraryContent(
         (section != "收藏" || entry.key in favorites) && entry.matches(query)
     }
     val recentEntries = recent.mapNotNull { key -> entries.firstOrNull { it.key == key } }.filter { it.matches(query) }.distinctBy { it.key }
+    val showSkeleton = toolLibraryShowSkeleton(loading, entries.size)
     val visibleHistory = history.filter { query.isBlank() || it.summary.contains(query, true) }.take(20)
     Column(modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
         DSNavBar("工具", trailing = { PlainIconButton(Icons.Outlined.Shop, "工具市场", onClick = onMarket) })
@@ -131,7 +144,7 @@ fun ToolLibraryContent(
         ) {
             item("overview") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ToolOverviewCard("工具", entries.size, section == "全部", Modifier.weight(1f)) { section = "全部" }
+                    ToolOverviewCard("工具", entries.size, section == "全部", Modifier.weight(1f), loading = showSkeleton) { section = "全部" }
                     ToolOverviewCard("已收藏", favorites.size, section == "收藏", Modifier.weight(1f)) { section = "收藏" }
                     ToolOverviewCard("最近", recent.size, section == "最近", Modifier.weight(1f)) { section = "最近" }
                 }
@@ -151,12 +164,13 @@ fun ToolLibraryContent(
             }
             error?.let { item("error") { Text(it, color = c.danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().dsCard(18.dp).padding(14.dp)) } }
             if (section == "最近") {
-                if (recent.isNotEmpty()) item("clear-recent") {
+                if (showSkeleton) item("loading") { ToolLoadingSkeleton() }
+                if (recent.isNotEmpty() && !showSkeleton) item("clear-recent") {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         GlassTextButton("清空最近", onClick = onClearRecent)
                     }
                 }
-                if (recentEntries.isEmpty()) item("recent-empty") { ToolEmptyState("还没有最近使用的工具", onMarket = null) }
+                if (recentEntries.isEmpty() && !showSkeleton) item("recent-empty") { ToolEmptyState("还没有最近使用的工具", onMarket = null) }
                 items(recentEntries, key = { "recent:${it.key}" }) { entry ->
                     ToolCard(entry, entry.key in favorites, onFavorite, onOpen)
                 }
@@ -177,8 +191,9 @@ fun ToolLibraryContent(
                     }
                 }
             } else {
+                if (showSkeleton) item("loading") { ToolLoadingSkeleton() }
                 items(visible, key = { it.key }) { entry -> ToolCard(entry, entry.key in favorites, onFavorite, onOpen) }
-                if (visible.isEmpty()) item("empty") {
+                if (visible.isEmpty() && !showSkeleton) item("empty") {
                     ToolEmptyState(
                         if (section == "收藏") "收藏常用工具后会显示在这里" else if (entries.isEmpty()) "安装一个工具插件即可开始" else "没有匹配的工具",
                         onMarket = if (section == "全部" && entries.isEmpty()) onMarket else null,
@@ -190,11 +205,23 @@ fun ToolLibraryContent(
 }
 
 @Composable
-private fun ToolOverviewCard(label: String, count: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ToolLoadingSkeleton() {
+    val c = IdjThemeColors
+    Column(
+        Modifier.fillMaxWidth().testTag("tool_loading"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        repeat(3) { RowSkeleton(thumb = 44.dp) }
+        Text("正在读取工具目录…", color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun ToolOverviewCard(label: String, count: Int, selected: Boolean, modifier: Modifier, loading: Boolean = false, onClick: () -> Unit) {
     val c = IdjThemeColors
     Column(modifier.dsCard(18.dp).pressClick(onClick = onClick).padding(12.dp)) {
         Text(label, color = if (selected) c.accent else c.secondary, fontSize = 11.sp)
-        Text(count.toString(), color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
+        Text(if (loading) "…" else count.toString(), color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
     }
 }
 

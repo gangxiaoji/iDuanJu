@@ -39,6 +39,12 @@ class UpdateHubLogicTest {
         manifestUrl = "https://example.com/$id.idjplugin",
     )
 
+    private fun item(id: String, newVersion: String, subUrl: String, subName: String) = PluginUpdateItem(
+        pluginId = id, name = id, currentVersion = "1.0.0", newVersion = newVersion,
+        subscriptionUrl = subUrl, subscriptionName = subName,
+        manifestUrl = "https://example.com/$id.idjplugin",
+    )
+
     @Test
     fun `build picks only strictly newer installed plugins`() {
         val updates = UpdateHubLogic.buildPluginUpdates(
@@ -293,6 +299,120 @@ class UpdateHubLogicTest {
     fun `reconcile leaves snapshot untouched when installed version unknown`() {
         val stale = snapshot(appCurrent = "1.1.6", appNew = "1.1.7", appLatest = "1.1.7")
         assertEquals(stale, UpdateHubLogic.reconcileWithInstalled(stale, emptyList()))
+    }
+
+    @Test
+    fun `permanent plugin ignore suppresses every future version`() {
+        val ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), item("a"), permanent = true)
+        assertTrue(UpdateHubLogic.isPluginIgnored(item("a"), ignores))
+        assertTrue(UpdateHubLogic.isPluginIgnored(item("a", "9.9.9", "https://example.com/s.json", "S"), ignores))
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(
+            snapshot(plugins = listOf(item("a"), item("b"))), ignores,
+        )
+        assertEquals(listOf("b"), visible.pluginUpdates.map { it.pluginId })
+        assertEquals(listOf("a"), ignored.pluginUpdates.map { it.pluginId })
+        assertEquals(1, visible.updateCount)
+    }
+
+    @Test
+    fun `this-version plugin ignore reappears at a newer version`() {
+        val ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), item("a"), permanent = false)
+        assertTrue(UpdateHubLogic.isPluginIgnored(item("a"), ignores))
+        assertFalse(UpdateHubLogic.isPluginIgnored(item("a", "1.2.0", "https://example.com/s.json", "S"), ignores))
+    }
+
+    @Test
+    fun `group ignore permanent covers whole subscription, this-version records each plugin version`() {
+        val a = item("a", "1.1.0", "https://example.com/g1.json", "G1")
+        val b = item("b", "2.0.0", "https://example.com/g1.json", "G1")
+        val c = item("c", "3.0.0", "https://example.com/g2.json", "G2")
+        val perm = UpdateHubLogic.ignoreGroup(UpdateIgnores(), a.subscriptionUrl, listOf(a, b), permanent = true)
+        assertTrue(UpdateHubLogic.isPluginIgnored(a, perm))
+        assertTrue(UpdateHubLogic.isPluginIgnored(b.copy(newVersion = "2.5.0"), perm))
+        assertFalse(UpdateHubLogic.isPluginIgnored(c, perm))
+        val ver = UpdateHubLogic.ignoreGroup(UpdateIgnores(), a.subscriptionUrl, listOf(a, b), permanent = false)
+        assertEquals(mapOf("a" to "1.1.0", "b" to "2.0.0"), ver.versionGroups[a.subscriptionUrl])
+        assertTrue(UpdateHubLogic.isPluginIgnored(a, ver))
+        assertFalse(UpdateHubLogic.isPluginIgnored(b.copy(newVersion = "2.0.1"), ver))
+        assertFalse(UpdateHubLogic.isPluginIgnored(c, ver))
+    }
+
+    @Test
+    fun `all ignored leaves badge zero and partial ignore counts only the remainder`() {
+        val raw = snapshot(appNew = "1.1.11", plugins = listOf(item("a"), item("b")))
+        var partial = UpdateHubLogic.ignorePlugin(UpdateIgnores(), item("a"), permanent = false)
+        val (vis1, _) = UpdateHubLogic.splitByIgnores(raw, partial)
+        assertEquals(2, vis1.updateCount) // b + App remain
+        partial = UpdateHubLogic.ignorePlugin(partial, item("b"), permanent = true)
+        val (vis2, ign2) = UpdateHubLogic.splitByIgnores(raw, partial)
+        assertEquals(1, vis2.updateCount) // only App remains
+        assertEquals(2, ign2.pluginUpdates.size)
+        val all = UpdateHubLogic.ignoreApp(partial, raw.appNewVersion, permanent = false)
+        val (vis3, ign3) = UpdateHubLogic.splitByIgnores(raw, all)
+        assertEquals(0, vis3.updateCount)
+        assertFalse(vis3.hasUpdates)
+        assertTrue(vis3.isFullyLatest)
+        assertEquals("1.1.11", ign3.appNewVersion)
+        assertEquals(emptySet<String>(), UpdateHubLogic.defaultSelectedKeys(vis3))
+    }
+
+    @Test
+    fun `app permanent ignore suppresses future versions, this-version only the recorded one`() {
+        val perm = UpdateHubLogic.ignoreApp(UpdateIgnores(), "1.1.11", permanent = true)
+        assertTrue(UpdateHubLogic.isAppIgnored("1.1.11", perm))
+        assertTrue(UpdateHubLogic.isAppIgnored("2.0.0", perm))
+        val ver = UpdateHubLogic.ignoreApp(UpdateIgnores(), "1.1.11", permanent = false)
+        assertTrue(UpdateHubLogic.isAppIgnored("1.1.11", ver))
+        assertFalse(UpdateHubLogic.isAppIgnored("1.1.12", ver))
+        assertFalse(UpdateHubLogic.isAppIgnored(null, ver))
+    }
+
+    @Test
+    fun `restore entry brings the item back and split-merge preserves the raw detection`() {
+        val raw = snapshot(appNew = "1.1.11", plugins = listOf(item("a"), item("b")))
+        var ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), item("a"), permanent = true)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(raw, ignores)
+        assertEquals(raw, UpdateHubLogic.mergeRaw(visible, ignored)!!.copy(failures = raw.failures))
+        val entries = UpdateHubLogic.ignoredEntries(ignores, ignored)
+        assertEquals(2, entries.size)
+        assertTrue(entries.any { it.scope == UpdateIgnoreEntryScope.APP && it.title == "App 本身" })
+        assertTrue(entries.any { it.pluginId == "a" && it.kind == UpdateIgnoreKind.PERMANENT })
+        var restored = ignores
+        entries.forEach { restored = UpdateHubLogic.restoreEntry(restored, it) }
+        assertTrue(restored.isEmpty())
+        val (back, _) = UpdateHubLogic.splitByIgnores(raw, restored)
+        assertEquals(3, back.updateCount)
+    }
+
+    @Test
+    fun `ignores persist through json round trip`() {
+        var ignores = UpdateHubLogic.ignoreGroup(
+            UpdateIgnores(), "https://example.com/g1.json",
+            listOf(item("a", "1.1.0", "https://example.com/g1.json", "G1")), permanent = false,
+        )
+        ignores = UpdateHubLogic.ignorePlugin(ignores, item("b"), permanent = true)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val decoded = UpdateIgnores.decode(ignores.toJSON().toString())
+        assertEquals(ignores, decoded)
+        assertTrue(UpdateIgnores.decode(null).isEmpty())
+        assertTrue(UpdateIgnores.decode("not json").isEmpty())
+    }
+
+    @Test
+    fun `reconcile with installed still applies together with ignores`() {
+        val raw = snapshot(
+            appCurrent = "1.1.10", appNew = "1.1.11", appLatest = "1.1.11",
+            plugins = listOf(item("a"), item("b")),
+        )
+        val ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), item("a"), permanent = true)
+        // Installed catches up to the recorded App update: App count drops (1.1.8 rule),
+        // the ignored plugin stays out, visible remainder is only b.
+        val reconciled = UpdateHubLogic.reconcileWithInstalled(raw, listOf(1, 1, 11))
+        val (visible, _) = UpdateHubLogic.splitByIgnores(reconciled, ignores)
+        assertEquals(listOf("b"), visible.pluginUpdates.map { it.pluginId })
+        assertEquals(1, visible.updateCount)
+        assertEquals(null, visible.appNewVersion)
     }
 
     @Test

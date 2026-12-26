@@ -124,6 +124,26 @@ class PlayerChromeTest {
     }
 
     @Test
+    fun playerLeaveRestoresDefaultOrientationBeforeNavigating() {
+        // Boss 10:12 fig2: leaving landscape fullscreen must request the app
+        // default BEFORE the pop composes the page underneath. A phone
+        // restores portrait; a tablet/foldable restores unspecified (manual
+        // rotation after exit keeps working); an embedded inline player must
+        // NOT restore here — its own fullscreen exit restores the saved
+        // request (null = no leave-restore at this layer).
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, playerLeaveRestoreOrientation(412, inline = false))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, playerLeaveRestoreOrientation(600, inline = false))
+        assertEquals(null, playerLeaveRestoreOrientation(412, inline = true))
+        assertEquals(null, playerLeaveRestoreOrientation(600, inline = true))
+        // The restore target never sticks in landscape: content-forced
+        // landscape leaving on a phone lands on portrait, not USER/LANDSCAPE.
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            playerLeaveRestoreOrientation(412, inline = false),
+        )
+    }
+
+    @Test
     fun orientationReleaseTrackerNeverSnapsPortraitVideoBackAndDebouncesHandoff() {
         val tracker = OrientationReleaseTracker(settleCooldownMs = 600L, holdDurationMs = 450L)
         // Portrait video manually toggled to landscape must NEVER release back to portrait when phone is held sideways

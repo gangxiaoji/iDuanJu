@@ -139,6 +139,23 @@ object EpisodeGroups {
         val a = eps.getOrNull(r.first)?.ep ?: (r.first + 1); val b = eps.getOrNull(r.last)?.ep ?: (r.last + 1)
         return if (a == b) "$a" else "$a-$b"
     }
+    /** Range index containing [episodeIndex] (0-based list index); out-of-range/empty -> 0. */
+    fun indexOfEpisode(total: Int, episodeIndex: Int, groupLimit: Int = 30): Int {
+        if (total <= 0 || episodeIndex !in 0 until total) return 0
+        return ranges(total, groupLimit).indexOfFirst { episodeIndex in it }.coerceAtLeast(0)
+    }
+    /** Position of [group] in the displayed tab order (forward, or reversed when descending). */
+    fun displayIndex(group: Int, reversed: Boolean, rangeCount: Int): Int {
+        if (rangeCount <= 0) return 0
+        val g = group.coerceIn(0, rangeCount - 1)
+        return if (reversed) rangeCount - 1 - g else g
+    }
+    /** Group behind displayed tab position [displayIndex] (inverse of [displayIndex]). */
+    fun groupAtDisplayIndex(displayIndex: Int, reversed: Boolean, rangeCount: Int): Int {
+        if (rangeCount <= 0) return 0
+        val k = displayIndex.coerceIn(0, rangeCount - 1)
+        return if (reversed) rangeCount - 1 - k else k
+    }
 }
 
 /**
@@ -289,7 +306,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val eps = remember(d, lineIndex) { d?.let { dd -> dd.lines.getOrNull(lineIndex)?.episodes?.takeIf { it.isNotEmpty() } ?: dd.episodes }.orEmpty() }
     val picker = remember(activeSid) { EpisodePickerState() }
     LaunchedEffect(eps, epGroupSize) {
-        picker.group = EpisodeGroups.ranges(eps.size, epGroupSize).indexOfFirst { resume != null && resume.episodeIndex in it }.coerceAtLeast(0)
+        picker.group = EpisodeGroups.indexOfEpisode(eps.size, resume?.episodeIndex ?: -1, epGroupSize)
     }
     val selectLine: (Int) -> Unit = { i ->
         lineIndex = i
@@ -755,12 +772,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (ranges.size > 1) {
-                        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(ranges.size, key = { it }) { k ->
-                                val i = if (picker.reversed) ranges.size - 1 - k else k
-                                ToneChip(EpisodeGroups.label(ranges[i], eps), i == g, neutral = true, small = true) { picker.group = i }
-                            }
-                        }
+                        EpisodeRangeTabRow(ranges, eps, g, picker.reversed, Modifier.weight(1f)) { picker.group = it }
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
@@ -865,6 +877,14 @@ private fun PrimaryPlayButton(
     // Phase 2: primary action joins the phase-1 unified teal tokens in both themes.
     val bg = c.accent
     val fg = c.onAccent
+    // Long labels (继续第 183 集 / 继续播放 mm:ss) step down a notch so the full
+    // text fits beside the icon buttons instead of ellipsizing (boss
+    // 2026-12-26: 开始播放 showed as 开… at phone width).
+    val titleSize = when {
+        title.length <= 4 -> 15.5.sp
+        title.length <= 7 -> 14.5.sp
+        else -> 13.5.sp
+    }
     Box(
         modifier
             .height(height)
@@ -873,12 +893,12 @@ private fun PrimaryPlayButton(
             .pressClick(0.97f, enabled = enabled, label = title, onClick = onClick),
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         ) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = fg)
-            Text(title, color = fg, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp), tint = fg)
+            Text(title, color = fg, fontSize = titleSize, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         if (resumeFraction > 0.02f) {
             val barColor = fg
@@ -1253,16 +1273,16 @@ internal fun DetailPosterHero(
             if (showActions && d != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
                         PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
                     }
-                    Heart(sid, d, 48.dp)
-                    if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
-                    ShareButton(d.title, 48.dp)
-                    DownloadButton(48.dp) { onDownload() }
+                    Heart(sid, d, 44.dp)
+                    if (canSwitchSource) SwitchSourceButton(44.dp) { onSwitchSource() }
+                    ShareButton(d.title, 44.dp)
+                    DownloadButton(44.dp) { onDownload() }
                 }
             }
         }
@@ -1870,15 +1890,15 @@ private fun DetailBody(
         Row(
             Modifier.padding(horizontal = 20.dp).padding(top = 14.dp).onGloballyPositioned { onActions(it.boundsInRoot().bottom) },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore) {
                 PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
             }
-            Heart(sid, d, 48.dp)
-            if (canSwitchSource) SwitchSourceButton(48.dp, onClick = onSwitchSource)
-            ShareButton(d.title, 48.dp)
-            DownloadButton(48.dp) { onDownload() }
+            Heart(sid, d, 44.dp)
+            if (canSwitchSource) SwitchSourceButton(44.dp, onClick = onSwitchSource)
+            ShareButton(d.title, 44.dp)
+            DownloadButton(44.dp) { onDownload() }
         }
     }
 
@@ -2240,6 +2260,34 @@ private fun InlineBlockAudioPlayer(
 private fun formatAudioClock(seconds: Long): String {
     val safe = seconds.coerceAtLeast(0L)
     return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
+}
+
+/** Range tab row of the full episode drawer: the selected segment is scrolled
+ *  into view on open (boss 10:12 fig1 — grid located ep183 in 181-210 while the
+ *  tab row still sat on 1-30 because nothing scrolled it). Display order follows
+ *  [reversed]; tapping a tab only changes the group, manual grid scrolling is
+ *  untouched. Extracted so screenshot tests render the production row. */
+@Composable
+internal fun EpisodeRangeTabRow(
+    ranges: List<IntRange>,
+    eps: List<HGEpisode>,
+    group: Int,
+    reversed: Boolean,
+    modifier: Modifier = Modifier,
+    onGroup: (Int) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(group, reversed, ranges.size) {
+        if (ranges.isNotEmpty()) {
+            listState.animateScrollToItem(EpisodeGroups.displayIndex(group, reversed, ranges.size))
+        }
+    }
+    LazyRow(state = listState, modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(ranges.size, key = { it }) { k ->
+            val i = EpisodeGroups.groupAtDisplayIndex(k, reversed, ranges.size)
+            ToneChip(EpisodeGroups.label(ranges[i], eps), i == group, neutral = true, small = true) { onGroup(i) }
+        }
+    }
 }
 
 @Stable

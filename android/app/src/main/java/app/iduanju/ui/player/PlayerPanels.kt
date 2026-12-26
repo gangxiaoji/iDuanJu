@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -276,9 +277,23 @@ internal fun ColumnScope.EpisodesPanel(session: PlayerSession, onPick: (Int) -> 
         }
     }
     val ranges = remember(total) { EpisodeGroups.ranges(total) }
-    var group by remember(eps) { mutableIntStateOf(ranges.indexOfFirst { current in it }.coerceAtLeast(0)) }
-    if (ranges.size > 1) ChipScroller(Modifier.padding(top = 10.dp)) {
-        (if (reversed) ranges.indices.reversed() else ranges.indices).forEach { r -> OptionChip(EpisodeGroups.label(ranges[r], eps), r == group, onMedia = true, minHeight = 28.dp) { group = r } }
+    var group by remember(eps) { mutableIntStateOf(EpisodeGroups.indexOfEpisode(total, current)) }
+    // Boss 10:12 fig1 (player panel twin of the detail drawer): the grid already
+    // located the current episode's segment, but the plain horizontal scroller
+    // stayed on the first segment. Scroll the selected segment into view on
+    // open / order flip / manual tab tap (display position maps via
+    // EpisodeGroups so reversed order still lands on the current segment).
+    val rangeListState = rememberLazyListState()
+    LaunchedEffect(group, reversed, ranges.size) {
+        if (ranges.size > 1) {
+            rangeListState.animateScrollToItem(EpisodeGroups.displayIndex(group, reversed, ranges.size))
+        }
+    }
+    if (ranges.size > 1) LazyRow(state = rangeListState, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(ranges.size, key = { it }) { k ->
+            val r = EpisodeGroups.groupAtDisplayIndex(k, reversed, ranges.size)
+            OptionChip(EpisodeGroups.label(ranges[r], eps), r == group, onMedia = true, minHeight = 28.dp) { group = r }
+        }
     }
     val reduceMotion = LocalReduceMotion.current
     val cells = remember(eps, group, reversed) { ranges.getOrNull(group)?.toList().orEmpty().let { if (reversed) it.reversed() else it } }

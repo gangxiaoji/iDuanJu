@@ -31,6 +31,88 @@ data class PluginUpdateItem(
     val manifestUrl: String,
 )
 
+/** Whether an ignore suppresses every future version or only the version seen when ignoring. */
+enum class UpdateIgnoreKind { PERMANENT, THIS_VERSION }
+
+/**
+ * User ignores for detected updates, grouped by subscription. Permanent rules are
+ * keyed only by stable identity (subscription URL / plugin id / App itself) and
+ * suppress every future version. This-version rules additionally record the exact
+ * detected new version, so a newer version prompts again.
+ */
+data class UpdateIgnores(
+    val permanentGroups: Set<String> = emptySet(),
+    val permanentPlugins: Set<String> = emptySet(),
+    val permanentApp: Boolean = false,
+    /** subscriptionUrl -> (pluginId -> ignored newVersion) */
+    val versionGroups: Map<String, Map<String, String>> = emptyMap(),
+    /** pluginId -> ignored newVersion */
+    val versionPlugins: Map<String, String> = emptyMap(),
+    /** Ignored App new version (versionName, e.g. "1.1.11"); null when none. */
+    val appIgnoredVersion: String? = null,
+) {
+    fun isEmpty(): Boolean =
+        permanentGroups.isEmpty() && permanentPlugins.isEmpty() && !permanentApp &&
+            versionGroups.isEmpty() && versionPlugins.isEmpty() && appIgnoredVersion == null
+
+    fun toJSON(): JSONObject = JSONObject()
+        .put("permGroups", JSONArray(permanentGroups.sorted()))
+        .put("permPlugins", JSONArray(permanentPlugins.sorted()))
+        .put("permApp", permanentApp)
+        .put("appVer", appIgnoredVersion)
+        .put("verGroups", JSONObject(versionGroups.mapValues { (_, m) -> JSONObject(m) }))
+        .put("verPlugins", JSONObject(versionPlugins))
+
+    companion object {
+        fun fromJSON(o: JSONObject?): UpdateIgnores {
+            if (o == null) return UpdateIgnores()
+            fun strSet(key: String): Set<String> {
+                val a = o.optJSONArray(key) ?: return emptySet()
+                return (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }.toSet()
+            }
+            fun strMap(o2: JSONObject?): Map<String, String> {
+                if (o2 == null) return emptyMap()
+                val out = LinkedHashMap<String, String>()
+                o2.keys().forEach { k -> out[k] = o2.optString(k) }
+                return out.filterValues { it.isNotEmpty() }
+            }
+            val groups = LinkedHashMap<String, Map<String, String>>()
+            val vg = o.optJSONObject("verGroups")
+            vg?.keys()?.forEach { url ->
+                val m = strMap(vg.optJSONObject(url))
+                if (m.isNotEmpty()) groups[url] = m
+            }
+            return UpdateIgnores(
+                permanentGroups = strSet("permGroups"),
+                permanentPlugins = strSet("permPlugins"),
+                permanentApp = o.optBoolean("permApp"),
+                versionGroups = groups,
+                versionPlugins = strMap(o.optJSONObject("verPlugins")),
+                appIgnoredVersion = o.optString("appVer").takeIf { it.isNotEmpty() },
+            )
+        }
+
+        fun decode(raw: String?): UpdateIgnores = runCatching {
+            fromJSON(raw?.takeIf { it.isNotBlank() }?.let { JSONObject(it) })
+        }.getOrDefault(UpdateIgnores())
+    }
+}
+
+/** Which scope an ignore.restore entry refers to. */
+enum class UpdateIgnoreEntryScope { APP, PLUGIN, GROUP }
+
+/** One restorable line in the ignored area of the update sheet. */
+data class UpdateIgnoreEntry(
+    val scope: UpdateIgnoreEntryScope,
+    val kind: UpdateIgnoreKind,
+    val pluginId: String? = null,
+    val subscriptionUrl: String? = null,
+    val subscriptionName: String? = null,
+    val ignoredVersion: String? = null,
+    val title: String,
+    val detail: String,
+)
+
 /** One item whose update check failed; a failure is never reported as "already latest". */
 data class UpdateHubFailure(val label: String, val message: String)
 
@@ -185,8 +267,8 @@ object UpdateHubLogic {
      * so a detection result always states the App outcome explicitly instead of
      * leaving its absence ambiguous. Null when there is nothing to add.
      */
-    fun appStatusLine(snapshot: UpdateHubSnapshot): String? {
-        if (snapshot.hasAppUpdate || hasAppFailure(snapshot)) return null
+    fun appStatusLine(snapshot: UpdateHubSnapshot, appIgnored: Boolean = false): String? {
+        if (appIgnored || snapshot.hasAppUpdate || hasAppFailure(snapshot)) return null
         val current = snapshot.appCurrentVersion.ifBlank { snapshot.appLatestVersion.orEmpty() }
         if (current.isBlank()) return null
         val latest = snapshot.appLatestVersion
@@ -199,6 +281,144 @@ object UpdateHubLogic {
 
     fun withoutUpgraded(snapshot: UpdateHubSnapshot, upgradedPluginIds: Set<String>): UpdateHubSnapshot =
         snapshot.copy(pluginUpdates = snapshot.pluginUpdates.filterNot { it.pluginId in upgradedPluginIds })
+
+    fun isPluginIgnored(item: PluginUpdateItem, ignores: UpdateIgnores): Boolean =
+        item.pluginId in ignores.permanentPlugins ||
+            item.subscriptionUrl in ignores.permanentGroups ||
+            ignores.versionPlugins[item.pluginId] == item.newVersion ||
+            ignores.versionGroups[item.subscriptionUrl]?.get(item.pluginId) == item.newVersion
+
+    fun isAppIgnored(appNewVersion: String?, ignores: UpdateIgnores): Boolean =
+        appNewVersion != null && (ignores.permanentApp || ignores.appIgnoredVersion == appNewVersion)
+
+    /** Splits a raw detection into the visible snapshot (badge/count) and the ignored remainder. */
+    fun splitByIgnores(snapshot: UpdateHubSnapshot, ignores: UpdateIgnores): Pair<UpdateHubSnapshot, UpdateHubSnapshot> {
+        val ignoredPlugins = snapshot.pluginUpdates.filter { isPluginIgnored(it, ignores) }
+        val visiblePlugins = snapshot.pluginUpdates.filterNot { isPluginIgnored(it, ignores) }
+        val appIgnored = isAppIgnored(snapshot.appNewVersion, ignores)
+        val visible = snapshot.copy(
+            appTag = if (appIgnored) null else snapshot.appTag,
+            appNewVersion = if (appIgnored) null else snapshot.appNewVersion,
+            pluginUpdates = visiblePlugins,
+        )
+        val ignored = snapshot.copy(
+            appTag = if (appIgnored) snapshot.appTag else null,
+            appNewVersion = if (appIgnored) snapshot.appNewVersion else null,
+            pluginUpdates = ignoredPlugins,
+            failures = emptyList(),
+        )
+        return visible to ignored
+    }
+
+    /** Rebuilds the unfiltered detection from its visible + ignored parts (for restore). */
+    fun mergeRaw(visible: UpdateHubSnapshot?, ignored: UpdateHubSnapshot?): UpdateHubSnapshot? {
+        if (visible == null) return ignored
+        if (ignored == null) return visible
+        val appSource = if (visible.hasAppUpdate) visible else ignored
+        return visible.copy(
+            appTag = appSource.appTag,
+            appNewVersion = appSource.appNewVersion,
+            appLatestVersion = visible.appLatestVersion ?: ignored.appLatestVersion,
+            pluginUpdates = (visible.pluginUpdates + ignored.pluginUpdates).sortedBy { it.name },
+            subscriptionsChecked = maxOf(visible.subscriptionsChecked, ignored.subscriptionsChecked),
+        )
+    }
+
+    fun ignorePlugin(ignores: UpdateIgnores, item: PluginUpdateItem, permanent: Boolean): UpdateIgnores =
+        if (permanent) ignores.copy(
+            permanentPlugins = ignores.permanentPlugins + item.pluginId,
+            versionPlugins = ignores.versionPlugins - item.pluginId,
+        ) else ignores.copy(versionPlugins = ignores.versionPlugins + (item.pluginId to item.newVersion))
+
+    fun ignoreGroup(ignores: UpdateIgnores, subscriptionUrl: String, items: List<PluginUpdateItem>, permanent: Boolean): UpdateIgnores =
+        if (permanent) ignores.copy(
+            permanentGroups = ignores.permanentGroups + subscriptionUrl,
+            versionGroups = ignores.versionGroups - subscriptionUrl,
+        ) else if (items.isEmpty()) ignores else ignores.copy(
+            versionGroups = ignores.versionGroups + (subscriptionUrl to items.associate { it.pluginId to it.newVersion }),
+        )
+
+    fun ignoreApp(ignores: UpdateIgnores, appNewVersion: String?, permanent: Boolean): UpdateIgnores =
+        if (permanent) ignores.copy(permanentApp = true, appIgnoredVersion = null)
+        else if (appNewVersion.isNullOrBlank()) ignores
+        else ignores.copy(appIgnoredVersion = appNewVersion)
+
+    fun restoreEntry(ignores: UpdateIgnores, entry: UpdateIgnoreEntry): UpdateIgnores = when (entry.scope) {
+        UpdateIgnoreEntryScope.APP ->
+            if (entry.kind == UpdateIgnoreKind.PERMANENT) ignores.copy(permanentApp = false)
+            else ignores.copy(appIgnoredVersion = null)
+        UpdateIgnoreEntryScope.PLUGIN -> {
+            val id = entry.pluginId ?: return ignores
+            if (entry.kind == UpdateIgnoreKind.PERMANENT) ignores.copy(permanentPlugins = ignores.permanentPlugins - id)
+            else ignores.copy(versionPlugins = ignores.versionPlugins - id)
+        }
+        UpdateIgnoreEntryScope.GROUP -> {
+            val url = entry.subscriptionUrl ?: return ignores
+            if (entry.kind == UpdateIgnoreKind.PERMANENT) ignores.copy(permanentGroups = ignores.permanentGroups - url)
+            else ignores.copy(versionGroups = ignores.versionGroups - url)
+        }
+    }
+
+    /** Restorable lines for the ignored area, from the rules plus names in the last ignored detection. */
+    fun ignoredEntries(ignores: UpdateIgnores, ignoredSnapshot: UpdateHubSnapshot?): List<UpdateIgnoreEntry> {
+        val items = ignoredSnapshot?.pluginUpdates.orEmpty()
+        val out = mutableListOf<UpdateIgnoreEntry>()
+        if (ignores.permanentApp) {
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.APP, UpdateIgnoreKind.PERMANENT,
+                title = "App 本身", detail = "永久忽略 App 更新：今后所有 App 版本都不再提示",
+            )
+        }
+        ignores.appIgnoredVersion?.let { v ->
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.APP, UpdateIgnoreKind.THIS_VERSION,
+                ignoredVersion = v, title = "App 本身",
+                detail = "忽略此版本 v$v：App 有更新版本再提示",
+            )
+        }
+        ignores.permanentGroups.sorted().forEach { url ->
+            val name = items.firstOrNull { it.subscriptionUrl == url }?.subscriptionName?.takeIf { it.isNotEmpty() }
+                ?: url.substringAfterLast('/').ifEmpty { url }
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.GROUP, UpdateIgnoreKind.PERMANENT,
+                subscriptionUrl = url, subscriptionName = name, title = name,
+                detail = "整个订阅永久忽略：今后所有版本都不再提示",
+            )
+        }
+        ignores.versionGroups.entries.sortedBy { it.key }.forEach { (url, versions) ->
+            val name = items.firstOrNull { it.subscriptionUrl == url }?.subscriptionName?.takeIf { it.isNotEmpty() }
+                ?: url.substringAfterLast('/').ifEmpty { url }
+            val detail = versions.entries.sortedBy { it.key }
+                .joinToString("、") { (id, v) -> "${items.firstOrNull { it.pluginId == id }?.name ?: id} v$v" }
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.GROUP, UpdateIgnoreKind.THIS_VERSION,
+                subscriptionUrl = url, subscriptionName = name, title = name,
+                detail = "忽略组内当前版本${if (detail.isEmpty()) "" else "：$detail"}；组内有更新版本再提示",
+            )
+        }
+        ignores.permanentPlugins.sorted().forEach { id ->
+            val item = items.firstOrNull { it.pluginId == id }
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.PLUGIN, UpdateIgnoreKind.PERMANENT,
+                pluginId = id, subscriptionUrl = item?.subscriptionUrl, subscriptionName = item?.subscriptionName,
+                title = item?.name?.takeIf { it.isNotEmpty() } ?: id,
+                detail = "永久忽略：今后所有版本都不再提示" +
+                    (item?.subscriptionName?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+            )
+        }
+        ignores.versionPlugins.entries.sortedBy { it.key }.forEach { (id, v) ->
+            val item = items.firstOrNull { it.pluginId == id }
+            out += UpdateIgnoreEntry(
+                UpdateIgnoreEntryScope.PLUGIN, UpdateIgnoreKind.THIS_VERSION,
+                pluginId = id, subscriptionUrl = item?.subscriptionUrl, subscriptionName = item?.subscriptionName,
+                ignoredVersion = v,
+                title = item?.name?.takeIf { it.isNotEmpty() } ?: id,
+                detail = "忽略此版本 v$v：有更新版本再提示" +
+                    (item?.subscriptionName?.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+            )
+        }
+        return out
+    }
 
     /**
      * Reconciles a persisted snapshot with the App version installed now.
@@ -233,7 +453,13 @@ class UpdateHubController(
     private val updater: AppUpdater,
     private val sp: SharedPreferences,
 ) {
-    var snapshot by mutableStateOf<UpdateHubSnapshot?>(loadPersisted())
+    /** Visible (non-ignored) detection result; the badge counts only this. */
+    var snapshot by mutableStateOf<UpdateHubSnapshot?>(null)
+        private set
+    /** Ignored remainder of the last detection, shown in the restorable ignored area. */
+    var ignoredSnapshot by mutableStateOf<UpdateHubSnapshot?>(null)
+        private set
+    var ignores by mutableStateOf(UpdateIgnores())
         private set
     var detecting by mutableStateOf(false)
         private set
@@ -241,21 +467,69 @@ class UpdateHubController(
         private set
 
     private var inMemoryAppRelease: AppRelease? = null
+    private var rawSnapshot: UpdateHubSnapshot? = null
     private val detectGuard = AtomicBoolean(false)
 
-    private fun loadPersisted(): UpdateHubSnapshot? = runCatching {
-        val raw = sp.getString(KEY_SNAPSHOT, null)?.takeIf { it.isNotBlank() } ?: return null
-        val loaded = UpdateHubSnapshot.fromJSON(JSONObject(raw))
-        val reconciled = UpdateHubLogic.reconcileWithInstalled(loaded, updater.currentVersion)
-        if (reconciled != loaded) persist(reconciled)
-        reconciled
+    init {
+        val loadedIgnores = UpdateIgnores.decode(sp.getString(KEY_IGNORES, null))
+        ignores = loadedIgnores
+        val visible = loadOne(KEY_SNAPSHOT)
+        val ignored = loadOne(KEY_IGNORED_SNAPSHOT)
+        val raw = UpdateHubLogic.mergeRaw(visible, ignored)
+        val reconciled = raw?.let { UpdateHubLogic.reconcileWithInstalled(it, updater.currentVersion) }
+        rawSnapshot = reconciled
+        if (reconciled != null) {
+            val (vis, ign) = UpdateHubLogic.splitByIgnores(reconciled, loadedIgnores)
+            snapshot = vis
+            ignoredSnapshot = ign
+            if (reconciled != raw) persistAll(vis, ign, loadedIgnores)
+        }
+    }
+
+    private fun loadOne(key: String): UpdateHubSnapshot? = runCatching {
+        val raw = sp.getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
+        UpdateHubSnapshot.fromJSON(JSONObject(raw))
     }.getOrNull()
 
-    private fun persist(s: UpdateHubSnapshot?) {
+    private fun persist(s: UpdateHubSnapshot?, key: String = KEY_SNAPSHOT) {
         val editor = sp.edit()
-        if (s == null) editor.remove(KEY_SNAPSHOT) else editor.putString(KEY_SNAPSHOT, s.toJSON().toString())
+        if (s == null) editor.remove(key) else editor.putString(key, s.toJSON().toString())
         editor.apply()
     }
+
+    private fun persistAll(visible: UpdateHubSnapshot?, ignored: UpdateHubSnapshot?, allIgnores: UpdateIgnores) {
+        sp.edit()
+            .putString(KEY_IGNORES, allIgnores.toJSON().toString())
+            .apply()
+        persist(ignored, KEY_IGNORED_SNAPSHOT)
+        persist(visible, KEY_SNAPSHOT)
+    }
+
+    /** Re-splits the last raw detection under [newIgnores] and persists every part. */
+    private fun applyIgnores(newIgnores: UpdateIgnores) {
+        ignores = newIgnores
+        val raw = rawSnapshot ?: return
+        val (vis, ign) = UpdateHubLogic.splitByIgnores(raw, newIgnores)
+        snapshot = vis
+        ignoredSnapshot = ign
+        persistAll(vis, ign, newIgnores)
+    }
+
+    fun ignorePlugin(item: PluginUpdateItem, permanent: Boolean) =
+        applyIgnores(UpdateHubLogic.ignorePlugin(ignores, item, permanent))
+
+    fun ignoreGroup(subscriptionUrl: String, permanent: Boolean) {
+        val items = rawSnapshot?.pluginUpdates.orEmpty().filter { it.subscriptionUrl == subscriptionUrl }
+        applyIgnores(UpdateHubLogic.ignoreGroup(ignores, subscriptionUrl, items, permanent))
+    }
+
+    fun ignoreApp(permanent: Boolean) {
+        val version = rawSnapshot?.appNewVersion ?: snapshot?.appNewVersion ?: ignoredSnapshot?.appNewVersion
+        applyIgnores(UpdateHubLogic.ignoreApp(ignores, version, permanent))
+    }
+
+    fun restoreIgnore(entry: UpdateIgnoreEntry) =
+        applyIgnores(UpdateHubLogic.restoreEntry(ignores, entry))
 
     /**
      * Full detection: App first, then each subscription one by one.
@@ -319,8 +593,11 @@ class UpdateHubController(
                 failures = failures,
                 subscriptionsChecked = subs.size,
             )
-            snapshot = result
-            persist(result)
+            rawSnapshot = result
+            val (vis, ign) = UpdateHubLogic.splitByIgnores(result, ignores)
+            snapshot = vis
+            ignoredSnapshot = ign
+            persistAll(vis, ign, ignores)
         } finally {
             detectGuard.set(false)
             detecting = false
@@ -339,10 +616,14 @@ class UpdateHubController(
             is PluginStore.Pasted.TVBox -> item.newVersion
         }
         withContext(Dispatchers.Main) {
-            snapshot?.let { s ->
-                val next = UpdateHubLogic.withoutUpgraded(s, setOf(item.pluginId))
-                snapshot = next
-                persist(next)
+            val base = rawSnapshot ?: snapshot
+            base?.let { s ->
+                val nextRaw = UpdateHubLogic.withoutUpgraded(s, setOf(item.pluginId))
+                rawSnapshot = nextRaw
+                val (vis, ign) = UpdateHubLogic.splitByIgnores(nextRaw, ignores)
+                snapshot = vis
+                ignoredSnapshot = ign
+                persistAll(vis, ign, ignores)
             }
         }
         return "已升级到 v$version"
@@ -400,6 +681,8 @@ class UpdateHubController(
 
     companion object {
         private const val KEY_SNAPSHOT = "updateHub.snapshot"
+        private const val KEY_IGNORED_SNAPSHOT = "updateHub.ignoredSnapshot"
+        private const val KEY_IGNORES = "updateHub.ignores"
 
         fun formatCheckedAt(ms: Long): String =
             if (ms <= 0L) "暂无" else SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(java.util.Date(ms))
