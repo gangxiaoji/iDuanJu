@@ -877,6 +877,14 @@ private fun PrimaryPlayButton(
     // Phase 2: primary action joins the phase-1 unified teal tokens in both themes.
     val bg = c.accent
     val fg = c.onAccent
+    // Long labels (继续第 183 集 / 继续播放 mm:ss) step down a notch so the full
+    // text fits beside the icon buttons instead of ellipsizing (boss
+    // 2026-12-26: 开始播放 showed as 开… at phone width).
+    val titleSize = when {
+        title.length <= 4 -> 15.5.sp
+        title.length <= 7 -> 14.5.sp
+        else -> 13.5.sp
+    }
     Box(
         modifier
             .height(height)
@@ -885,12 +893,12 @@ private fun PrimaryPlayButton(
             .pressClick(0.97f, enabled = enabled, label = title, onClick = onClick),
     ) {
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp),
+            Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
         ) {
-            Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = fg)
-            Text(title, color = fg, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp), tint = fg)
+            Text(title, color = fg, fontSize = titleSize, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         if (resumeFraction > 0.02f) {
             val barColor = fg
@@ -1265,16 +1273,16 @@ internal fun DetailPosterHero(
             if (showActions && d != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
                         PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
                     }
-                    Heart(sid, d, 48.dp)
-                    if (canSwitchSource) SwitchSourceButton(48.dp) { onSwitchSource() }
-                    ShareButton(d.title, 48.dp)
-                    DownloadButton(48.dp) { onDownload() }
+                    Heart(sid, d, 44.dp)
+                    if (canSwitchSource) SwitchSourceButton(44.dp) { onSwitchSource() }
+                    ShareButton(d.title, 44.dp)
+                    DownloadButton(44.dp) { onDownload() }
                 }
             }
         }
@@ -1882,15 +1890,15 @@ private fun DetailBody(
         Row(
             Modifier.padding(horizontal = 20.dp).padding(top = 14.dp).onGloballyPositioned { onActions(it.boundsInRoot().bottom) },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore) {
                 PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
             }
-            Heart(sid, d, 48.dp)
-            if (canSwitchSource) SwitchSourceButton(48.dp, onClick = onSwitchSource)
-            ShareButton(d.title, 48.dp)
-            DownloadButton(48.dp) { onDownload() }
+            Heart(sid, d, 44.dp)
+            if (canSwitchSource) SwitchSourceButton(44.dp, onClick = onSwitchSource)
+            ShareButton(d.title, 44.dp)
+            DownloadButton(44.dp) { onDownload() }
         }
     }
 

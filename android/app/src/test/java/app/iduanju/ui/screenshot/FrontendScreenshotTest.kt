@@ -410,6 +410,8 @@ class FrontendScreenshotTest {
         hotText: String,
         favoriteCount: Long,
         synopsis: String,
+        playTitle: String = "继续第 1 集",
+        canSwitchSource: Boolean = false,
     ) {
         val d = HGSeriesDetail(
             seriesId = "shot-detail",
@@ -437,9 +439,9 @@ class FrontendScreenshotTest {
                 sid = "shot-detail",
                 startEp = 0,
                 eps = eps,
-                playTitle = "继续第 1 集",
+                playTitle = playTitle,
                 resumeFraction = 0f,
-                canSwitchSource = false,
+                canSwitchSource = canSwitchSource,
                 onSwitchSource = {},
                 onPlay = { _, _ -> },
                 showActions = true,
@@ -489,6 +491,39 @@ class FrontendScreenshotTest {
                 title = "走了二十年，我翻过那座山",
                 rating = 7.8, ratingCount = "645", hotText = "4813 万热度", favoriteCount = 124_000,
                 synopsis = "林昭在夜色里关上了那扇门，把十八岁的马小军留在了身后。她翻过山，搭上货车，口袋里只有两百块，和一张写着马林氏的户口页。",
+            )
+        }
+    }
+
+    // Boss 2026-12-26 (A2280233): with all four icon buttons present the
+    // primary pill was starved and 开始播放 ellipsized to 开…; long label
+    // with switch-source present must stay fully visible (light + dark).
+    @Test
+    fun detailPlayButtonLongTitleLight() {
+        capture("detail-play-long-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            detailScene(
+                dark = false,
+                poster = pinkPoster(),
+                title = "丑小鸭与万人迷",
+                rating = 9.0, ratingCount = "20984", hotText = "4372 万热度", favoriteCount = 643_000,
+                synopsis = "米珂生得又胖又丑，只是万人迷宋静伊身边不起眼的陪衬。后来米珂绑定系统，靠祛痘变白瘦身，从不起眼的小胖妞活成顶级美人，也不再做受气的那个孩子。",
+                playTitle = "继续第 183 集",
+                canSwitchSource = true,
+            )
+        }
+    }
+
+    @Test
+    fun detailPlayButtonStartDark() {
+        capture("detail-play-start-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            detailScene(
+                dark = true,
+                poster = earthPoster(),
+                title = "心野",
+                rating = 8.4, ratingCount = "2163", hotText = "4830 万热度", favoriteCount = 320_000,
+                synopsis = "体育新闻主播沈西柠撞破未婚夫不可告人秘密失望离开，失意之时遇梁行野，第二天仓皇逃离。",
+                playTitle = "开始播放",
+                canSwitchSource = true,
             )
         }
     }
