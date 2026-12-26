@@ -237,6 +237,36 @@ class DownloadGroupingTest {
         assertFalse(states.containsKey(1))
     }
 
+    @Test fun selectAllOnlyChecksSelectableEpisodes() {
+        // 1.1.9 boss 08:14: 「全选」must mirror the 1.1.7 lock rule — locked
+        // indices (downloading/waiting/paused/completed) are never added, so
+        // they cannot be counted again or create duplicate tasks. FAILED is
+        // not locked, so a failed episode stays selectable via 全选.
+        val locked = setOf(0, 1, 2, 3, 4, 5) // eps 1-6 already have tasks
+        val selectable = downloadPickerSelectableIndices(20, locked)
+        assertEquals((6..19).toSet(), selectable)
+        assertFalse(selectable.any { it in locked })
+        // Confirm after 全选 creates only the selectable ones.
+        assertEquals(selectable, downloadPickerNewSelection(selectable, locked))
+        // Even if a locked index somehow sits in the selection, confirm drops it.
+        assertEquals(selectable, downloadPickerNewSelection(selectable + locked, locked))
+    }
+
+    @Test fun selectAllWithNoSelectableEpisodesIsEmpty() {
+        // Boundary: every episode already has a non-FAILED task -> 全选 has
+        // nothing to check (button disabled in UI) and confirm stays at 0.
+        assertEquals(emptySet<Int>(), downloadPickerSelectableIndices(3, setOf(0, 1, 2)))
+        assertEquals(emptySet<Int>(), downloadPickerSelectableIndices(0, emptySet()))
+        assertEquals(emptySet<Int>(), downloadPickerNewSelection(emptySet(), setOf(0)))
+    }
+
+    @Test fun deselectAllReturnsToZeroWithoutTouchingLocked() {
+        // 「全不选」clears only the manual selection (incl. pre-checked start
+        // episode); locked rows keep their display state outside `selected`
+        // and existing tasks are untouched (nothing here mutates tasks).
+        assertEquals(emptySet<Int>(), downloadPickerNewSelection(emptySet(), setOf(0, 1)))
+    }
+
     @Test fun pickerExistingStatesPreferNonFailedOnDuplicate() {
         val eps = listOf(HGEpisode(1, "v1", 60, "第 1 集"))
         val tasks = listOf(

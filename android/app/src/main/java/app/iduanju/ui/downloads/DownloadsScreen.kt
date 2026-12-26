@@ -150,6 +150,23 @@ internal fun downloadPickerExistingStates(
     return out
 }
 
+/**
+ * Selectable indices in the picker list: everything not locked (1.1.7).
+ * FAILED rows stay selectable, already-downloading/waiting/paused/completed
+ * rows are locked. 「全选」assigns exactly this set, so it can never create
+ * duplicate tasks for locked episodes or count them as new selections.
+ */
+internal fun downloadPickerSelectableIndices(
+    episodeCount: Int,
+    lockedIndices: Set<Int>,
+): Set<Int> = (0 until episodeCount).filter { it !in lockedIndices }.toSet()
+
+/** Indices that actually create new tasks on confirm: selected minus locked. */
+internal fun downloadPickerNewSelection(
+    selected: Set<Int>,
+    lockedIndices: Set<Int>,
+): Set<Int> = selected - lockedIndices
+
 
 /**
  * Download concurrency settings (moved 1.1.7 from SourcesScreen per boss
@@ -555,6 +572,8 @@ fun DownloadEpisodeSheet(
  * episode starts at 1. Episodes with an existing non-FAILED task (1.1.7)
  * render checked and locked with their state label, so 1/2/3 already
  * downloading no longer look selectable; FAILED rows stay selectable.
+ * 「全选」勾全部可选集（锁定集不计入），「全不选」只清手动勾选回 0 集，
+ * 两者都不改变已有任务。
  */
 @Composable
 internal fun DownloadEpisodeSheetContent(
@@ -567,6 +586,9 @@ internal fun DownloadEpisodeSheetContent(
     existingCount: Int = 0,
     existingStates: Map<Int, VideoDownloadState> = emptyMap(),
     onViewDownloads: (() -> Unit)? = null,
+    // Screenshot-test seeding only (defaults to the production start-episode
+    // rule below): lets renders show the after-「全选」/after-「全不选」states.
+    initialSelectedIndices: Set<Int>? = null,
 ) {
     val c = IdjThemeColors
     val lockedIndices = remember(existingStates) {
@@ -575,12 +597,20 @@ internal fun DownloadEpisodeSheetContent(
     val startIndex = remember(sid, eps, startEp) {
         eps.indexOfFirst { it.ep == startEp }.coerceAtLeast(0)
     }
-    var selected by remember(sid, eps, startEp, existingStates) {
+    var selected by remember(sid, eps, startEp, existingStates, initialSelectedIndices) {
         mutableStateOf(
-            if (eps.isEmpty() || startIndex in lockedIndices) emptySet()
-            else setOf(startIndex)
+            when {
+                initialSelectedIndices != null ->
+                    initialSelectedIndices - lockedIndices
+                eps.isEmpty() || startIndex in lockedIndices -> emptySet()
+                else -> setOf(startIndex)
+            }
         )
     }
+    val selectableIndices = remember(eps.size, lockedIndices) {
+        downloadPickerSelectableIndices(eps.size, lockedIndices)
+    }
+    val allSelectableSelected = selectableIndices.isNotEmpty() && selected.containsAll(selectableIndices)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -595,6 +625,22 @@ internal fun DownloadEpisodeSheetContent(
         if (eps.isEmpty()) {
             Text("暂无可下载集数", color = c.secondary, fontSize = 14.sp)
         } else {
+            // 「全选」only checks selectable episodes (undownloaded + FAILED
+            // reselectable); locked rows keep their checked+greyed display and
+            // are never added to the new-task count. 「全不选」only clears this
+            // manual selection (including the pre-checked start episode); it
+            // never cancels or alters existing download tasks.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                GlassTextButton(
+                    "全选",
+                    enabled = selectableIndices.isNotEmpty() && !allSelectableSelected,
+                ) { selected = selectableIndices }
+                GlassTextButton(
+                    "全不选",
+                    color = c.secondary,
+                    enabled = selected.isNotEmpty(),
+                ) { selected = emptySet() }
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = listState) {
                 itemsIndexed(eps, key = { _, e -> "${e.vid}#${e.ep}" }) { idx, ep ->
                     val epState = existingStates[idx]
@@ -638,7 +684,7 @@ internal fun DownloadEpisodeSheetContent(
                 GlassTextButton(
                     "下载所选（${selected.size} 集）",
                     enabled = selected.isNotEmpty(),
-                ) { onConfirm(eps.filterIndexed { i, _ -> i in selected && i !in lockedIndices }) }
+                ) { onConfirm(eps.filterIndexed { i, _ -> i in downloadPickerNewSelection(selected, lockedIndices) }) }
             }
         }
     }
