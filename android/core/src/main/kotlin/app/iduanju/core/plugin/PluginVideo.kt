@@ -47,7 +47,17 @@ private fun diagnosticProbeQns(values: JSONArray?): String {
 object PluginOut {
     val allowedHeaders = setOf("referer", "user-agent", "origin", "accept", "accept-language")
     fun s(v: Any?, max: Int = 300): String = when (v) { is String -> v; is Number -> v.toString(); else -> "" }.trim().take(max)
-    fun url(v: Any?): String { val u = s(v, 2000); return if (u.startsWith("https://") || u.startsWith("http://")) u else "" }
+    fun url(v: Any?): String {
+        val u = s(v, 2000)
+        if (u.startsWith("https://") || u.startsWith("http://")) return u
+        // Protocol-relative plugin covers (//pic..../upload_01/...) are absolute once https is supplied;
+        // dropping them left otherwise valid posters blank.
+        if (u.startsWith("//") && u.length > 2) return "https:$u"
+        return ""
+    }
+    /** Series cover: contract field is "cover"; accept common aliases when a plugin leaves it empty. */
+    fun coverUrl(o: JSONObject): String =
+        listOf("cover", "coverUrl", "poster", "image", "thumbnail").firstNotNullOfOrNull { url(o.opt(it)).ifEmpty { null } } ?: ""
     fun strings(v: Any?, max: Int = 30): List<String> { val a = v as? JSONArray ?: return emptyList(); return (0 until minOf(a.length(), max)).map { s(a.opt(it), 60) }.filter { it.isNotEmpty() } }
     fun headers(v: Any?): Map<String, String> { val o = v as? JSONObject ?: return emptyMap(); return o.keys().asSequence().filter { it.lowercase() in allowedHeaders }.associateWith { s(o.opt(it), 500) }.filterValues { value -> value.none { it.code<32 || it.code==127 } } }
     fun categories(v: Any?): List<CMSCategory> {
@@ -101,7 +111,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         return HGSeries(
             seriesId = sid(pid, id),
             title = title,
-            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))),
+            cover = cover(PluginOut.coverUrl(o), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))),
             subtitle = PluginOut.s(o.opt("remarks"), 40).ifEmpty { null },
             author = PluginOut.strings(o.opt("actors")).joinToString(" ").ifEmpty { PluginOut.s(o.opt("author"), 80).ifEmpty { null } },
             episodeCount = o.optInt("episodeCount", 0),
@@ -356,7 +366,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         return HGSeriesDetail(
             seriesId = seriesSid,
             title = title,
-            cover = cover(PluginOut.url(o.opt("cover")), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))).ifEmpty { hintCover },
+            cover = cover(PluginOut.coverUrl(o), PluginOut.headers(o.opt("coverHeaders")), transformOf(o.opt("coverTransform"))).ifEmpty { hintCover },
             desc = org.jsoup.parser.Parser.unescapeEntities(PluginOut.s(o.opt("desc"), 4000), false).replace(Regex("[\\s\\u00a0]+"), " ").trim().ifEmpty { if (isLiveDetail) hintDesc else "" },
             author = PluginOut.s(o.opt("director") ?: o.opt("author"), 80),
             actors = actorNames,
@@ -801,7 +811,9 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
             fun safeImage(u: String, headers: Map<String, String> = emptyMap(), transform: JSONObject? = null): String {
                 val h = runCatching { java.net.URI(u).host }.getOrNull() ?: return ""
                 if (!hostAllowed(h)) return ""
-                return if (headers.isNotEmpty() || transform != null) PluginMedia.ref(pid, u, headers, transform) else u
+                val encrypted = transform != null ||
+                    app.iduanju.core.huangguo.CoverCrypto.kind(u) != app.iduanju.core.huangguo.CoverCrypto.Kind.plain
+                return if (headers.isNotEmpty() || encrypted) PluginMedia.ref(pid, u, headers, transform) else u
             }
             val out = ArrayList<HGDetailBlock>()
             for ((idx, item) in list.withIndex()) {

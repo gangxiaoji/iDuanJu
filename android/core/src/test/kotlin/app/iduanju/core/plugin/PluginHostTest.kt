@@ -30,6 +30,16 @@ class PluginHostTest {
         assertFalse(headers.containsKey("Referer"));assertFalse(headers.containsKey("Authorization"));assertEquals("safe",headers["User-Agent"])
     }
 
+    @Test fun pluginOutUrlAndCoverAliases() {
+        assertEquals("https://pic.example.com/upload_01/a.jpeg", PluginOut.url("//pic.example.com/upload_01/a.jpeg"))
+        assertEquals("https://pic.example.com/a.jpeg", PluginOut.url("https://pic.example.com/a.jpeg"))
+        assertEquals("", PluginOut.url("/upload_01/a.jpeg"))
+        assertEquals("", PluginOut.url("javascript:alert(1)"))
+        assertEquals("https://cdn.example.com/p.jpg", PluginOut.coverUrl(JSONObject().put("cover", "").put("poster", "https://cdn.example.com/p.jpg")))
+        assertEquals("https://cdn.example.com/c.jpg", PluginOut.coverUrl(JSONObject().put("cover", "https://cdn.example.com/c.jpg").put("poster", "https://cdn.example.com/p.jpg")))
+        assertEquals("", PluginOut.coverUrl(JSONObject().put("title", "x")))
+    }
+
     @Test fun manifestAndBundle() {
         val m = PluginManifest.decode(manifestJSON)
         assertEquals(emptyList<String>(), m.problems())
