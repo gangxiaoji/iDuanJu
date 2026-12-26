@@ -77,7 +77,7 @@ internal fun resolvePlayerOrientation(
     else -> ActivityInfo.SCREEN_ORIENTATION_USER
 }
 
-private fun requestOrientation(activity: Activity?, locked: Boolean, manual: Boolean?, lockPortraitAutoRotate: Boolean = false, contentLandscape: Boolean = false) {
+internal fun requestOrientation(activity: Activity?, locked: Boolean, manual: Boolean?, lockPortraitAutoRotate: Boolean = false, contentLandscape: Boolean = false) {
     val act = activity ?: return
     val target = resolvePlayerOrientation(locked, manual, lockPortraitAutoRotate, contentLandscape)
     if (act.requestedOrientation != target) {
@@ -137,6 +137,20 @@ internal class OrientationReleaseTracker(
         }
         return (nowMs - matchedSinceMs) >= holdDurationMs
     }
+}
+
+/** Orientation requested when leaving to the underlying page (boss 10:12 fig2):
+ *  a non-embedded player restores the app default BEFORE navigation leaves, so
+ *  the page underneath never composes in the landscape window; an embedded
+ *  (detail-inline) player must not restore here — its fullscreen exit restores
+ *  the saved manual/default request itself (see exitInlineFullscreen). */
+internal fun playerLeaveRestoreOrientation(smallestScreenWidthDp: Int, inline: Boolean): Int? =
+    if (inline) null else defaultAppOrientation(smallestScreenWidthDp)
+
+internal fun restoreOrientationBeforePlayerLeave(activity: Activity?, inline: Boolean) {
+    val act = activity ?: return
+    val restore = playerLeaveRestoreOrientation(act.resources.configuration.smallestScreenWidthDp, inline) ?: return
+    if (act.requestedOrientation != restore) act.requestedOrientation = restore
 }
 
 /** The player the window belongs to: while one screen fades into the next, both are there for a moment. */
@@ -208,10 +222,10 @@ internal fun PlayerWindowEffects(
         onDispose {
             if (windowOwner !== me) return@onDispose
             windowOwner = null
-            activity?.let { act ->
-                val restore = defaultAppOrientation(act)
-                if (act.requestedOrientation != restore) act.requestedOrientation = restore
-            }
+            // Safety net only: the normal leave paths restore BEFORE navigating
+            // (restoreOrientationBeforePlayerLeave in PlayerScreen), disposal
+            // restore covers pops that bypass those paths.
+            restoreOrientationBeforePlayerLeave(activity, inline = false)
             activity?.window?.let { w ->
                 applyWindowColorMode(w, false)
                 w.attributes = w.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }

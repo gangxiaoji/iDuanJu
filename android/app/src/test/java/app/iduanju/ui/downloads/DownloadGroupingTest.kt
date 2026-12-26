@@ -313,6 +313,39 @@ class DownloadGroupingTest {
         assertFalse(bad.rangeComplete)
     }
 
+    @Test fun invertSelectionFlipsOnlySelectableEpisodes() {
+        // Boss 10:12 follow-up 「反选」: checked selectable unchecks, unchecked
+        // selectable checks (FAILED reselectable included); locked episodes
+        // (downloading/waiting/paused/completed) stay out — never counted,
+        // never re-created as tasks. Confirm-side new selection drops any
+        // locked index that somehow slips in.
+        val locked = setOf(0, 1, 2, 3, 4, 5)
+        val selectable = downloadPickerSelectableIndices(20, locked)
+        val inverted = downloadPickerInvertedSelection(setOf(7, 8, 18), selectable, locked)
+        assertEquals(selectable - setOf(7, 8, 18), inverted)
+        assertFalse(inverted.any { it in locked })
+        assertEquals(inverted, downloadPickerNewSelection(inverted, locked))
+        assertEquals(inverted, downloadPickerNewSelection(inverted + locked, locked))
+        // FAILED (index 6, not locked) flips on like any selectable episode.
+        assertTrue(6 in inverted)
+        // Inverting twice restores the original manual selection.
+        assertEquals(setOf(7, 8, 18), downloadPickerInvertedSelection(inverted, selectable, locked))
+        // Nothing selectable -> nothing to flip (button disabled in UI).
+        assertEquals(emptySet<Int>(), downloadPickerInvertedSelection(emptySet(), emptySet(), setOf(0, 1)))
+    }
+
+    @Test fun rangeTabOpensOnCurrentEpisodeSegment() {
+        // Boss 10:12 follow-up: download picker tabs share the playback
+        // picker's 30-episode segments; opening at ep183 (index 182 of 210)
+        // selects the 181-210 tab. Tapping a tab scrolls the grid to that
+        // segment's first index (UI-side), manual grid scroll leaves the tab.
+        assertEquals(6, app.iduanju.ui.detail.EpisodeGroups.indexOfEpisode(210, 182))
+        assertEquals(0, app.iduanju.ui.detail.EpisodeGroups.indexOfEpisode(210, 5))
+        assertEquals(2, app.iduanju.ui.detail.EpisodeGroups.indexOfEpisode(210, 60))
+        // A fresh season (new sid/eps) recomputes from its own start episode.
+        assertEquals(1, app.iduanju.ui.detail.EpisodeGroups.indexOfEpisode(45, 44))
+    }
+
     @Test fun pickerExistingStatesPreferNonFailedOnDuplicate() {
         val eps = listOf(HGEpisode(1, "v1", 60, "第 1 集"))
         val tasks = listOf(

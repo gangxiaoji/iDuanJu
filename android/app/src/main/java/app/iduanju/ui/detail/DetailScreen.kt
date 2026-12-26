@@ -139,6 +139,23 @@ object EpisodeGroups {
         val a = eps.getOrNull(r.first)?.ep ?: (r.first + 1); val b = eps.getOrNull(r.last)?.ep ?: (r.last + 1)
         return if (a == b) "$a" else "$a-$b"
     }
+    /** Range index containing [episodeIndex] (0-based list index); out-of-range/empty -> 0. */
+    fun indexOfEpisode(total: Int, episodeIndex: Int, groupLimit: Int = 30): Int {
+        if (total <= 0 || episodeIndex !in 0 until total) return 0
+        return ranges(total, groupLimit).indexOfFirst { episodeIndex in it }.coerceAtLeast(0)
+    }
+    /** Position of [group] in the displayed tab order (forward, or reversed when descending). */
+    fun displayIndex(group: Int, reversed: Boolean, rangeCount: Int): Int {
+        if (rangeCount <= 0) return 0
+        val g = group.coerceIn(0, rangeCount - 1)
+        return if (reversed) rangeCount - 1 - g else g
+    }
+    /** Group behind displayed tab position [displayIndex] (inverse of [displayIndex]). */
+    fun groupAtDisplayIndex(displayIndex: Int, reversed: Boolean, rangeCount: Int): Int {
+        if (rangeCount <= 0) return 0
+        val k = displayIndex.coerceIn(0, rangeCount - 1)
+        return if (reversed) rangeCount - 1 - k else k
+    }
 }
 
 /**
@@ -289,7 +306,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val eps = remember(d, lineIndex) { d?.let { dd -> dd.lines.getOrNull(lineIndex)?.episodes?.takeIf { it.isNotEmpty() } ?: dd.episodes }.orEmpty() }
     val picker = remember(activeSid) { EpisodePickerState() }
     LaunchedEffect(eps, epGroupSize) {
-        picker.group = EpisodeGroups.ranges(eps.size, epGroupSize).indexOfFirst { resume != null && resume.episodeIndex in it }.coerceAtLeast(0)
+        picker.group = EpisodeGroups.indexOfEpisode(eps.size, resume?.episodeIndex ?: -1, epGroupSize)
     }
     val selectLine: (Int) -> Unit = { i ->
         lineIndex = i
@@ -755,12 +772,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (ranges.size > 1) {
-                        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(ranges.size, key = { it }) { k ->
-                                val i = if (picker.reversed) ranges.size - 1 - k else k
-                                ToneChip(EpisodeGroups.label(ranges[i], eps), i == g, neutral = true, small = true) { picker.group = i }
-                            }
-                        }
+                        EpisodeRangeTabRow(ranges, eps, g, picker.reversed, Modifier.weight(1f)) { picker.group = it }
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
@@ -2240,6 +2252,34 @@ private fun InlineBlockAudioPlayer(
 private fun formatAudioClock(seconds: Long): String {
     val safe = seconds.coerceAtLeast(0L)
     return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
+}
+
+/** Range tab row of the full episode drawer: the selected segment is scrolled
+ *  into view on open (boss 10:12 fig1 — grid located ep183 in 181-210 while the
+ *  tab row still sat on 1-30 because nothing scrolled it). Display order follows
+ *  [reversed]; tapping a tab only changes the group, manual grid scrolling is
+ *  untouched. Extracted so screenshot tests render the production row. */
+@Composable
+internal fun EpisodeRangeTabRow(
+    ranges: List<IntRange>,
+    eps: List<HGEpisode>,
+    group: Int,
+    reversed: Boolean,
+    modifier: Modifier = Modifier,
+    onGroup: (Int) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(group, reversed, ranges.size) {
+        if (ranges.isNotEmpty()) {
+            listState.animateScrollToItem(EpisodeGroups.displayIndex(group, reversed, ranges.size))
+        }
+    }
+    LazyRow(state = listState, modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(ranges.size, key = { it }) { k ->
+            val i = EpisodeGroups.groupAtDisplayIndex(k, reversed, ranges.size)
+            ToneChip(EpisodeGroups.label(ranges[i], eps), i == group, neutral = true, small = true) { onGroup(i) }
+        }
+    }
 }
 
 @Stable

@@ -56,6 +56,8 @@ import app.iduanju.ui.components.GlassStylePref
 import app.iduanju.ui.components.LayoutMetrics
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
+import app.iduanju.ui.detail.EpisodeGroups
+import app.iduanju.ui.detail.EpisodeRangeTabRow
 import app.iduanju.ui.detail.DetailScreen
 import app.iduanju.ui.home.ContinueRow
 import app.iduanju.ui.home.FeedGrid
@@ -1598,6 +1600,158 @@ class FrontendScreenshotTest {
     fun downloadPickerRangeDoneDark() {
         capture("download-picker-range-done-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
             downloadPickerRangeScene(armed = false)
+        }
+    }
+
+    // 1.1.11 (boss 10:12 fig1): playback drawer REOPENED at ep183 of 210 — the
+    // production EpisodeRangeTabRow must scroll the selected 181-210 segment
+    // into view (previously the tab row sat on 1-30 while the grid was already
+    // at 181-210). First-segment variant guards the unchanged start case.
+    @Composable
+    private fun episodeRangeTabsScene(group: Int, currentEpNo: Int) {
+        val c = IdjThemeColors
+        val eps210 = (1..210).map { HGEpisode(it, "shot-range-vid-$it", 60, "第 $it 集") }
+        val ranges = EpisodeGroups.ranges(eps210.size)
+        val segment = ranges[group].toList()
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("全部选集（210）", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            EpisodeRangeTabRow(ranges, eps210, group, reversed = false, modifier = Modifier.padding(top = 10.dp)) {}
+            LazyVerticalGrid(
+                GridCells.Fixed(5),
+                Modifier.fillMaxWidth().height(240.dp).padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(segment) { idx ->
+                    val ep = eps210[idx]
+                    Box(
+                        Modifier.background(
+                            if (ep.ep == currentEpNo) c.accentSoft else c.card,
+                            RoundedCornerShape(10.dp),
+                        ).padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("${ep.ep}", color = if (ep.ep == currentEpNo) c.accent else c.text, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun episodeRangeTabs183Light() {
+        capture("episode-range-tabs183-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            episodeRangeTabsScene(group = 6, currentEpNo = 183)
+        }
+    }
+
+    @Test
+    fun episodeRangeTabs183Dark() {
+        capture("episode-range-tabs183-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            episodeRangeTabsScene(group = 6, currentEpNo = 183)
+        }
+    }
+
+    @Test
+    fun episodeRangeTabsFirstLight() {
+        capture("episode-range-tabsfirst-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            episodeRangeTabsScene(group = 0, currentEpNo = 3)
+        }
+    }
+
+    // 1.1.11 (boss 10:12 follow-up): download picker OPENED at ep183 of 210 —
+    // same range tabs as playback: tab row lands on 181-210, grid opens
+    // located at the current episode (pre-checked, uncounted if locked).
+    @Composable
+    private fun downloadPickerRangeTabsScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-long",
+                eps = (1..210).map { HGEpisode(it, "shot-long-vid-$it", 60, "第 $it 集") },
+                startEp = 183,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.COMPLETED,
+                    3 to VideoDownloadState.QUEUED,
+                    4 to VideoDownloadState.PAUSED,
+                    5 to VideoDownloadState.COMPLETED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeTabs183Light() {
+        capture("download-picker-rangetabs183-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeTabsScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeTabs183Dark() {
+        capture("download-picker-rangetabs183-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeTabsScene()
+        }
+    }
+
+    // 1.1.11 (boss 10:12 follow-up): AFTER 「反选」— pre-invert manual picks
+    // were eps 8/9/19 (idx 7/8/18); invertible set is idx 6..19 (FAILED idx 6
+    // included, locked idx 0..5 excluded), so the seeded after-state is
+    // 6..19 minus {7,8,18}. Locked rows keep grey-checked labels; count in the
+    // confirm button (11 集) excludes them.
+    @Composable
+    private fun downloadPickerInvertScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                initialSelectedIndices = (6..19).toSet() - setOf(7, 8, 18),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerInvertLight() {
+        capture("download-picker-invert-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerInvertScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerInvertDark() {
+        capture("download-picker-invert-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerInvertScene()
         }
     }
 

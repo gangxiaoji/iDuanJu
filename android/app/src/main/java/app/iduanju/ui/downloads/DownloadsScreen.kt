@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -63,6 +64,8 @@ import app.iduanju.ui.components.GlassTextButton
 import app.iduanju.ui.components.EpisodeNames
 import app.iduanju.ui.components.PosterArt
 import app.iduanju.ui.components.dsCard
+import app.iduanju.ui.components.ToneChip
+import app.iduanju.ui.detail.EpisodeGroups
 import app.iduanju.ui.player.StartLinePlanner
 import app.iduanju.ui.player.VideoDownloads
 import kotlinx.coroutines.CancellationException
@@ -225,6 +228,17 @@ internal fun downloadPickerRangeTap(
     )
 }
 
+
+/** 「反选」 (boss 10:12 follow-up): flip every selectable episode — checked
+ *  selectable episodes uncheck, unchecked selectable episodes (including FAILED
+ *  reselectable ones) check. Locked episodes are outside [selectableIndices]
+ *  and filtered again here, so they keep their locked display, never count as
+ *  new selections and can never create duplicate tasks. */
+internal fun downloadPickerInvertedSelection(
+    selected: Set<Int>,
+    selectableIndices: Set<Int>,
+    lockedIndices: Set<Int>,
+): Set<Int> = selectableIndices - selected - lockedIndices
 
 /**
  * Download concurrency settings (moved 1.1.7 from SourcesScreen per boss
@@ -632,7 +646,10 @@ fun DownloadEpisodeSheet(
  * downloading no longer look selectable; FAILED rows stay selectable.
  * 「全选」勾全部可选集（锁定集不计入），「全不选」只清手动勾选回 0 集，
  * 两者都不改变已有任务。「区间选」点起始、再点结束勾整个区间（可加到已有
- * 手动勾选上，锁定集只作锚点不计入）。列表自 1.1.10 起是播放选集同款多列
+ * 手动勾选上，锁定集只作锚点不计入）。「反选」只翻转可选集勾选，锁定集不
+ * 动、不计数、不重复建任务，按下清区间锚点。顶部有播放选集同款区间页签行
+ * （boss 10:12 追补）：打开停在当前集所在区间并滚到可见，点页签网格滚到
+ * 该段起始，手动滚网格不改页签。列表自 1.1.10 起是播放选集同款多列
  * 网格（见 PlayerPanels 的 LazyVerticalGrid），锁定/失败/当前集角标区分状态。
  */
 @Composable
@@ -683,6 +700,22 @@ internal fun DownloadEpisodeSheetContent(
     }
     val textual = remember(eps) { EpisodeNames.textual(eps) }
     val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = startIndex.coerceAtLeast(0))
+    // Range tabs (boss 10:12 follow-up, same 30-episode segments as the playback
+    // picker): opening lands on the current episode's segment and the tab row
+    // scrolls it into view; tapping a tab scrolls the grid to that segment's
+    // first episode. Manual grid scrolling keeps the existing locate semantics
+    // (the tab does not chase the grid).
+    val pickerRanges = remember(eps.size) { EpisodeGroups.ranges(eps.size) }
+    var rangeTab by remember(sid, eps, startEp) {
+        mutableIntStateOf(EpisodeGroups.indexOfEpisode(eps.size, startIndex))
+    }
+    val rangeTabState = rememberLazyListState()
+    val pickerScope = rememberCoroutineScope()
+    LaunchedEffect(rangeTab, pickerRanges.size) {
+        if (pickerRanges.isNotEmpty()) {
+            rangeTabState.animateScrollToItem(rangeTab.coerceIn(0, pickerRanges.lastIndex))
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。DASH 双轨与直播不支持下载。",
@@ -724,6 +757,15 @@ internal fun DownloadEpisodeSheetContent(
                     selected = emptySet()
                 }
                 GlassTextButton(
+                    "反选",
+                    color = c.secondary,
+                    enabled = selectableIndices.isNotEmpty(),
+                ) {
+                    rangeMode = false
+                    rangeAnchor = null
+                    selected = downloadPickerInvertedSelection(selected, selectableIndices, lockedIndices)
+                }
+                GlassTextButton(
                     "区间选",
                     color = if (rangeMode) c.accent else c.secondary,
                     enabled = eps.isNotEmpty(),
@@ -738,8 +780,28 @@ internal fun DownloadEpisodeSheetContent(
                         color = c.secondary,
                         fontSize = 12.sp,
                         maxLines = 1,
-                        modifier = Modifier.padding(start = 4.dp),
+                        modifier = Modifier.padding(start = 4.dp).weight(1f),
                     )
+                }
+            }
+            if (pickerRanges.size > 1) {
+                LazyRow(
+                    state = rangeTabState,
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(pickerRanges.size, key = { it }) { r ->
+                        ToneChip(
+                            EpisodeGroups.label(pickerRanges[r], eps),
+                            r == rangeTab,
+                            neutral = true,
+                            small = true,
+                        ) {
+                            rangeTab = r
+                            val target = pickerRanges.getOrNull(r)?.first ?: 0
+                            pickerScope.launch { gridState.animateScrollToItem(target) }
+                        }
+                    }
                 }
             }
             // 多列网格，复用播放选集规格（PlayerPanels：数字格 Adaptive 52dp、

@@ -122,13 +122,35 @@ private fun PlayerContent(
     }
     val exitInlineFullscreen = {
         if (inlineFullscreen) {
-            inlineFullscreen = false
-            ui.manualLandscape = restoreManualLandscape
+            val restoreManual = restoreManualLandscape
+            ui.manualLandscape = restoreManual
             restoreManualLandscape = null
+            // Restore the requested orientation BEFORE the fullscreen dialog
+            // leaves: flipping inlineFullscreen first would strand the saved
+            // landscape request (embedded effects never restore) and the
+            // underlying stage would compose rotated (boss 10:12 fig2 class).
+            if (restoreManual == null) {
+                restoreOrientationBeforePlayerLeave(activity, inline = false)
+            } else {
+                requestOrientation(activity, ui.locked, restoreManual, lockPortraitAutoRotate = !dims.tablet && isPortraitMedia(session))
+            }
+            inlineFullscreen = false
             ui.showChrome = true
             ui.panel = null
             ui.channelDrawer = false
         }
+    }
+    // Leaving the full-screen player for the page underneath (boss 10:12 fig2):
+    // restore the default orientation FIRST, then navigate. Previously the
+    // restore only ran in PlayerWindowEffects.onDispose, i.e. after the pop had
+    // already composed the detail page inside the still-landscape window
+    // (player fade-out 160ms over a popEnter=None detail), flashing the rotated
+    // washed frame before the system rotated back. Content-forced landscape
+    // (manualLandscape == null) had no back interceptor at all, and TopBar's
+    // back called onBack directly — both now restore first.
+    val exitPlayer = {
+        restoreOrientationBeforePlayerLeave(activity, inline)
+        onBack()
     }
     DisposableEffect(inline, inlineFullscreen) {
         val immersive = !inline || inlineFullscreen
@@ -177,6 +199,13 @@ private fun PlayerContent(
     }
     LaunchedEffect(inPip) { if (!inPip) session.syncPlayingState() }
     PlayerWindowEffects(session, ui, enhance, activity, ctx, dims.landscape, dims.tablet, embedded = inline && !inlineFullscreen)
+    // System back in content-forced landscape (no manual override, so the
+    // manual-landscape interceptor in PlayerWindowEffects stays disabled):
+    // restore portrait first, then leave — same order as TopBar's exitPlayer.
+    BackHandler(enabled = !inline && !inPip && !ui.locked && dims.landscape && ui.manualLandscape != true && ui.panel == null && !ui.channelDrawer) {
+        restoreOrientationBeforePlayerLeave(activity, inline = false)
+        onBack()
+    }
     BackHandler(enabled = inlineFullscreen, onBack = exitInlineFullscreen)
     PlayerMediaSessionEffects(session, ctx, label)
     // 内嵌播放器（含内嵌全屏弹窗）同样要装画中画：否则回桌面没人触发自动进画中画，
@@ -215,7 +244,7 @@ private fun PlayerContent(
 
     val stageInline = inline && !inlineFullscreen
     val padCapable = !inline && !inPip && dims.tablet && dims.landscape && metrics.widthDp >= 840 && !session.channelList && isPortraitMedia(session) && session.detail != null
-    val playerStage: @Composable (Modifier) -> Unit = { stageModifier -> PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, stageInline, if (inlineFullscreen) exitInlineFullscreen else onBack, { pip.enter() }, onSwitchSeries, {
+    val playerStage: @Composable (Modifier) -> Unit = { stageModifier -> PlayerStage(session, ui, enhance, nextDrama, hud, seekPreview, dims, inPip, label, activity, padCapable, stageInline, if (inlineFullscreen) exitInlineFullscreen else exitPlayer, { pip.enter() }, onSwitchSeries, {
             val text = if (session.channelList) session.episode?.title.orEmpty() else session.detail?.title.orEmpty()
             if (text.isNotEmpty()) {
                 // 泛型 getSystemService(Class) 是 API 23 才有的，Android 5 上要用字符串版本
