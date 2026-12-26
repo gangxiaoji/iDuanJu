@@ -787,7 +787,7 @@ internal fun DownloadEpisodeSheetContent(
             if (pickerRanges.size > 1) {
                 LazyRow(
                     state = rangeTabState,
-                    Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(pickerRanges.size, key = { it }) { r ->

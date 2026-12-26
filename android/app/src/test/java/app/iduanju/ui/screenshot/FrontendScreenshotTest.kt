@@ -100,6 +100,10 @@ import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.downloads.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
+import app.iduanju.core.tool.ToolDescriptor
+import app.iduanju.core.tool.ToolMode
+import app.iduanju.ui.tool.ToolEntry
+import app.iduanju.ui.tool.ToolLibraryContent
 import app.iduanju.ui.tool.ToolLibraryScreen
 import app.iduanju.music.MusicHomePage
 import app.iduanju.novel.NovelScreen
@@ -1212,6 +1216,54 @@ class FrontendScreenshotTest {
         seedShotData()
         capture("tools-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
             ToolLibraryScreen(onOpen = { _, _ -> }, onMarket = {})
+        }
+    }
+
+    @Test
+    fun toolsLoadingLight() {
+        capture("tools-loading-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            ToolLibraryContent(
+                entries = emptyList(), favorites = emptySet(), recent = emptyList(), history = emptyList(),
+                onFavorite = {}, onOpen = {}, onMarket = {}, loading = true,
+            )
+        }
+    }
+
+    @Test
+    fun toolsLoadingDark() {
+        capture("tools-loading-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            ToolLibraryContent(
+                entries = emptyList(), favorites = emptySet(), recent = emptyList(), history = emptyList(),
+                onFavorite = {}, onOpen = {}, onMarket = {}, loading = true,
+            )
+        }
+    }
+
+    private fun shotToolEntries() = listOf(
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "clean", name = "文本清理", description = "清理多余空格和换行", mode = ToolMode.RECIPE)),
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "poster", name = "海报拼图", description = "把多张图片拼成一张", mode = ToolMode.NATIVE)),
+        ToolEntry("shot-tool", "示例工具插件", ToolDescriptor(id = "page", name = "网页工具", description = "在应用内打开的网页小工具", mode = ToolMode.WEB)),
+    )
+
+    @Test
+    fun toolsLoadedLight() {
+        capture("tools-loaded-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            val entries = shotToolEntries()
+            ToolLibraryContent(
+                entries = entries, favorites = setOf(entries[0].key), recent = listOf(entries[1].key),
+                history = emptyList(), onFavorite = {}, onOpen = {}, onMarket = {},
+            )
+        }
+    }
+
+    @Test
+    fun toolsLoadedDark() {
+        capture("tools-loaded-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            val entries = shotToolEntries()
+            ToolLibraryContent(
+                entries = entries, favorites = setOf(entries[0].key), recent = listOf(entries[1].key),
+                history = emptyList(), onFavorite = {}, onOpen = {}, onMarket = {},
+            )
         }
     }
 
