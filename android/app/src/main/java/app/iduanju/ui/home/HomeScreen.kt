@@ -1155,8 +1155,8 @@ private fun HomeUpdateRow(
     checked: Boolean,
     enabled: Boolean,
     result: String?,
-    onToggle: (Boolean) -> Unit,
     onIgnore: (() -> Unit)? = null,
+    onToggle: (Boolean) -> Unit,
 ) {
     val c = IdjThemeColors
     Row(
