@@ -73,6 +73,12 @@ import app.iduanju.ui.home.HomeSourceSelectorSheetContent
 import app.iduanju.ui.home.ChannelSheetContent
 import app.iduanju.ui.home.LocalHomeHeaderHeight
 import app.iduanju.ui.home.HomeTopEntry
+import app.iduanju.ui.home.HomeUpdateSheetContent
+import app.iduanju.ui.home.UpdateIgnoreChoicePanel
+import app.iduanju.update.PluginUpdateItem
+import app.iduanju.update.UpdateHubLogic
+import app.iduanju.update.UpdateHubSnapshot
+import app.iduanju.update.UpdateIgnores
 import app.iduanju.ui.home.PluginEditorialCache
 import app.iduanju.core.cms.CMSCategory
 import app.iduanju.core.hongguo.HGRankGenre
@@ -1306,6 +1312,117 @@ class FrontendScreenshotTest {
                 entries = entries, favorites = setOf(entries[0].key), recent = listOf(entries[1].key),
                 history = emptyList(), onFavorite = {}, onOpen = {}, onMarket = {},
             )
+        }
+    }
+
+    // --- update centre grouped ignore scenes (boss 2026-12-26) --------------
+    // Grouped by subscription with App as its own group; group/plugin/App
+    // ignore offers permanent vs this-version; ignored items stay restorable.
+    private fun updateShotItem(
+        id: String, name: String, current: String, new: String, subUrl: String, subName: String,
+    ) = PluginUpdateItem(
+        pluginId = id, name = name, currentVersion = current, newVersion = new,
+        subscriptionUrl = subUrl, subscriptionName = subName,
+        manifestUrl = "https://example.com/$id.idjplugin",
+    )
+
+    private fun updateShotSnapshot(
+        appNew: String?, plugins: List<PluginUpdateItem>,
+    ) = UpdateHubSnapshot(
+        checkedAtMs = 1_700_000_000_000L,
+        appTag = appNew?.let { "v$it-android" },
+        appCurrentVersion = "1.1.10", appNewVersion = appNew, appLatestVersion = appNew,
+        pluginUpdates = plugins, failures = emptyList(), subscriptionsChecked = 2,
+    )
+
+    private fun updateGroupedPlugins() = listOf(
+        updateShotItem("com.cue.bilibili", "哔哩哔哩", "0.1.19", "0.1.20", "https://example.com/wabi.json", "Wabi-i短剧订阅源"),
+        updateShotItem("com.gangxiaoji.wabihongguo", "wabi红果", "1.1.29", "1.1.30", "https://example.com/wabi.json", "Wabi-i短剧订阅源"),
+        updateShotItem("com.gangxiaoji.icetv", "IceTV", "0.1.3", "0.1.4", "https://example.com/ice.json", "IceTV订阅"),
+    )
+
+    @Composable
+    private fun updateSheetShotContent(
+        snapshot: UpdateHubSnapshot,
+        ignores: UpdateIgnores,
+        ignoredSnapshot: UpdateHubSnapshot?,
+    ) {
+        Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+            HomeUpdateSheetContent(
+                detecting = false, progressText = null, snapshot = snapshot, ignores = ignores,
+                ignoredSnapshot = ignoredSnapshot,
+                selectedKeys = UpdateHubLogic.defaultSelectedKeys(snapshot),
+                onToggleKey = { _, _ -> }, results = emptyMap(), upgrading = false,
+                onRedetect = {}, onUpgradeSelected = {},
+                onIgnoreApp = { _ -> }, onIgnorePlugin = { _, _ -> },
+                onIgnoreGroup = { _, _, _, _ -> }, onRestoreIgnore = {},
+            )
+        }
+    }
+
+    @Test
+    fun updateGroupedLight() {
+        val snap = updateShotSnapshot("1.1.11", updateGroupedPlugins())
+        capture("update-grouped-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            updateSheetShotContent(snap, UpdateIgnores(), null)
+        }
+    }
+
+    @Test
+    fun updateGroupedDark() {
+        val snap = updateShotSnapshot("1.1.11", updateGroupedPlugins())
+        capture("update-grouped-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            updateSheetShotContent(snap, UpdateIgnores(), null)
+        }
+    }
+
+    @Test
+    fun updateIgnoreChoiceLight() {
+        capture("update-ignore-choice-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                UpdateIgnoreChoicePanel(
+                    message = "忽略「哔哩哔哩」的更新（v0.1.19 → v0.1.20）？\n永久忽略：今后所有版本都不再提示。\n忽略这个版本：只忽略 v0.1.20，有更新版本再提示。",
+                    onPermanent = {}, onThisVersion = {}, onCancel = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun updateIgnoreChoiceDark() {
+        capture("update-ignore-choice-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            Column(Modifier.fillMaxWidth().background(IdjThemeColors.bg).padding(16.dp)) {
+                UpdateIgnoreChoicePanel(
+                    message = "忽略订阅「Wabi-i短剧订阅源」整组的 2 项更新？\n永久忽略：这个订阅今后所有更新都不再提示。\n忽略这个版本：只忽略组内当前检测到的版本，组内有更新版本再提示。",
+                    onPermanent = {}, onThisVersion = {}, onCancel = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun updateIgnoredLight() {
+        val plugins = updateGroupedPlugins()
+        val raw = updateShotSnapshot("1.1.11", plugins)
+        var ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), plugins[0], permanent = true)
+        ignores = UpdateHubLogic.ignoreGroup(ignores, plugins[2].subscriptionUrl, listOf(plugins[2]), permanent = false)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(raw, ignores)
+        capture("update-ignored-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            updateSheetShotContent(visible, ignores, ignored)
+        }
+    }
+
+    @Test
+    fun updateIgnoredDark() {
+        val plugins = updateGroupedPlugins()
+        val raw = updateShotSnapshot("1.1.11", plugins)
+        var ignores = UpdateHubLogic.ignorePlugin(UpdateIgnores(), plugins[0], permanent = true)
+        ignores = UpdateHubLogic.ignoreGroup(ignores, plugins[2].subscriptionUrl, listOf(plugins[2]), permanent = false)
+        ignores = UpdateHubLogic.ignoreApp(ignores, "1.1.11", permanent = false)
+        val (visible, ignored) = UpdateHubLogic.splitByIgnores(raw, ignores)
+        capture("update-ignored-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            updateSheetShotContent(visible, ignores, ignored)
         }
     }
 
