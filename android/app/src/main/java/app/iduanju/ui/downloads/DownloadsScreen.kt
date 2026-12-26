@@ -198,7 +198,8 @@ internal fun downloadPickerRangeSelection(
 }
 
 /** Outcome of one tap while 「区间选」 is armed: first tap only arms the
- *  anchor, second tap completes the range (selection to ADD, anchor cleared). */
+ *  anchor, second tap completes the range (selection to ADD, anchor cleared).
+ *  Tapping the anchor episode itself completes a one-episode range. */
 internal data class DownloadPickerRangeTap(
     val addedIndices: Set<Int>,
     val nextAnchor: Int?,
