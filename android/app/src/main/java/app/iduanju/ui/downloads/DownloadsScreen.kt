@@ -59,6 +59,9 @@ import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
 import app.iduanju.ui.components.GlassBottomSheet
+import app.iduanju.ui.components.ButtonTone
+import app.iduanju.ui.components.GlassButton
+import app.iduanju.ui.components.GlassDialog
 import app.iduanju.ui.components.GlassToast
 import app.iduanju.ui.components.GlassTextButton
 import app.iduanju.ui.components.EpisodeNames
@@ -66,6 +69,7 @@ import app.iduanju.ui.components.PosterArt
 import app.iduanju.ui.components.dsCard
 import app.iduanju.ui.components.ToneChip
 import app.iduanju.ui.detail.EpisodeGroups
+import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import app.iduanju.ui.player.StartLinePlanner
 import app.iduanju.ui.player.VideoDownloads
 import kotlinx.coroutines.CancellationException
@@ -321,6 +325,17 @@ fun DownloadsScreen(
     }
     val visible = visibleDownloadTasks(tasks, adultUnlocked, adultFolderIds)
     val groups = groupDownloadTasks(visible)
+    // Watched-episode labels (next-version Telegram feedback): mapped from the
+    // same adult-filtered history the shelves use, computed during composition
+    // so it stays reactive to the snapshot history list. A locked adult drama
+    // is already out of [visible], so it can never gain a watched label.
+    val watchedBySeries = downloadWatchedBySeries(
+        visible,
+        ia.library.visibleHistoryUnmerged(
+            adultFolderIds, adultUnlocked,
+            adultHomeFolderSourceKeys(ia.settings.homeFolders),
+        ),
+    )
     val group = seriesKey?.let { key -> groups.firstOrNull { it.key == key } }
     val focusIndex = if (group != null && focusEp != null) {
         group.tasks.indexOfFirst { it.ep == focusEp }
@@ -339,6 +354,7 @@ fun DownloadsScreen(
     // outer list it popped one level and orphaned the request (boss 22:55).
     val pickerScope = rememberCoroutineScope()
     var pickerOpen by remember(seriesKey) { mutableStateOf(false) }
+    var deleteSeriesOpen by remember(seriesKey) { mutableStateOf(false) }
     var pickerLoading by remember(seriesKey) { mutableStateOf(false) }
     var pickerDetail by remember(seriesKey) { mutableStateOf<HGSeriesDetail?>(null) }
     var pickerEps by remember(seriesKey) { mutableStateOf<List<HGEpisode>>(emptyList()) }
@@ -371,7 +387,7 @@ fun DownloadsScreen(
                 }
             }
             items(groups, key = { "series-" + it.key }) { g ->
-                DownloadSeriesRow(g) { onOpenSeries(g.key) }
+                DownloadSeriesRow(g, watchedBySeries[g.key]) { onOpenSeries(g.key) }
             }
         } else if (group == null) {
             item("downloads-series-empty") {
@@ -410,9 +426,18 @@ fun DownloadsScreen(
                                 groupHeaderSummary(group),
                                 color = c.secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
+                            watchedBySeries[group.key]?.let { watched ->
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    watched.label,
+                                    color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        GlassTextButton("删除本剧下载", color = c.favorite) { deleteSeriesOpen = true }
                         GlassTextButton(if (pickerLoading) "加载选集…" else "下载更多集数") {
                             if (!pickerLoading && group.sid.isNotBlank()) {
                                 pickerScope.launch {
@@ -456,6 +481,7 @@ fun DownloadsScreen(
                 DownloadTaskRow(
                     task = task,
                     focused = task.ep == focusEp,
+                    watchedEpisode = isWatchedDownloadEpisode(task, watchedBySeries[group.key]),
                     onPause = { VideoDownloads.pause(task.id) },
                     onResume = { VideoDownloads.resume(ctx, task.id) },
                     onDelete = { VideoDownloads.delete(ctx, task.id) },
@@ -469,7 +495,7 @@ fun DownloadsScreen(
         }
         item("downloads-note") {
             Text(
-                "下载文件不占用播放缓存，清理播放缓存不会删除它们；删除任务会同时删除文件。DASH 双轨与直播内容不支持下载。",
+                "下载文件不占用播放缓存，清理播放缓存不会删除它们；删除单集或整部剧下载会同时删除文件，播放历史不会删除。DASH 双轨与直播内容不支持下载。",
                 color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -509,11 +535,60 @@ fun DownloadsScreen(
             onViewDownloads = null,
         )
     }
+
+    // Whole-series delete (next-version Telegram feedback): confirm first with
+    // the drama name and per-state counts, then stop only this series' tasks
+    // and remove its records+files. Playback history stays untouched.
+    if (deleteSeriesOpen && group != null) {
+        val target = group
+        GlassDialog(onDismissRequest = { deleteSeriesOpen = false }, title = "删除本剧下载") {
+            DownloadSeriesDeleteConfirmContent(
+                group = target,
+                onDismiss = { deleteSeriesOpen = false },
+                onConfirm = {
+                    deleteSeriesOpen = false
+                    VideoDownloads.deleteSeries(ctx, target.tasks.map { it.id })
+                    GlassToast.show("已删除本剧下载")
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Whole-series delete confirmation body (extracted so screenshot tests render
+ * the production copy/buttons without the dialog popup host, same route as
+ * the episode-sheet scenes).
+ */
+@Composable
+internal fun DownloadSeriesDeleteConfirmContent(
+    group: DownloadSeriesGroup,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = IdjThemeColors
+    Column(Modifier.fillMaxWidth()) {
+        Text("删除本剧下载", color = c.text, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+        Text(
+            deleteSeriesConfirmMessage(group),
+            color = c.secondary, fontSize = 14.sp, lineHeight = 21.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            GlassTextButton("取消", color = c.text, onClick = onDismiss)
+            Spacer(Modifier.size(10.dp))
+            GlassButton(
+                "删除本剧", tone = ButtonTone.Danger,
+                shape = RoundedCornerShape(14.dp), onClick = onConfirm,
+            )
+        }
+    }
 }
 
 /** One outer-list row per drama: cover + name + live counts; tap to open its page. */
 @Composable
-private fun DownloadSeriesRow(group: DownloadSeriesGroup, onClick: () -> Unit) {
+private fun DownloadSeriesRow(group: DownloadSeriesGroup, watched: DownloadWatchedInfo? = null, onClick: () -> Unit) {
     val c = IdjThemeColors
     Row(
         Modifier.fillMaxWidth().dsCard(18.dp).clickable(onClick = onClick).padding(14.dp),
@@ -541,6 +616,14 @@ private fun DownloadSeriesRow(group: DownloadSeriesGroup, onClick: () -> Unit) {
                 groupCountsSummary(group),
                 color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (watched != null) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    watched.label,
+                    color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
@@ -553,6 +636,7 @@ private fun DownloadSeriesRow(group: DownloadSeriesGroup, onClick: () -> Unit) {
 private fun DownloadTaskRow(
     task: VideoDownloadTask,
     focused: Boolean = false,
+    watchedEpisode: Boolean = false,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
@@ -574,6 +658,10 @@ private fun DownloadTaskRow(
             )
             if (focused) {
                 Text("本集", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (watchedEpisode) {
+                if (focused) Spacer(Modifier.size(8.dp))
+                Text("看到这集", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.height(3.dp))

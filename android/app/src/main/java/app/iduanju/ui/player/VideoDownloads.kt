@@ -155,6 +155,20 @@ object VideoDownloads {
         if (t != null) scope.launch { deleteFiles(ctx, t) }
     }
 
+    /** Whole-series delete: stop this series' tasks, then remove its records and files.
+     *  Playback history and other series are untouched. Mirrors single [delete] exactly. */
+    fun deleteSeries(ctx: Context, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val targets = ids.mapNotNull { VideoDownloadStore.task(it) }
+        if (targets.isEmpty()) return
+        targets.forEach { t ->
+            jobs[t.id]?.cancel()
+            cencFiles.remove(t.id)?.let { runCatching { it.shutdown() } }
+        }
+        VideoDownloadStore.removeAll(targets.map { it.id })
+        scope.launch { targets.forEach { deleteFiles(ctx, it) } }
+    }
+
     private fun deleteFiles(ctx: Context, task: VideoDownloadTask) {
         val f = File(downloadsDir(ctx), task.relPath)
         if (f.isDirectory) f.deleteRecursively() else {
