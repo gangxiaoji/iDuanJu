@@ -1536,6 +1536,71 @@ class FrontendScreenshotTest {
         }
     }
 
+    // 1.1.10 (boss 09:24/09:25): 区间选武装态——点「区间选」后提示点起始，
+    // 选第 9 集（idx 8）作锚点：格子带「起」徽标与 accent 环；网格多列排布，
+    // 锁定集 1-6 灰勾带状态小字、失败集 7 红字可重选，与手动勾选可区分。
+    @Composable
+    private fun downloadPickerRangeScene(armed: Boolean) {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                // armed: anchor on ep9 (idx 8) awaiting the end tap.
+                // done: range idx 6..12 added over a manual outside pick (idx 18),
+                // mode already exited.
+                initialSelectedIndices = if (armed) emptySet() else setOf(18) + (6..12).toSet(),
+                initialRangeMode = armed,
+                initialRangeAnchor = if (armed) 8 else null,
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeStartLight() {
+        capture("download-picker-range-start-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeScene(armed = true)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeStartDark() {
+        capture("download-picker-range-start-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeScene(armed = true)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeDoneLight() {
+        capture("download-picker-range-done-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeScene(armed = false)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeDoneDark() {
+        capture("download-picker-range-done-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeScene(armed = false)
+        }
+    }
+
     @Test
     fun downloadPickerDeselectAllLight() {
         capture("download-picker-deselectall-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
@@ -1707,6 +1772,13 @@ class FrontendScreenshotTest {
                     modifier = Modifier.padding(top = 10.dp, bottom = 96.dp),
                 )
             }
+            // Teal strip behind the dock so the non-live fallback alpha shows
+            // against colour (over the plain page bg min/max would both read
+            // white): densest at strength 0, clearly paler/tealer at 1.
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(150.dp)
+                    .background(c.accent),
+            )
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 DockReplica(0)
             }
