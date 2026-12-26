@@ -276,7 +276,12 @@ private fun CategoryChips(cats: List<Pair<String, String>>, selected: Int, state
         val visible = state.layoutInfo.visibleItemsInfo
         if (visible.isEmpty() || selected <= visible.first().index || selected >= visible.last().index) state.animateScrollToItem((selected - 1).coerceAtLeast(0))
     }
-    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+    LazyRow(
+        state = state,
+        modifier = Modifier.categoryRowOwnsHorizontalDrag(state),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(vertical = 4.dp),
+    ) {
         itemsIndexed(cats, contentType = { _, _ -> "chip" }) { i, (_, name) -> OptionChip(name, i == selected, minHeight = 34.dp) { onSelect(i) } }
     }
 }

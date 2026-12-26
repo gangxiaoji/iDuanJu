@@ -18,8 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -38,7 +41,10 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -135,6 +141,62 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+
+/**
+ * 首页分类行横滑只滚分类本身，不得触发外层 HorizontalPager 切分组（老板 2026-12-26：
+ * “滑动这个分类的时候不要触发切换分组，我有时候只是想往后滑动一下分类”）。
+ *
+ * 分类行嵌在翻页页的纵向列表里，手势仲裁上外层 pager 会先拿到横向位移（父 Pager 的
+ * nested-scroll PreScroll 先于内层 LazyRow 消费，滑到分类行尽头后余量也会继续链给 pager），
+ * 所以这里在 Initial pass 拦截：累计位移明确横向后，逐个事件 consume 并手动 scrollBy 行状态，
+ * pager 与纵向列表都收不到这段横滑；明确纵向或只是点按（点分类芯片）时不 consume，原样放行。
+ * 行滑到头继续推也只吃掉，不再翻页；松手带速度时按速度补一段短 fling。
+ */
+@Composable
+internal fun Modifier.categoryRowOwnsHorizontalDrag(state: LazyListState): Modifier {
+    val scope = rememberCoroutineScope()
+    return pointerInput(state) {
+        val touchSlopPx = viewConfiguration.touchSlop
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var horizPx = 0f
+            var vertPx = 0f
+            var dragging = false
+            val tracker = VelocityTracker()
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) {
+                    if (dragging) {
+                        val vx = tracker.calculateVelocity().x
+                        if (kotlin.math.abs(vx) > 200f) {
+                            val flingPx = (-vx * 0.25f).coerceIn(-1200f, 1200f)
+                            scope.launch { state.animateScrollBy(flingPx, tween(300)) }
+                        }
+                    }
+                    if (dragging) change.consume()
+                    break
+                }
+                val dx = change.position.x - change.previousPosition.x
+                val dy = change.position.y - change.previousPosition.y
+                if (!dragging) {
+                    horizPx += dx
+                    vertPx += dy
+                    if (kotlin.math.abs(horizPx) > touchSlopPx && kotlin.math.abs(horizPx) > kotlin.math.abs(vertPx)) {
+                        dragging = true
+                        tracker.addPointerInputChange(change)
+                        change.consume()
+                        scope.launch { state.scrollBy(-horizPx) }
+                    }
+                } else {
+                    tracker.addPointerInputChange(change)
+                    change.consume()
+                    scope.launch { state.scrollBy(-dx) }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
@@ -256,9 +318,14 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val list = rememberSaveable("pl:${p.id}:${active.id}", saver = LazyListState.Saver) { LazyListState() }
     ReportScrolled(list)
 
+    val subTabsRowState = rememberLazyListState()
     val subTabs: @Composable (Modifier) -> Unit = { m ->
         if (tabs.size > 4) {
-            LazyRow(m.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                state = subTabsRowState,
+                modifier = m.fillMaxWidth().categoryRowOwnsHorizontalDrag(subTabsRowState),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 items(tabs, key = { it.id }) { t ->
                     OptionChip(t.label, t == active, minHeight = 36.dp) {
                         PluginEditorialCache.selectedTab[p.id] = tabs.indexOf(t).coerceAtLeast(0)
@@ -429,9 +496,14 @@ private fun PluginSingleBoardPage(
     }
     LaunchedEffect(nearEnd, items.size) { if (nearEnd && items.isNotEmpty()) load() }
 
+    val subTabsRowState = rememberLazyListState()
     val subTabs: @Composable (Modifier) -> Unit = { m ->
         if (tabs.size > 4) {
-            LazyRow(m.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                state = subTabsRowState,
+                modifier = m.fillMaxWidth().categoryRowOwnsHorizontalDrag(subTabsRowState),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 items(tabs, key = { it.id }) { t ->
                     OptionChip(t.label, t == active, minHeight = 36.dp) { onSelectTab(t) }
                 }
