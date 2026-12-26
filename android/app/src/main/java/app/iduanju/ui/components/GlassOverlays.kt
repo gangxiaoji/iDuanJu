@@ -98,20 +98,29 @@ private fun rememberWindowBlur(): Boolean {
     }
 }
 
-/** Panel fill for overlay windows: translucent over a real window blur, dense where the platform cannot blur. */
+/** Panel fill for overlay windows: translucent over a real window blur, dense where the platform cannot blur.
+ *  [liquidSheet] sheets (selector / channel management) share the dock's anchored
+ *  transparency mapping and veil floors via [glassSheetOverlayAlphaFor], and take the
+ *  liquid specular rim in LIQUID mode; FROSTED keeps the matte rim and constant fill. */
 @Composable
-fun Modifier.overlaySurface(shape: Shape): Modifier {
+fun Modifier.overlaySurface(shape: Shape, liquidSheet: Boolean = false): Modifier {
     val c = IdjThemeColors
     val blur = rememberWindowBlur()
     val liquid = GlassStylePref.style == GlassStyle.LIQUID
-    val fill = c.sheet.copy(alpha = when {
+    val fill = c.sheet.copy(alpha = if (liquidSheet) {
+        glassSheetOverlayAlphaFor(GlassStylePref.strength, liquid, blur)
+    } else when {
         !blur -> 0.985f
         liquid -> 0.93f - 0.20f * GlassStylePref.strength
         else -> 0.92f
     })
     val rim = if (c.dark) Color.White.copy(0.08f) else Color.Black.copy(0.06f)
-    return this.clip(shape).background(fill)
-        .border(0.6.dp, rim, shape)
+    val base = this.clip(shape).background(fill)
+    return if (liquidSheet && liquid) {
+        base.border(0.6.dp, liquidRimBrush(c.dark), shape)
+    } else {
+        base.border(0.6.dp, rim, shape)
+    }
 }
 
 // MARK: dialog
@@ -233,10 +242,11 @@ fun GlassBottomSheet(
     maxWidth: Dp = 640.dp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
     leading: (@Composable () -> Unit)? = null,
+    liquidSheet: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) = GlassBottomSheet(
     onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded), modifier, title, doneText, onDone,
-    scroll, maxWidth, contentPadding, leading, content,
+    scroll, maxWidth, contentPadding, leading, liquidSheet, content,
 )
 
 /** [GlassBottomSheet] with a caller-owned [SheetState] (to hide it with an animation first). */
@@ -253,6 +263,7 @@ fun GlassBottomSheet(
     maxWidth: Dp = 640.dp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
     leading: (@Composable () -> Unit)? = null,
+    liquidSheet: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IdjThemeColors
@@ -269,8 +280,8 @@ fun GlassBottomSheet(
         dragHandle = null,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
-        WindowGlass(14.dp)
-        Column(modifier.fillMaxWidth().overlaySurface(SheetShape).navigationBarsPadding().imePadding()) {
+        WindowGlass(if (liquidSheet && GlassStylePref.style == GlassStyle.LIQUID) 24.dp else 14.dp)
+        Column(modifier.fillMaxWidth().overlaySurface(SheetShape, liquidSheet).navigationBarsPadding().imePadding()) {
             Box(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(38.dp, 5.dp).clip(CircleShape).background(c.text.copy(0.22f)))
             }

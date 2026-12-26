@@ -187,8 +187,41 @@ internal fun ChannelSheet(
     onDismiss: () -> Unit,
     onPickKey: (String, Int?) -> Unit,
 ) {
+    GlassBottomSheet(onDismiss, title = "频道管理", doneText = "完成", scroll = true, liquidSheet = true) {
+        ChannelSheetContent(
+            allItems = allItems,
+            visibleItems = visibleItems,
+            currentKey = currentKey,
+            onDismiss = onDismiss,
+            onPickKey = onPickKey,
+        )
+    }
+}
+
+/** Body of [ChannelSheet] without the modal sheet shell, so screenshot tests
+ *  can render the management page directly (same route as the selector). */
+@Composable
+internal fun ChannelSheetContent(
+    allItems: List<HomePageRef>,
+    visibleItems: List<HomePageRef>,
+    currentKey: String,
+    onDismiss: () -> Unit,
+    onPickKey: (String, Int?) -> Unit,
+) {
     val c = IdjThemeColors
     val settings = IdjApp.instance.settings
+    // A locked adult folder must not leak through management: its claimed
+    // sources leave the totals, buckets, search, folder strip and editors
+    // entirely until the gate unlocks. Ordinary hidden-on-home items stay
+    // manageable exactly as before.
+    val adultUnlocked = HomeAdultAccess.state.unlocked
+    val lockedAdultKeys = lockedAdultClaimedSourceKeys(settings.homeFolders, adultUnlocked)
+    val scopedAllItems = remember(allItems, settings.homeFolders, adultUnlocked) {
+        visibleManageableHomePages(allItems, settings.homeFolders, adultUnlocked)
+    }
+    val scopedVisibleItems = remember(visibleItems, lockedAdultKeys) {
+        visibleItems.filterNot { it.key in lockedAdultKeys }
+    }
     var manageMode by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("全部") } // 全部 | 首页显示 | 已收起
@@ -196,8 +229,8 @@ internal fun ChannelSheet(
     val autoCollapsedBuckets = remember { mutableStateListOf<HomeChannelBucket>() }
     var featuresExpanded by remember { mutableStateOf(false) }
 
-    val hiddenItems = remember(allItems, settings.homeHidden) { allItems.filter { settings.isHiddenOnHome(it.key) } }
-    val importedItems = remember(allItems) { allItems.filter { it.kind.isImported } }
+    val hiddenItems = remember(scopedAllItems, settings.homeHidden) { scopedAllItems.filter { settings.isHiddenOnHome(it.key) } }
+    val importedItems = remember(scopedAllItems) { scopedAllItems.filter { it.kind.isImported } }
     val importedVisibleCount = remember(importedItems, settings.homeHidden) { importedItems.count { !settings.isHiddenOnHome(it.key) } }
 
     val q = search.trim()
@@ -213,9 +246,9 @@ internal fun ChannelSheet(
         }
     }
 
-    val filteredAll = remember(allItems, q, filter, settings.homeHidden) { allItems.filter(::matches) }
-    val filteredVisible = remember(visibleItems, q, settings.homeHidden) {
-        visibleItems.filter { item ->
+    val filteredAll = remember(scopedAllItems, q, filter, settings.homeHidden) { scopedAllItems.filter(::matches) }
+    val filteredVisible = remember(scopedVisibleItems, q, settings.homeHidden) {
+        scopedVisibleItems.filter { item ->
             val bk = homeBucketOf(item)
             q.isEmpty() || item.label.contains(q, true) || item.kind.label.contains(q, true) || bk.label.contains(q, true)
         }
@@ -223,7 +256,7 @@ internal fun ChannelSheet(
     val grouped = remember(filteredAll) { filteredAll.groupBy(::homeBucketOf) }
     val activeBuckets = remember(grouped) { HomeChannelBucket.entries.filter { !grouped[it].isNullOrEmpty() } }
 
-    LaunchedEffect(activeBuckets, allItems.size) {
+    LaunchedEffect(activeBuckets, scopedAllItems.size) {
         for (bk in activeBuckets) {
             if ((grouped[bk]?.size ?: 0) > 8 && bk !in autoCollapsedBuckets) {
                 autoCollapsedBuckets.add(bk)
@@ -232,11 +265,10 @@ internal fun ChannelSheet(
         }
     }
 
-    GlassBottomSheet(onDismiss, title = "频道管理", doneText = "完成", scroll = true) {
-        Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ChannelOverviewStrip(
-                visibleCount = visibleItems.size,
-                totalCount = allItems.size,
+                visibleCount = scopedVisibleItems.size,
+                totalCount = scopedAllItems.size,
                 hiddenCount = hiddenItems.size,
                 importedVisibleCount = importedVisibleCount,
                 importedTotalCount = importedItems.size,
@@ -256,7 +288,7 @@ internal fun ChannelSheet(
             ContinuityCapsuleTabs(
                 items = listOf(false, true),
                 selected = manageMode,
-                label = { if (it) "顶栏排序 (${visibleItems.size})" else "频道工作台 (${allItems.size})" },
+                label = { if (it) "顶栏排序 (${scopedVisibleItems.size})" else "频道工作台 (${scopedAllItems.size})" },
                 onSelect = { manageMode = it },
             )
 
@@ -264,8 +296,8 @@ internal fun ChannelSheet(
 
             if (!manageMode) {
                 ChannelWorkbenchBody(
-                    allItems = allItems,
-                    visibleItems = visibleItems,
+                    allItems = scopedAllItems,
+                    visibleItems = scopedVisibleItems,
                     hiddenItems = hiddenItems,
                     grouped = grouped,
                     activeBuckets = activeBuckets,
@@ -282,12 +314,12 @@ internal fun ChannelSheet(
                         onPickKey(key, sub)
                     },
                     onPinToTop = { key ->
-                        val topTokens = homeTopBarEntries(allItems).map { it.token }
+                        val topTokens = homeTopBarEntries(scopedAllItems).map { it.token }
                         settings.pinTopBarToken(key, topTokens)
                     },
                 )
             } else {
-                val topEntries = homeTopBarEntries(allItems)
+                val topEntries = homeTopBarEntries(scopedAllItems)
                 val filteredTop = if (q.isEmpty()) topEntries else topEntries.filter { entry ->
                     when (entry) {
                         is HomeTopEntry.Source -> entry.page.label.lowercase().contains(q)
@@ -306,7 +338,6 @@ internal fun ChannelSheet(
                     },
                 )
             }
-        }
     }
 }
 
@@ -483,11 +514,12 @@ private fun ChannelWorkbenchBody(
                     Text("+ 新建组", color = c.onAccent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            if (settings.homeFolders.isEmpty()) {
+            val visibleFolders = visibleHomeFolders(settings.homeFolders, HomeAdultAccess.state.unlocked)
+            if (visibleFolders.isEmpty()) {
                 Text("长按首页顶栏任意标签即可加入文件夹、修改短别名或停用片源。", color = c.tertiary, fontSize = 12.sp)
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(settings.homeFolders, key = { it.id }) { f ->
+                    items(visibleFolders, key = { it.id }) { f ->
                         Row(
                             Modifier.clip(CircleShape).background(c.card).border(0.8.dp, c.cardBorder, CircleShape)
                                 .clickable { wbEditingFolder = f }.padding(horizontal = 11.dp, vertical = 5.dp),
@@ -1022,7 +1054,7 @@ internal fun ChannelBar(
                                     onClick = { subFolderExpanded = !subFolderExpanded },
                                 )
                                 if (subFolderExpanded) {
-                                    settings.homeFolders.forEach { f ->
+                                    visibleHomeFolders(settings.homeFolders, HomeAdultAccess.state.unlocked).forEach { f ->
                                         DropdownMenuItem(
                                             text = { Text("   ↳ ${f.name} (${f.sourceKeys.size})") },
                                             onClick = {
@@ -1376,7 +1408,14 @@ internal fun HomeFolderEditorDialog(
 ) {
     val c = IdjThemeColors
     val existingFolders = IdjApp.instance.settings.homeFolders
-    val candidates = remember(allSources) { homeFolderSourceCandidates(allSources).filter { it.canHideFromHome } }
+    // While the adult gate is locked, sources claimed by a locked adult
+    // folder are not candidates here either (no label, key or owner name);
+    // they stay untouched inside whichever folder already owns them.
+    val adultUnlockedNow = HomeAdultAccess.state.unlocked
+    val lockedAdultKeys = lockedAdultClaimedSourceKeys(existingFolders, adultUnlockedNow)
+    val candidates = remember(allSources, lockedAdultKeys) {
+        homeFolderSourceCandidates(allSources).filter { it.canHideFromHome && it.key !in lockedAdultKeys }
+    }
     var name by remember { mutableStateOf(initialFolder?.name ?: "") }
     var icon by remember { mutableStateOf(initialFolder?.icon ?: "folder") }
     var locked by remember { mutableStateOf(initialFolder?.locked ?: false) }
@@ -1391,7 +1430,7 @@ internal fun HomeFolderEditorDialog(
     var moveSaveMessage by remember { mutableStateOf<String?>(null) }
     var filterQ by remember { mutableStateOf("") }
     val candidateKeys = remember(candidates) { candidates.map { it.key }.toSet() }
-    val unlistedKeys = selectedKeys.filter { it !in candidateKeys }
+    val unlistedKeys = selectedKeys.filter { it !in candidateKeys && it !in lockedAdultKeys }
     val filtered = remember(candidates, filterQ, selectedKeys) {
         val q = filterQ.trim()
         val matched = if (q.isEmpty()) candidates else candidates.filter {
@@ -1809,7 +1848,9 @@ internal fun HomeFolderEditorDialog(
         if (pendingMovePlan != null) {
             Text("以下来源已属于其他文件夹。确认后才会从列出的来源文件夹移出；取消不会保存任何更改。", color = c.secondary, fontSize = 12.sp)
             pendingMovePlan!!.movePlan.forEach { (key, ownerIds) ->
-                val owners = existingFolders.filter { it.id in ownerIds }.joinToString("、") { it.name }
+                if (key in lockedAdultKeys) return@forEach
+                val owners = visibleHomeFolders(existingFolders, adultUnlockedNow)
+                    .filter { it.id in ownerIds }.joinToString("、") { it.name }
                 Text("$key  ←  $owners", color = c.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1996,7 +2037,7 @@ internal fun HomeSourceSelectorSheet(
     onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
     onToast: (String) -> Unit,
 ) {
-    GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true) {
+    GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true, liquidSheet = true) {
         HomeSourceSelectorSheetContent(
             entries = entries,
             activeKey = activeKey,
@@ -2221,7 +2262,7 @@ private fun SelectorSourceMenu(
         if (entry.page.canHideFromHome) {
             DropdownMenuItem(text = { Text(if (subExpanded) "加入文件夹 ▾" else "加入文件夹 ▸") }, leadingIcon = { Icon(Icons.Outlined.Folder, null, tint = c.accent, modifier = Modifier.size(18.dp)) }, onClick = onToggleSub)
             if (subExpanded) {
-                settings.homeFolders.forEach { f ->
+                visibleHomeFolders(settings.homeFolders, HomeAdultAccess.state.unlocked).forEach { f ->
                     DropdownMenuItem(text = { Text("   ↳ ${f.name} (${f.sourceKeys.size})") },
                         onClick = { onDismiss(); settings.moveSourceToFolder(entry.page.key, f.id); onToast("已移入「${f.name}」") })
                 }

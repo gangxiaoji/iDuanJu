@@ -267,6 +267,52 @@ class DownloadGroupingTest {
         assertEquals(emptySet<Int>(), downloadPickerNewSelection(emptySet(), setOf(0, 1)))
     }
 
+    @Test fun rangeSelectionForwardReverseAndSameEpisode() {
+        // Boss 09:24: 点一集开始、再点一集结束；正反点序结果相同，同集连点只选它。
+        assertEquals(setOf(2, 3, 4, 5), downloadPickerRangeSelection(2, 5, 20, emptySet()))
+        assertEquals(setOf(2, 3, 4, 5), downloadPickerRangeSelection(5, 2, 20, emptySet()))
+        assertEquals(setOf(4), downloadPickerRangeSelection(4, 4, 20, emptySet()))
+    }
+
+    @Test fun rangeSelectionKeepsLockedAsAnchorsOnly() {
+        // 锁定集（下载中/等待/暂停/已完成）可作起止锚点，但不进选择、不计数；
+        // FAILED 不在锁定集内，区间内可重选。区间是加法：区间外手动勾保留。
+        val locked = setOf(0, 1, 2, 3)
+        val range = downloadPickerRangeSelection(0, 6, 20, locked)
+        assertEquals(setOf(4, 5, 6), range)
+        assertFalse(range.any { it in locked })
+        val manualOutside = setOf(18)
+        assertEquals(setOf(4, 5, 6, 18), downloadPickerNewSelection(manualOutside + range, locked))
+        // 同集连点点在锁定集上：只作锚点，什么都不选。
+        assertEquals(emptySet<Int>(), downloadPickerRangeSelection(1, 1, 20, locked))
+    }
+
+    @Test fun rangeTapArmsThenCompletesAndClearsAnchor() {
+        val locked = setOf(7)
+        val first = downloadPickerRangeTap(null, 5, 20, locked)
+        assertEquals(5, first.nextAnchor)
+        assertEquals(emptySet<Int>(), first.addedIndices)
+        assertFalse(first.rangeComplete)
+        // 反序结束点：5..9，锁定 7 不计入；完成后锚点清空、模式退出由 UI 执行。
+        val second = downloadPickerRangeTap(first.nextAnchor, 9, 20, locked)
+        assertEquals(setOf(5, 6, 8, 9), second.addedIndices)
+        assertEquals(null, second.nextAnchor)
+        assertTrue(second.rangeComplete)
+        // 同集第二点：只选它自己（可选时）。
+        val same = downloadPickerRangeTap(3, 3, 20, locked)
+        assertEquals(setOf(3), same.addedIndices)
+        assertTrue(same.rangeComplete)
+    }
+
+    @Test fun rangeTapRejectsOutOfBounds() {
+        assertEquals(emptySet<Int>(), downloadPickerRangeSelection(-1, 3, 20, emptySet()))
+        assertEquals(emptySet<Int>(), downloadPickerRangeSelection(0, 20, 20, emptySet()))
+        assertEquals(emptySet<Int>(), downloadPickerRangeSelection(0, 1, 0, emptySet()))
+        val bad = downloadPickerRangeTap(null, 20, 20, emptySet())
+        assertEquals(null, bad.nextAnchor)
+        assertFalse(bad.rangeComplete)
+    }
+
     @Test fun pickerExistingStatesPreferNonFailedOnDuplicate() {
         val eps = listOf(HGEpisode(1, "v1", 60, "第 1 集"))
         val tasks = listOf(

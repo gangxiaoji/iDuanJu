@@ -17,10 +17,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -36,8 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +60,7 @@ import app.iduanju.data.VideoDownloadTask
 import app.iduanju.ui.components.GlassBottomSheet
 import app.iduanju.ui.components.GlassToast
 import app.iduanju.ui.components.GlassTextButton
+import app.iduanju.ui.components.EpisodeNames
 import app.iduanju.ui.components.PosterArt
 import app.iduanju.ui.components.dsCard
 import app.iduanju.ui.player.StartLinePlanner
@@ -166,6 +175,55 @@ internal fun downloadPickerNewSelection(
     selected: Set<Int>,
     lockedIndices: Set<Int>,
 ): Set<Int> = selected - lockedIndices
+
+/**
+ * Inclusive selectable range between the two taps of 「区间选」 (boss 09:24):
+ * tap order does not matter (reverse taps auto-swap), tapping the same
+ * episode twice yields just that episode. Locked episodes inside the range
+ * (and locked anchors themselves) are positional only — they are never in
+ * the returned set, so they never create tasks or inflate the count.
+ * FAILED episodes are not locked, hence stay reselectable inside a range.
+ */
+internal fun downloadPickerRangeSelection(
+    startIndex: Int,
+    endIndex: Int,
+    episodeCount: Int,
+    lockedIndices: Set<Int>,
+): Set<Int> {
+    if (episodeCount <= 0) return emptySet()
+    if (startIndex !in 0 until episodeCount || endIndex !in 0 until episodeCount) return emptySet()
+    val lo = minOf(startIndex, endIndex)
+    val hi = maxOf(startIndex, endIndex)
+    return (lo..hi).filter { it !in lockedIndices }.toSet()
+}
+
+/** Outcome of one tap while 「区间选」 is armed: first tap only arms the
+ *  anchor, second tap completes the range (selection to ADD, anchor cleared).
+ *  Tapping the anchor episode itself completes a one-episode range. */
+internal data class DownloadPickerRangeTap(
+    val addedIndices: Set<Int>,
+    val nextAnchor: Int?,
+    val rangeComplete: Boolean,
+)
+
+internal fun downloadPickerRangeTap(
+    anchor: Int?,
+    tappedIndex: Int,
+    episodeCount: Int,
+    lockedIndices: Set<Int>,
+): DownloadPickerRangeTap {
+    if (episodeCount <= 0 || tappedIndex !in 0 until episodeCount) {
+        return DownloadPickerRangeTap(emptySet(), anchor, false)
+    }
+    if (anchor == null || anchor !in 0 until episodeCount) {
+        return DownloadPickerRangeTap(emptySet(), tappedIndex, false)
+    }
+    return DownloadPickerRangeTap(
+        addedIndices = downloadPickerRangeSelection(anchor, tappedIndex, episodeCount, lockedIndices),
+        nextAnchor = null,
+        rangeComplete = true,
+    )
+}
 
 
 /**
@@ -573,7 +631,9 @@ fun DownloadEpisodeSheet(
  * render checked and locked with their state label, so 1/2/3 already
  * downloading no longer look selectable; FAILED rows stay selectable.
  * 「全选」勾全部可选集（锁定集不计入），「全不选」只清手动勾选回 0 集，
- * 两者都不改变已有任务。
+ * 两者都不改变已有任务。「区间选」点起始、再点结束勾整个区间（可加到已有
+ * 手动勾选上，锁定集只作锚点不计入）。列表自 1.1.10 起是播放选集同款多列
+ * 网格（见 PlayerPanels 的 LazyVerticalGrid），锁定/失败/当前集角标区分状态。
  */
 @Composable
 internal fun DownloadEpisodeSheetContent(
@@ -589,6 +649,10 @@ internal fun DownloadEpisodeSheetContent(
     // Screenshot-test seeding only (defaults to the production start-episode
     // rule below): lets renders show the after-「全选」/after-「全不选」states.
     initialSelectedIndices: Set<Int>? = null,
+    // Screenshot-test seeding only: render 区间选 armed (with its anchor)
+    // without driving taps in the rig.
+    initialRangeMode: Boolean = false,
+    initialRangeAnchor: Int? = null,
 ) {
     val c = IdjThemeColors
     val lockedIndices = remember(existingStates) {
@@ -611,7 +675,14 @@ internal fun DownloadEpisodeSheetContent(
         downloadPickerSelectableIndices(eps.size, lockedIndices)
     }
     val allSelectableSelected = selectableIndices.isNotEmpty() && selected.containsAll(selectableIndices)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
+    var rangeMode by remember(sid, eps, startEp, initialRangeMode) {
+        mutableStateOf(initialRangeMode)
+    }
+    var rangeAnchor by remember(sid, eps, startEp, initialRangeAnchor) {
+        mutableStateOf(initialRangeAnchor?.takeIf { it in eps.indices })
+    }
+    val textual = remember(eps) { EpisodeNames.textual(eps) }
+    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = startIndex.coerceAtLeast(0))
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。DASH 双轨与直播不支持下载。",
@@ -630,53 +701,83 @@ internal fun DownloadEpisodeSheetContent(
             // are never added to the new-task count. 「全不选」only clears this
             // manual selection (including the pre-checked start episode); it
             // never cancels or alters existing download tasks.
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 GlassTextButton(
                     "全选",
                     enabled = selectableIndices.isNotEmpty() && !allSelectableSelected,
-                ) { selected = selectableIndices }
+                ) {
+                    rangeMode = false
+                    rangeAnchor = null
+                    selected = selectableIndices
+                }
                 GlassTextButton(
                     "全不选",
                     color = c.secondary,
                     enabled = selected.isNotEmpty(),
-                ) { selected = emptySet() }
+                ) {
+                    rangeMode = false
+                    rangeAnchor = null
+                    selected = emptySet()
+                }
+                GlassTextButton(
+                    "区间选",
+                    color = if (rangeMode) c.accent else c.secondary,
+                    enabled = eps.isNotEmpty(),
+                ) {
+                    rangeMode = !rangeMode
+                    rangeAnchor = null
+                }
+                if (rangeMode) {
+                    Text(
+                        rangeAnchor?.let { "起点第 ${eps[it.coerceIn(eps.indices)].ep} 集，再点结束" }
+                            ?: "点起始的一集",
+                        color = c.secondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
             }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = listState) {
+            // 多列网格，复用播放选集规格（PlayerPanels：数字格 Adaptive 52dp、
+            // 文本格 96dp、间距 8dp）；打开仍定位到当前集（startIndex）。
+            LazyVerticalGrid(
+                if (textual) GridCells.Adaptive(96.dp) else GridCells.Adaptive(52.dp),
+                Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                state = gridState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 itemsIndexed(eps, key = { _, e -> "${e.vid}#${e.ep}" }) { idx, ep ->
                     val epState = existingStates[idx]
                     val isLocked = idx in lockedIndices
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .then(
-                                if (isLocked) Modifier
-                                else Modifier.clickable {
-                                    selected = if (idx in selected) selected - idx else selected + idx
+                    val isChecked = isLocked || idx in selected
+                    DownloadEpisodePickCell(
+                        ep = ep,
+                        textual = textual,
+                        checked = isChecked,
+                        locked = isLocked,
+                        isAnchor = rangeMode && rangeAnchor == idx,
+                        stateLabel = epState?.let { downloadPickerStateLabel(it).replace("失败 · 可重选", "失败·可重选") },
+                        failed = epState == VideoDownloadState.FAILED,
+                        clickableEnabled = rangeMode || !isLocked,
+                        onClick = {
+                            if (rangeMode) {
+                                val tap = downloadPickerRangeTap(rangeAnchor, idx, eps.size, lockedIndices)
+                                if (tap.rangeComplete) {
+                                    // 加法叠加：区间外已手动勾的保留，锁定集不计入。
+                                    selected = (selected + tap.addedIndices) - lockedIndices
+                                    rangeMode = false
                                 }
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = isLocked || idx in selected,
-                            onCheckedChange = if (isLocked) null else { on ->
-                                selected = if (on) selected + idx else selected - idx
-                            },
-                            enabled = !isLocked,
-                        )
-                        Text(
-                            ep.title.ifBlank { "第 ${ep.ep} 集" },
-                            color = if (isLocked) c.secondary else c.text,
-                            fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (epState != null) {
-                            Text(
-                                downloadPickerStateLabel(epState),
-                                color = if (epState == VideoDownloadState.FAILED) c.favorite else c.secondary,
-                                fontSize = 12.sp, maxLines = 1,
-                            )
-                        }
-                    }
+                                rangeAnchor = tap.nextAnchor
+                            } else if (!isLocked) {
+                                selected = if (idx in selected) selected - idx else selected + idx
+                            }
+                        },
+                    )
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -685,6 +786,104 @@ internal fun DownloadEpisodeSheetContent(
                     "下载所选（${selected.size} 集）",
                     enabled = selected.isNotEmpty(),
                 ) { onConfirm(eps.filterIndexed { i, _ -> i in downloadPickerNewSelection(selected, lockedIndices) }) }
+            }
+        }
+    }
+}
+
+/**
+ * One download-picker grid cell (1.1.10 boss 09:25: grid like the playback
+ * picker instead of one episode per row). Number/title centred; checked
+ * shows a corner badge, locked greys out with its state label underneath,
+ * FAILED keeps the accent label so it reads as reselectable, and the
+ * 区间选 anchor gets its own 「起」badge + accent ring.
+ */
+@Composable
+private fun DownloadEpisodePickCell(
+    ep: HGEpisode,
+    textual: Boolean,
+    checked: Boolean,
+    locked: Boolean,
+    isAnchor: Boolean,
+    stateLabel: String?,
+    failed: Boolean,
+    clickableEnabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = IdjThemeColors
+    val shape = RoundedCornerShape(12.dp)
+    val label = EpisodeNames.full(ep)
+    Box(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(shape)
+            .background(if (checked && !locked || isAnchor) c.accentSoft else c.glass)
+            .then(
+                when {
+                    isAnchor -> Modifier.border(2.dp, c.accent, shape)
+                    checked && !locked -> Modifier.border(1.dp, c.accentLine, shape)
+                    failed -> Modifier.border(1.dp, c.favorite, shape)
+                    locked -> Modifier.border(1.dp, c.glassBorder, shape)
+                    else -> Modifier
+                }
+            )
+            .clickable(enabled = clickableEnabled, onClick = onClick)
+            .semantics {
+                selected = checked
+                contentDescription = listOfNotNull(
+                    label,
+                    stateLabel,
+                    if (isAnchor) "区间起点" else null,
+                ).joinToString("，")
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                EpisodeNames.cell(ep, textual),
+                color = when {
+                    locked -> c.secondary
+                    checked || isAnchor -> c.accent
+                    failed -> c.favorite
+                    else -> c.text
+                },
+                fontSize = if (textual) 13.sp else 15.sp,
+                lineHeight = if (textual) 17.sp else 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = if (textual) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = if (textual) 8.dp else 4.dp, vertical = if (stateLabel != null) 2.dp else 6.dp),
+            )
+            if (stateLabel != null) {
+                Text(
+                    stateLabel,
+                    color = if (failed) c.favorite else c.secondary,
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+        }
+        if (checked) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(4.dp).size(14.dp)
+                    .clip(CircleShape)
+                    .background(if (locked) c.secondary else c.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("✓", color = androidx.compose.ui.graphics.Color.White, fontSize = 9.sp, lineHeight = 11.sp)
+            }
+        }
+        if (isAnchor) {
+            Box(
+                Modifier.align(Alignment.TopStart).padding(4.dp).size(14.dp)
+                    .clip(CircleShape)
+                    .background(c.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("起", color = androidx.compose.ui.graphics.Color.White, fontSize = 9.sp, lineHeight = 11.sp)
             }
         }
     }

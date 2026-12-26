@@ -51,6 +51,8 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.category.PosterCell
+import app.iduanju.ui.components.GlassStyle
+import app.iduanju.ui.components.GlassStylePref
 import app.iduanju.ui.components.LayoutMetrics
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.detail.DetailPosterHero
@@ -66,6 +68,7 @@ import app.iduanju.ui.home.HomePageRef
 import app.iduanju.ui.home.HomeScreen
 import app.iduanju.ui.home.HomeAdultAccess
 import app.iduanju.ui.home.HomeSourceSelectorSheetContent
+import app.iduanju.ui.home.ChannelSheetContent
 import app.iduanju.ui.home.LocalHomeHeaderHeight
 import app.iduanju.ui.home.HomeTopEntry
 import app.iduanju.ui.home.PluginEditorialCache
@@ -84,6 +87,8 @@ import app.iduanju.ui.downloads.downloadSeriesKeyForSid
 import app.iduanju.ui.category.BoardScreen
 import app.iduanju.ui.category.CategoryScreen
 import app.iduanju.ui.components.ymDockSurface
+import app.iduanju.ui.components.SheetShape
+import app.iduanju.ui.components.overlaySurface
 import app.iduanju.ui.library.LibraryListScreen
 import app.iduanju.ui.profile.ContentFilterScreen
 import app.iduanju.ui.profile.CrashLogScreen
@@ -1531,6 +1536,71 @@ class FrontendScreenshotTest {
         }
     }
 
+    // 1.1.10 (boss 09:24/09:25): 区间选武装态——点「区间选」后提示点起始，
+    // 选第 9 集（idx 8）作锚点：格子带「起」徽标与 accent 环；网格多列排布，
+    // 锁定集 1-6 灰勾带状态小字、失败集 7 红字可重选，与手动勾选可区分。
+    @Composable
+    private fun downloadPickerRangeScene(armed: Boolean) {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                // armed: anchor on ep9 (idx 8) awaiting the end tap.
+                // done: range idx 6..12 added over a manual outside pick (idx 18),
+                // mode already exited.
+                initialSelectedIndices = if (armed) emptySet() else setOf(18) + (6..12).toSet(),
+                initialRangeMode = armed,
+                initialRangeAnchor = if (armed) 8 else null,
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeStartLight() {
+        capture("download-picker-range-start-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeScene(armed = true)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeStartDark() {
+        capture("download-picker-range-start-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeScene(armed = true)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeDoneLight() {
+        capture("download-picker-range-done-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerRangeScene(armed = false)
+        }
+    }
+
+    @Test
+    fun downloadPickerRangeDoneDark() {
+        capture("download-picker-range-done-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerRangeScene(armed = false)
+        }
+    }
+
     @Test
     fun downloadPickerDeselectAllLight() {
         capture("download-picker-deselectall-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
@@ -1671,6 +1741,77 @@ class FrontendScreenshotTest {
         }
     }
 
+    // --- glass transparency scenes (1.1.10) -----------------------------------
+    // Boss: dragging 通透度 changed nothing on the dock because the dock veil
+    // floor pinned every strength term to a constant. These scenes overlay the
+    // production ymDockSurface dock (DockReplica) on a coloured poster card
+    // whose title slides behind it, at strength 0 and 1 in both themes. The rig
+    // has no backdrop, so the dock takes its non-live fallback fill - this
+    // judges the strength mapping and label readability, never real blur.
+    @Composable
+    private fun glassStrengthScene() {
+        val c = IdjThemeColors
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Box(
+                    Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(c.accent),
+                    contentAlignment = Alignment.TopStart,
+                ) {
+                    Text(
+                        "海报卡片标题",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+                Text(
+                    "这行卡片标题会滑到底栏后面：清澈端应只剩模糊色块，不应看清字",
+                    color = c.text,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 96.dp),
+                )
+            }
+            // Teal strip behind the dock so the non-live fallback alpha shows
+            // against colour (over the plain page bg min/max would both read
+            // white): densest at strength 0, clearly paler/tealer at 1.
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(150.dp)
+                    .background(c.accent),
+            )
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                DockReplica(0)
+            }
+        }
+    }
+
+    private fun captureGlassStrength(name: String, dark: Boolean, strength: Float) {
+        val originalStrength = GlassStylePref.strength
+        val originalStyle = GlassStylePref.style
+        try {
+            GlassStylePref.update(GlassStyle.LIQUID)
+            GlassStylePref.updateStrength(strength)
+            capture(name, dark = dark, bgArgb = if (dark) 0xFF0A0A0C.toInt() else 0xFFF5F5F6.toInt()) {
+                glassStrengthScene()
+            }
+        } finally {
+            GlassStylePref.updateStrength(originalStrength)
+            GlassStylePref.update(originalStyle)
+        }
+    }
+
+    @Test
+    fun glassStrengthMinLight() = captureGlassStrength("home-glass-strength-min-light", dark = false, strength = 0f)
+
+    @Test
+    fun glassStrengthMaxLight() = captureGlassStrength("home-glass-strength-max-light", dark = false, strength = 1f)
+
+    @Test
+    fun glassStrengthMinDark() = captureGlassStrength("home-glass-strength-min-dark", dark = true, strength = 0f)
+
+    @Test
+    fun glassStrengthMaxDark() = captureGlassStrength("home-glass-strength-max-dark", dark = true, strength = 1f)
+
     @Test
     fun homeUpdateBadgeClearedDark() {
         seedShotData()
@@ -1683,5 +1824,149 @@ class FrontendScreenshotTest {
             clearBadgeSnapshot()
         }
     }
+
+    // --- liquid sheet glass + channel adult-filter scenes (1.1.10) ----------
+    // Boss: selector & channel sheets should take the same liquid glass as
+    // the dock, following 通透度, and locked channel management must show no
+    // adult folder/source/counts. GlassBottomSheet is a popup window the rig
+    // cannot capture, so these scenes render the real sheet bodies inside a
+    // replica panel using production overlaySurface(liquidSheet = true) over
+    // a fake poster. The rig has no window blur/behind backdrop: this judges
+    // the alpha mapping, readability and filtering, never real blur/refraction.
+    @Composable
+    private fun sheetGlassReplica(title: String, content: @Composable () -> Unit) {
+        val c = IdjThemeColors
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(c.accent)) {
+                Text(
+                    "背后海报标题不该透清",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(22.dp),
+                )
+                Text(
+                    "第二行海报字也会被面板盖住",
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(start = 22.dp, top = 120.dp),
+                )
+            }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .overlaySurface(SheetShape, liquidSheet = true)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) { content() }
+            }
+        }
+    }
+
+    private fun setAdultGate(unlocked: Boolean) {
+        if (HomeAdultAccess.state.unlocked != unlocked) tapAdultGate(5)
+    }
+
+    private fun captureSelectorGlass(name: String, dark: Boolean, strength: Float) {
+        val originalStrength = GlassStylePref.strength
+        val originalStyle = GlassStylePref.style
+        try {
+            GlassStylePref.update(GlassStyle.LIQUID)
+            GlassStylePref.updateStrength(strength)
+            seedShotData()
+            val entries = selectorShotEntries()
+            capture(name, dark = dark, bgArgb = if (dark) 0xFF0A0A0C.toInt() else 0xFFF5F5F6.toInt()) {
+                sheetGlassReplica("选择分组与片源") {
+                    HomeSourceSelectorSheetContent(
+                        entries = entries, activeKey = "shotplugin", activeFolderId = "shot-folder-duanju",
+                        onDismiss = {}, onSelectSource = {}, onSelectFolder = { _, _ -> }, onEditFolder = {}, onNewFolderWithSource = {}, onRenameSource = {},
+                        onSearchFolder = {}, onToggleFolderLock = {}, onToast = {},
+                    )
+                }
+            }
+        } finally {
+            GlassStylePref.updateStrength(originalStrength)
+            GlassStylePref.update(originalStyle)
+        }
+    }
+
+    @Test
+    fun selectorGlassLight() = captureSelectorGlass("home-selector-glass-light", dark = false, strength = 0.72f)
+
+    @Test
+    fun selectorGlassDark() = captureSelectorGlass("home-selector-glass-dark", dark = true, strength = 0.72f)
+
+    @Test
+    fun selectorGlassMinLight() = captureSelectorGlass("home-selector-glass-min-light", dark = false, strength = 0f)
+
+    @Test
+    fun selectorGlassMaxLight() = captureSelectorGlass("home-selector-glass-max-light", dark = false, strength = 1f)
+
+    private fun captureChannelGlass(name: String, dark: Boolean, strength: Float, unlocked: Boolean) {
+        val originalStrength = GlassStylePref.strength
+        val originalStyle = GlassStylePref.style
+        val originalUnlocked = HomeAdultAccess.state.unlocked
+        try {
+            seedShotData()
+            val ia = IdjApp.instance
+            val suffix = System.nanoTime().toString()
+            val plugin = ia.plugins.plugins.first { it.id == "shotplugin" }
+            val ordinaryKeys = listOf("a", "b", "c").map { "plugin:shotchan-$suffix-$it" }
+            val adultKeys = listOf("a", "b").map { "plugin:shotadult-$suffix-$it" }
+            ia.settings.createFolder(name = "普通分组", sourceKeys = ordinaryKeys, adult = false)
+            ia.settings.createFolder(
+                name = "18+", sourceKeys = adultKeys, adult = true,
+                confirmedSourceKeys = adultKeys,
+            )
+            fun src(key: String, label: String) = HomePageRef(key, label, plugin, HomePageKind.PLUGIN)
+            val ordinary = listOf(
+                src(ordinaryKeys[0], "普通源甲"),
+                src(ordinaryKeys[1], "普通源乙"),
+                src(ordinaryKeys[2], "普通源丙"),
+            )
+            val all = ordinary + listOf(src(adultKeys[0], "隐藏源甲"), src(adultKeys[1], "隐藏源乙"))
+            val visible = if (unlocked) all else ordinary
+            setAdultGate(unlocked)
+            GlassStylePref.update(GlassStyle.LIQUID)
+            GlassStylePref.updateStrength(strength)
+            capture(name, dark = dark, bgArgb = if (dark) 0xFF0A0A0C.toInt() else 0xFFF5F5F6.toInt()) {
+                sheetGlassReplica("频道管理") {
+                    ChannelSheetContent(
+                        allItems = all, visibleItems = visible, currentKey = ordinaryKeys[0],
+                        onDismiss = {}, onPickKey = { _, _ -> },
+                    )
+                }
+            }
+        } finally {
+            setAdultGate(originalUnlocked)
+            GlassStylePref.updateStrength(originalStrength)
+            GlassStylePref.update(originalStyle)
+        }
+    }
+
+    @Test
+    fun channelGlassLockedLight() =
+        captureChannelGlass("home-channel-glass-locked-light", dark = false, strength = 0.72f, unlocked = false)
+
+    @Test
+    fun channelGlassLockedDark() =
+        captureChannelGlass("home-channel-glass-locked-dark", dark = true, strength = 0.72f, unlocked = false)
+
+    @Test
+    fun channelGlassMinLight() =
+        captureChannelGlass("home-channel-glass-min-light", dark = false, strength = 0f, unlocked = false)
+
+    @Test
+    fun channelGlassMaxLight() =
+        captureChannelGlass("home-channel-glass-max-light", dark = false, strength = 1f, unlocked = false)
+
+    @Test
+    fun channelGlassUnlockedLight() =
+        captureChannelGlass("home-channel-glass-unlocked-light", dark = false, strength = 0.72f, unlocked = true)
 
 }
