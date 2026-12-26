@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import app.iduanju.IdjApp
 import app.iduanju.ui.theme.IdjTheme
 import org.junit.Assert.assertFalse
@@ -42,8 +43,8 @@ class ToolLibraryLoadingTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("tool_loading").assertIsDisplayed()
-        composeRule.onNodeWithText("正在读取工具目录…").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_loading").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("正在读取工具目录…").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("安装一个工具插件即可开始").assertDoesNotExist()
     }
 
