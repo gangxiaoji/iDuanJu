@@ -412,6 +412,7 @@ class FrontendScreenshotTest {
         synopsis: String,
         playTitle: String = "继续第 1 集",
         canSwitchSource: Boolean = false,
+        heroFullBleed: Boolean = true,
     ) {
         val d = HGSeriesDetail(
             seriesId = "shot-detail",
@@ -445,7 +446,11 @@ class FrontendScreenshotTest {
                 onSwitchSource = {},
                 onPlay = { _, _ -> },
                 showActions = true,
-                topInset = true,
+                // Full-bleed phone hero returns before the action row (phone
+                // actions live in DetailBody); the non-full-bleed hero draws
+                // the same PrimaryPlayButton + icon row, so these scenes use
+                // it to actually capture the row on screen.
+                topInset = heroFullBleed,
                 horizontalPadding = 20.dp,
             )
             // Body below the hero on the plain page ground: the hero melt must end
@@ -509,6 +514,7 @@ class FrontendScreenshotTest {
                 synopsis = "米珂生得又胖又丑，只是万人迷宋静伊身边不起眼的陪衬。后来米珂绑定系统，靠祛痘变白瘦身，从不起眼的小胖妞活成顶级美人，也不再做受气的那个孩子。",
                 playTitle = "继续第 183 集",
                 canSwitchSource = true,
+                heroFullBleed = false,
             )
         }
     }
@@ -524,6 +530,7 @@ class FrontendScreenshotTest {
                 synopsis = "体育新闻主播沈西柠撞破未婚夫不可告人秘密失望离开，失意之时遇梁行野，第二天仓皇逃离。",
                 playTitle = "开始播放",
                 canSwitchSource = true,
+                heroFullBleed = false,
             )
         }
     }
