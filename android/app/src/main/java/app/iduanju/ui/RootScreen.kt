@@ -850,7 +850,7 @@ private fun SwipeableGlassTabBar(
                         scaleX = dockPressScale
                         scaleY = dockPressScale
                     }
-                    .ymDockSurface(DockPillShape, shadowElevation = 18.dp, opaque = true)
+                    .ymDockSurface(DockPillShape, shadowElevation = 18.dp)
                     .padding(5.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {

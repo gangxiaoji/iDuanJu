@@ -160,7 +160,7 @@ fun Modifier.glassSurface(
 )
 
 /** Tint floor of the tab bar and the rail (pure, so phase-1 guard tests can pin it without Compose). */
-fun dockVeilFor(dark: Boolean): Float = if (dark) 0.86f else 0.90f
+fun dockVeilFor(dark: Boolean): Float = if (dark) 0.94f else 0.95f
 
 @Composable
 fun dockVeil(): Float = dockVeilFor(IdjThemeColors.dark)

@@ -549,8 +549,8 @@ class FrontendScreenshotTest {
     // Boss ruling 10:10/10:11: component crops do not count. Every scene below
     // renders a real screen (or the real selector sheet) inside a full phone
     // frame: replica status strip on top, content in the middle, and for
-    // root-tab pages an opaque dock replica built on the production
-    // ymDockSurface(opaque = true) surface so layering against poster cards
+    // root-tab pages a dock replica built on the production
+    // ymDockSurface surface so layering against poster cards
     // is judged exactly as on device.
 
     @Composable
@@ -560,7 +560,7 @@ class FrontendScreenshotTest {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(
                 Modifier.fillMaxWidth().height(64.dp)
-                    .ymDockSurface(RoundedCornerShape(percent = 50), shadowElevation = 18.dp, opaque = true)
+                    .ymDockSurface(RoundedCornerShape(percent = 50), shadowElevation = 18.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
