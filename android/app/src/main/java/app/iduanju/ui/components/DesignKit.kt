@@ -427,7 +427,23 @@ fun Modifier.ymDockSurface(
     }
     val fill = if (opaque) {
         if (c.dark) Color(0xFF121216) else Color(0xFFFAF9F6)
-    } else if (c.dark) Color(0xE60E0E12) else Color(0xF2FAF9F6)
+    } else if (c.dark) {
+        // Non-live dock (rail / safe mode / no backdrop): follow the transparency
+        // slider in LIQUID mode, anchored at the old 0xE6 fill when strength is 0.72.
+        val alpha = if (GlassStylePref.style == GlassStyle.LIQUID) {
+            glassDockFallbackAlphaFor(true, GlassStylePref.strength)
+        } else {
+            0.902f
+        }
+        Color(0xFF0E0E12).copy(alpha = alpha)
+    } else {
+        val alpha = if (GlassStylePref.style == GlassStyle.LIQUID) {
+            glassDockFallbackAlphaFor(false, GlassStylePref.strength)
+        } else {
+            0.949f
+        }
+        Color(0xFFFAF9F6).copy(alpha = alpha)
+    }
     val rim = if (c.dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
     val shadowCol = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.12f)
     return this

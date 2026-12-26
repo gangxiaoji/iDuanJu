@@ -226,4 +226,44 @@ class HomeAdultAccessStateTest {
         homeGroupId = folderId,
         homeGroupAdult = adult,
     )
+
+    private fun folder(id: String, vararg keys: String, adult: Boolean = false) =
+        HomeFolder(id = id, name = id, sourceKeys = keys.toList(), adult = adult)
+
+    private fun ref(key: String) = HomePageRef(key, key, Any(), HomePageKind.PLUGIN)
+
+    @Test
+    fun lockedAdultClaimedKeysHideOnlyAdultFirstClaimedSources() {
+        val folders = listOf(
+            folder("adult1", "a", "b", adult = true),
+            folder("ordinary", "c", "d"),
+            folder("adult2", "e", adult = true),
+        )
+        assertEquals(setOf("a", "b", "e"), lockedAdultClaimedSourceKeys(folders, adultUnlocked = false))
+        assertEquals(emptySet<String>(), lockedAdultClaimedSourceKeys(folders, adultUnlocked = true))
+        val items = listOf("a", "b", "c", "d", "e", "f").map(::ref)
+        // Ordinary (incl. hidden-on-home managed elsewhere) and ungrouped stay manageable.
+        assertEquals(listOf("c", "d", "f"),
+            visibleManageableHomePages(items, folders, adultUnlocked = false).map { it.key })
+        assertEquals(listOf("a", "b", "c", "d", "e", "f"),
+            visibleManageableHomePages(items, folders, adultUnlocked = true).map { it.key })
+    }
+
+    @Test
+    fun lockedAdultClaimFollowsFirstFolderWinsForDuplicateKeys() {
+        val ordinaryFirst = listOf(
+            folder("ordinary", "x"),
+            folder("adult", "x", "y", adult = true),
+        )
+        assertEquals(setOf("y"), lockedAdultClaimedSourceKeys(ordinaryFirst, adultUnlocked = false))
+
+        val adultFirst = listOf(
+            folder("adult", "x", "y", adult = true),
+            folder("ordinary", "x", "z"),
+        )
+        assertEquals(setOf("x", "y"), lockedAdultClaimedSourceKeys(adultFirst, adultUnlocked = false))
+        val items = listOf("x", "y", "z").map(::ref)
+        assertEquals(listOf("z"),
+            visibleManageableHomePages(items, adultFirst, adultUnlocked = false).map { it.key })
+    }
 }

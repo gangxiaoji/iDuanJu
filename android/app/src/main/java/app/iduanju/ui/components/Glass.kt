@@ -165,6 +165,71 @@ fun dockVeilFor(dark: Boolean): Float = if (dark) 0.94f else 0.95f
 @Composable
 fun dockVeil(): Float = dockVeilFor(IdjThemeColors.dark)
 
+/**
+ * 通透度 (strength 0..1) -> veil mapping, anchored at the designed default 0.72 so the
+ * 1.1.9 default look is unchanged: below 0.72 the surface gets denser, above it clearer,
+ * and even at 1.0 a veil floor remains so labels stay readable and card text behind the
+ * dock stays illegible. Before this, the dock veil (0.94/0.95) was applied as a flat
+ * floor (coerceAtLeast(veil * 0.72) / pinned alpha 0.90) that overwhelmed the strength
+ * term at every slider position, so dragging the transparency slider changed nothing
+ * on the dock. Pure functions, pinned by unit tests without Compose.
+ */
+internal fun glassAnchoredLerp(strength: Float, atZero: Float, atDefault: Float, atOne: Float): Float {
+    val s = strength.coerceIn(0f, 1f)
+    return if (s <= 0.72f) atZero + (atDefault - atZero) * (s / 0.72f)
+    else atDefault + (atOne - atDefault) * ((s - 0.72f) / 0.28f)
+}
+
+/** AGSL tint alpha for [veil]: at 0.72 equals the pre-fix value at every veil. */
+fun glassVeilTintAlphaFor(dark: Boolean, strength: Float, veil: Float): Float {
+    val v = veil.coerceIn(0f, 1f)
+    val base = if (dark) 0.44f else 0.40f
+    val atDefault = maxOf(base * (1f - 0.72f), v * 0.72f).coerceIn(0f, 0.82f)
+    val atZero = maxOf(base, v * 0.88f).coerceIn(atDefault, 0.82f)
+    val atOne = (v * 0.62f).coerceIn(0f, atDefault)
+    return glassAnchoredLerp(strength, atZero, atDefault, atOne)
+}
+
+/** Lower bound for the non-AGSL liquid fill alpha; veil=0 keeps the legacy 0.28 floor. */
+fun glassVeilFloorFor(strength: Float, veil: Float): Float {
+    val v = veil.coerceIn(0f, 1f)
+    if (v <= 0f) return 0.28f
+    return glassAnchoredLerp(strength, minOf(v, 0.97f), minOf(v, 0.90f), v * 0.72f)
+}
+
+/** Fill alpha when the AGSL surface has no backdrop frame yet (or the draw fails). */
+fun glassFallbackAlphaFor(dark: Boolean, strength: Float, veil: Float): Float {
+    val v = veil.coerceIn(0f, 1f)
+    val base = if (dark) 0.62f else 0.74f
+    val atDefault = maxOf(base, v)
+    val atZero = minOf(atDefault * 1.03f, 0.97f)
+    return glassAnchoredLerp(strength, atZero, atDefault, atDefault * 0.72f)
+}
+
+/** Non-live dock fill alpha (rail / safe mode / no backdrop): anchored at the old 0xE6/0xF2 fills. */
+fun glassDockFallbackAlphaFor(dark: Boolean, strength: Float): Float {
+    val atDefault = if (dark) 0.902f else 0.949f
+    return glassAnchoredLerp(strength, minOf(atDefault * 1.02f, 0.97f), atDefault, atDefault * 0.72f)
+}
+
+/**
+ * Bottom-sheet overlay alpha sharing the dock's anchored transparency mapping
+ * ([glassAnchoredLerp] at the 0.72 default):
+ * - LIQUID with platform window blur: anchored at the previous default fill
+ *   (0.93 - 0.20 * 0.72 = 0.786), denser at strength 0 (0.93), clearer at 1
+ *   with a 0.64 veil floor so sheet text stays readable over the blurred page.
+ * - LIQUID without window blur: the page behind is sharp, so the floor is
+ *   higher (0.84 at strength 1, anchored 0.94 at 0.72) — the slider still
+ *   visibly moves, but card text behind the sheet stays illegible.
+ * - FROSTED: the previous constant fills, ignoring [strength].
+ * Pure, pinned by unit tests without Compose.
+ */
+fun glassSheetOverlayAlphaFor(strength: Float, liquid: Boolean, blur: Boolean): Float {
+    if (!liquid) return if (blur) 0.92f else 0.985f
+    return if (blur) glassAnchoredLerp(strength, 0.93f, 0.786f, 0.64f)
+    else glassAnchoredLerp(strength, 0.985f, 0.94f, 0.84f)
+}
+
 /** Unselected tab: stronger than secondary, as pictures move under the glass. */
 @Composable
 fun dockLabel(): Color = IdjThemeColors.text.copy(alpha = 0.76f)

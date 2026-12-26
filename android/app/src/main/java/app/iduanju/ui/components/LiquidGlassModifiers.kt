@@ -668,12 +668,14 @@ fun Modifier.liquidGlass(
         val clipRect = remember { RectF() }
 
         // Blend optional tint + strength veil so labels over imagery remain legible.
-        val veilTintAlpha = ((if (isDark) 0.44f else 0.40f) * (1f - effectiveStrength)).coerceAtLeast(veil * 0.72f)
-        val veilTint = (if (isDark) Color.Black else Color.White).copy(alpha = veilTintAlpha.coerceIn(0f, 0.82f))
+        // Anchored mapping: the dock veil floor must move with the slider, not pin it.
+        val veilTint = (if (isDark) Color.Black else Color.White).copy(
+            alpha = glassVeilTintAlphaFor(isDark, effectiveStrength, veil),
+        )
         val combinedTint = compositeOverlay(veilTint, compositeOverlay(tint, activeOverlay))
 
         // Clean fallback colors if backdrop has not recorded its first frame yet.
-        val fallbackFill = baseColor.copy(alpha = (if (isDark) 0.62f else 0.74f).coerceAtLeast(veil))
+        val fallbackFill = baseColor.copy(alpha = glassFallbackAlphaFor(isDark, effectiveStrength, veil))
         val rimBrush = Brush.verticalGradient(
             listOf(
                 Color.White.copy(alpha = if (isDark) 0.14f else 0.46f),
@@ -788,7 +790,11 @@ fun Modifier.liquidGlass(
         val rimTop = Color.White.copy(alpha = if (isDark) 0.12f else 0.45f)
         val rimBottom = Color.White.copy(alpha = if (isDark) 0.03f else 0.12f)
         val sheer = if (isDark) (0.76f + (0.42f - 0.76f) * effectiveStrength) else (0.84f + (0.56f - 0.84f) * effectiveStrength)
-        val liquidAlpha = (sheer * fallbackAlpha / 0.90f).coerceIn(maxOf(0.28f, veil.coerceAtMost(0.90f)), 0.90f)
+        val liquidAlphaUpper = maxOf(0.90f, veil.coerceIn(0f, 0.97f))
+        val liquidAlpha = (sheer * fallbackAlpha / 0.90f).coerceIn(
+            minOf(glassVeilFloorFor(effectiveStrength, veil), liquidAlphaUpper),
+            liquidAlphaUpper,
+        )
 
         this
             .then(

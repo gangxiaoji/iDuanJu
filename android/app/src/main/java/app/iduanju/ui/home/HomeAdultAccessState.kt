@@ -59,6 +59,44 @@ internal const val LOCKED_ADULT_HOME_PAGE_KEY = "hidden-adult-folder"
 internal fun visibleHomeFolders(folders: List<HomeFolder>, adultUnlocked: Boolean): List<HomeFolder> =
     if (adultUnlocked) folders else folders.filterNot { it.adult }
 
+/**
+ * Source keys effectively claimed by a locked adult folder, in folder order:
+ * the first folder listing a key owns it (same claim rule as
+ * [homeTopBarEntries]), so a key an earlier ordinary folder already claimed
+ * stays ordinary, while a key a locked adult folder claimed first is hidden.
+ * Empty whenever the adult gate is unlocked.
+ */
+internal fun lockedAdultClaimedSourceKeys(
+    folders: List<HomeFolder>,
+    adultUnlocked: Boolean,
+): Set<String> {
+    if (adultUnlocked) return emptySet()
+    val claimed = HashSet<String>()
+    val hidden = HashSet<String>()
+    for (folder in folders) {
+        for (key in folder.sourceKeys) {
+            if (claimed.add(key) && folder.adult) hidden += key
+        }
+    }
+    return hidden
+}
+
+/**
+ * Manageable home pages with locked-adult-claimed sources removed. Ordinary
+ * hidden-on-home sources stay (their 已收起 management is the caller's job);
+ * only the locked adult folder's effective members disappear, name, counts
+ * and search included.
+ */
+internal fun visibleManageableHomePages(
+    allItems: List<HomePageRef>,
+    folders: List<HomeFolder>,
+    adultUnlocked: Boolean,
+): List<HomePageRef> {
+    val hidden = lockedAdultClaimedSourceKeys(folders, adultUnlocked)
+    if (hidden.isEmpty()) return allItems
+    return allItems.filterNot { it.key in hidden }
+}
+
 internal fun adultHomeFolderIds(folders: List<HomeFolder>): Set<String> =
     folders.asSequence().filter { it.adult }.map { it.id }.toSet()
 
