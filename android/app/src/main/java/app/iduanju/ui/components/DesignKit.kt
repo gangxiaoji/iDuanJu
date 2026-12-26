@@ -405,10 +405,12 @@ fun Modifier.ymDockSurface(
 ): Modifier {
     val c = IdjThemeColors
     val effectiveBackdrop = backdrop ?: LocalGlassBackdrop.current
-    // Opaque main dock (1.0.94 boss screenshot): live liquid glass let poster
-    // card text ghost through the labels. The main phone dock must be
-    // near-solid so nothing behind it shows through; other glass surfaces
-    // keep the live path.
+    // Live-glass dock (restored in 1.1.9): the 1.0.94 opaque dock stopped
+    // poster card text ghosting through the labels, but also removed the
+    // visible liquid glass. The main dock now takes the live path again
+    // under the denser dockVeilFor veil, so the blur/refraction stays
+    // visible while text behind it remains illegible. [opaque] remains
+    // available as a near-solid fallback surface.
     val useLiveGlass = !opaque && effectiveBackdrop != null &&
         shape is androidx.compose.foundation.shape.CornerBasedShape &&
         GlassRenderSafety.canUseBackdropBlur

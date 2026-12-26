@@ -549,8 +549,8 @@ class FrontendScreenshotTest {
     // Boss ruling 10:10/10:11: component crops do not count. Every scene below
     // renders a real screen (or the real selector sheet) inside a full phone
     // frame: replica status strip on top, content in the middle, and for
-    // root-tab pages an opaque dock replica built on the production
-    // ymDockSurface(opaque = true) surface so layering against poster cards
+    // root-tab pages a dock replica built on the production
+    // ymDockSurface surface so layering against poster cards
     // is judged exactly as on device.
 
     @Composable
@@ -560,7 +560,7 @@ class FrontendScreenshotTest {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(
                 Modifier.fillMaxWidth().height(64.dp)
-                    .ymDockSurface(RoundedCornerShape(percent = 50), shadowElevation = 18.dp, opaque = true)
+                    .ymDockSurface(RoundedCornerShape(percent = 50), shadowElevation = 18.dp)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1450,6 +1450,98 @@ class FrontendScreenshotTest {
     fun downloadPickerExistingDark() {
         capture("download-picker-existing-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
             downloadPickerExistingScene()
+        }
+    }
+
+    // 1.1.9 (boss 08:14): after tapping 「全选」on the mixed-state picker —
+    // only selectable episodes (FAILED ep7 + undownloaded ep8+) are checked
+    // as new selection; locked eps 1-6 stay checked+greyed with state labels
+    // and are not part of the 下载所选 count.
+    @Composable
+    private fun downloadPickerSelectAllScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                initialSelectedIndices = (6..19).toSet(),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerSelectAllLight() {
+        capture("download-picker-selectall-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerSelectAllScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerSelectAllDark() {
+        capture("download-picker-selectall-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerSelectAllScene()
+        }
+    }
+
+    // 1.1.9: after tapping 「全不选」— manual selection back to 0 集 (confirm
+    // disabled), locked eps 1-6 still render checked+greyed with labels.
+    @Composable
+    private fun downloadPickerDeselectAllScene() {
+        val c = IdjThemeColors
+        Column(Modifier.fillMaxWidth().background(c.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("下载集数", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("完成", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            DownloadEpisodeSheetContent(
+                sid = "shot-existing",
+                eps = (1..20).map { HGEpisode(it, "shot-ex-vid-$it", 60, "第 $it 集") },
+                startEp = 1,
+                preferQuality = "自动",
+                onDismiss = {},
+                onConfirm = {},
+                existingStates = mapOf(
+                    0 to VideoDownloadState.DOWNLOADING,
+                    1 to VideoDownloadState.DOWNLOADING,
+                    2 to VideoDownloadState.DOWNLOADING,
+                    3 to VideoDownloadState.COMPLETED,
+                    4 to VideoDownloadState.QUEUED,
+                    5 to VideoDownloadState.PAUSED,
+                    6 to VideoDownloadState.FAILED,
+                ),
+                initialSelectedIndices = emptySet(),
+            )
+        }
+    }
+
+    @Test
+    fun downloadPickerDeselectAllLight() {
+        capture("download-picker-deselectall-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            downloadPickerDeselectAllScene()
+        }
+    }
+
+    @Test
+    fun downloadPickerDeselectAllDark() {
+        capture("download-picker-deselectall-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            downloadPickerDeselectAllScene()
         }
     }
 
