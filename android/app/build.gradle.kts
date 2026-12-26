@@ -28,8 +28,8 @@ android {
         applicationId = "app.iduanju"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        versionCode = if (independentApp) 221 else 122
-        versionName = if (independentApp) "1.1.11-android" else "1.0.22-android"
+        versionCode = if (independentApp) 222 else 122
+        versionName = if (independentApp) "1.1.12-android" else "1.0.22-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
