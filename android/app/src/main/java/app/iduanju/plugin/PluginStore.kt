@@ -227,6 +227,18 @@ class PluginStore(private val ctx: Context,
         return rec!!
     }
 
+    /**
+     * Bytes of the stored .idjplugin bundle for an installed plugin, validated
+     * through the same parser the importer uses. Only bundle.idjplugin is read:
+     * runtime storage.json / cookies.json (login state) in the same directory
+     * are never included, so the exported file re-imports exactly as installed.
+     */
+    fun exportBundleBytes(installed: Installed): ByteArray {
+        val file = File(root, "${installed.id}/bundle.idjplugin")
+        if (!file.isFile) throw PluginException("E_INSTALL", "插件包文件不存在，无法导出「${installed.name}」")
+        return validatedExportBytes(installed.id, file.readBytes())
+    }
+
     fun remove(id: String) {
         synchronized(live) { live.remove(id)?.inst?.close() }
         danmakuCaps.remove(id)
@@ -700,6 +712,53 @@ class PluginStore(private val ctx: Context,
                 val original = originalByUrl[currentSubscription.url]
                 val replacement = refreshedByUrl[currentSubscription.url]
                 if (original === currentSubscription && replacement != null) replacement else currentSubscription
+            }
+        }
+
+        /**
+         * Validates bytes as an importable .idjplugin for [id] and returns them
+         * unchanged. PluginBundle.parse applies manifest rules and the declared
+         * integrity hash, so an exported file passes install() as-is.
+         */
+        internal fun validatedExportBytes(id: String, bytes: ByteArray): ByteArray {
+            val bundle = PluginBundle.parse(bytes.toString(Charsets.UTF_8))
+            if (bundle.manifest.id != id) {
+                throw PluginException("E_INSTALL", "插件包与插件 ID 不匹配，未导出")
+            }
+            return bytes
+        }
+
+        /** Suggested SAF file name for an exported plugin: name + id + version, filesystem-safe. */
+        fun exportFileName(name: String, id: String, version: String): String {
+            fun clean(raw: String): String = raw
+                .replace(Regex("[\\/:*?\"<>|\u0000-\u001F]"), "_")
+                .trim().trim('.', ' ')
+            val base = listOf(clean(name), clean(id), clean(version))
+                .filter { it.isNotEmpty() }
+                .joinToString("-")
+                .ifEmpty { "plugin" }
+            return "$base.idjplugin"
+        }
+
+        /**
+         * Installed plugins belonging to [sub]: listed in the subscription's
+         * current entries, or installed from it (origin "订阅：<url>"). Adult
+         * plugins follow the same visibility rule as the installed list.
+         * Locally imported plugins that no subscription lists are never
+         * included here; they export via single/batch export instead.
+         */
+        internal fun installedForSubscription(
+            sub: PluginSubscription,
+            installed: List<Installed>,
+            adultUnlocked: Boolean,
+        ): List<Installed> {
+            val entryIds = sub.plugins
+                .filter { it.adult != true || adultUnlocked }
+                .map { it.id }
+                .toSet()
+            val origin = "\u8ba2\u9605\uff1a" + sub.url
+            return installed.filter {
+                (!it.adult || adultUnlocked) && (it.id in entryIds || it.origin == origin)
             }
         }
 
