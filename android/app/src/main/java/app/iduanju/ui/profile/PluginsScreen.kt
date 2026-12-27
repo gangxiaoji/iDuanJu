@@ -216,6 +216,52 @@ fun PluginsScreen(onBack: () -> Unit) {
         }
     }
 
+    // Installed-plugin export: capture the stored bundle bytes first, then let
+    // the system document picker choose a visible destination (never app-private
+    // storage). Only the .idjplugin bundle is written — no storage or login state.
+    val pendingExportPlugin = remember { arrayOfNulls<PluginStore.Installed>(1) }
+    val pendingExportBytes = remember { arrayOfNulls<ByteArray>(1) }
+    val pluginExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val plugin = pendingExportPlugin[0]
+        val bytes = pendingExportBytes[0]
+        pendingExportPlugin[0] = null
+        pendingExportBytes[0] = null
+        if (uri != null && plugin != null && bytes != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            ?: error("无法写入目标文件")
+                    }
+                    "已导出「${plugin.name}」${plugin.version}（${maxOf(1, bytes.size / 1024)} KB）"
+                }.onSuccess { report(it, null) }.onFailure { e ->
+                    report(null, if (e is PluginException) e.friendly else "导出失败：${e.message ?: "未知错误"}")
+                }
+            }
+        }
+    }
+
+    fun startPluginExport(plugin: PluginStore.Installed) {
+        scope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { store.exportBundleBytes(plugin) }
+                pendingExportPlugin[0] = plugin
+                pendingExportBytes[0] = bytes
+                pluginExportLauncher.launch(PluginStore.exportFileName(plugin.name, plugin.id, plugin.version))
+            } catch (e: PluginException) {
+                pendingExportPlugin[0] = null
+                pendingExportBytes[0] = null
+                report(null, e.friendly)
+            } catch (e: Exception) {
+                pendingExportPlugin[0] = null
+                pendingExportBytes[0] = null
+                report(null, "导出失败：${e.message ?: "未知错误"}")
+            }
+        }
+    }
+
     val installed = store.plugins.filter { !it.adult || adult }
     val hiddenAdultCount = store.plugins.size - installed.size
     val installedById = installed.associateBy { it.id }
@@ -404,6 +450,7 @@ fun PluginsScreen(onBack: () -> Unit) {
                     onOpenLogs = { id, name -> viewingLogPlugin = id to name },
                     onOpenDomains = { id, name -> managingDomainsPlugin = id to name },
                     onRemove = { key, name -> removing = key to name },
+                    onExportPlugin = { startPluginExport(it) },
                     report = ::report,
                     runTask = ::run,
                     describePasted = ::describe,
@@ -621,6 +668,7 @@ private fun PluginsMainList(
     onOpenLogs: (String, String) -> Unit,
     onOpenDomains: (String, String) -> Unit,
     onRemove: (String, String) -> Unit,
+    onExportPlugin: (PluginStore.Installed) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
     describePasted: suspend (PluginStore.Pasted) -> String,
@@ -722,6 +770,7 @@ private fun PluginsMainList(
                 onOpenLogs = onOpenLogs,
                 onOpenDomains = onOpenDomains,
                 onRemove = onRemove,
+                onExportPlugin = onExportPlugin,
                 report = report,
                 runTask = runTask,
                 describePasted = describePasted,
@@ -783,6 +832,7 @@ private fun LazyListScope.channelWorkbenchItems(
     onOpenLogs: (String, String) -> Unit,
     onOpenDomains: (String, String) -> Unit,
     onRemove: (String, String) -> Unit,
+    onExportPlugin: (PluginStore.Installed) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
     describePasted: suspend (PluginStore.Pasted) -> String,
@@ -936,6 +986,7 @@ private fun LazyListScope.channelWorkbenchItems(
                                         })
                                     }
                                 }
+                                add("导出插件包" to { onExportPlugin(p) })
                                 val domLabel = if (p.extraDomains.isNotEmpty()) "域名权限（+${p.extraDomains.size}）" else "域名权限"
                                 add(domLabel to { onOpenDomains(p.id, p.name) })
                                 add("查看运行日志" to { onOpenLogs(p.id, p.name) })
