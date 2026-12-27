@@ -740,6 +740,28 @@ class PluginStore(private val ctx: Context,
             return "$base.idjplugin"
         }
 
+        /**
+         * Installed plugins belonging to [sub]: listed in the subscription's
+         * current entries, or installed from it (origin "订阅：<url>"). Adult
+         * plugins follow the same visibility rule as the installed list.
+         * Locally imported plugins that no subscription lists are never
+         * included here; they export via single/batch export instead.
+         */
+        internal fun installedForSubscription(
+            sub: PluginSubscription,
+            installed: List<Installed>,
+            adultUnlocked: Boolean,
+        ): List<Installed> {
+            val entryIds = sub.plugins
+                .filter { it.adult != true || adultUnlocked }
+                .map { it.id }
+                .toSet()
+            val origin = "\u8ba2\u9605\uff1a" + sub.url
+            return installed.filter {
+                (!it.adult || adultUnlocked) && (it.id in entryIds || it.origin == origin)
+            }
+        }
+
         fun isPlayableVideoType(type: String): Boolean = type == "video" || type == "shortdrama" || type == "live"
         fun isVodType(type: String): Boolean = type == "video" || type == "shortdrama"
         private val KNOWN_OPTIONAL_EXPORTS = listOf(

@@ -100,6 +100,7 @@ internal fun SubscriptionDetailContent(
     onStateChange: (String) -> Unit,
     runTask: (suspend () -> String) -> Unit,
     describePasted: suspend (PluginStore.Pasted) -> String,
+    onExportSubscription: (PluginSubscription) -> Unit = {},
 ) {
     val c = IdjThemeColors
     val subVisiblePlugins = sub.plugins.filter { it.adult != true || adult }
@@ -148,6 +149,13 @@ internal fun SubscriptionDetailContent(
                     if (subUpdatableCount > 0) MiniBadge("可更新 $subUpdatableCount", c.accentWarm, c.warmSoft)
                     if (subVisibleCms.isNotEmpty()) MiniBadge("${subVisibleCms.size} 采集站", c.secondary, c.glass)
                 }
+                PillButton(
+                    title = if (subInstalledCount > 0) "导出已安装插件（$subInstalledCount）" else "导出已安装插件",
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.Outlined.Download,
+                    small = true,
+                    height = 36.dp,
+                ) { onExportSubscription(sub) }
                 if (actionableFiltered.isNotEmpty()) {
                     PillButton(
                         title = "安装 / 更新当前筛选（${actionableFiltered.size}）",
@@ -486,6 +494,7 @@ internal fun SubscriptionSummaryCard(
     updatableCount: Int,
     showCmsCount: Boolean,
     onClick: () -> Unit,
+    onExportSub: (() -> Unit)? = null,
 ) {
     val c = IdjThemeColors
     val errText = sub.error?.takeIf { it.isNotBlank() }
@@ -510,6 +519,17 @@ internal fun SubscriptionSummaryCard(
                 if (showCmsCount) MiniBadge("${sub.cms.size} 采集站", c.secondary, c.glass)
             }
         }
+        if (onExportSub != null) {
+            Box(
+                Modifier.padding(end = 8.dp).clip(CircleShape)
+                    .background(if (installedCount > 0) c.accentSoft else c.glass)
+                    .clickable { onExportSub() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("导出已装", color = if (installedCount > 0) c.accent else c.tertiary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = c.secondary, modifier = Modifier.size(20.dp))
     }
 }
@@ -521,6 +541,7 @@ internal fun FloatingBatchBar(
     filteredIds: List<String>,
     onBatchEnable: (Boolean) -> Unit,
     onRequestBatchDelete: () -> Unit,
+    onBatchExport: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = IdjThemeColors
@@ -539,6 +560,7 @@ internal fun FloatingBatchBar(
             }
             BatchPill("启用", if (count > 0) c.ok else c.tertiary, if (count > 0) c.okSoft else c.glass, enabled = count > 0) { onBatchEnable(true) }
             BatchPill("停用", if (count > 0) c.text else c.tertiary, c.glass, enabled = count > 0) { onBatchEnable(false) }
+            BatchPill("导出", if (count > 0) c.accent else c.tertiary, if (count > 0) c.accentSoft else c.glass, enabled = count > 0, onClick = onBatchExport)
             BatchPill("卸载", if (count > 0) c.danger else c.tertiary, if (count > 0) c.dangerSoft else c.glass, enabled = count > 0, onClick = onRequestBatchDelete)
         }
     }

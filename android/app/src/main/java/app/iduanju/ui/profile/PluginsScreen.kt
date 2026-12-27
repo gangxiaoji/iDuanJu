@@ -262,6 +262,70 @@ fun PluginsScreen(onBack: () -> Unit) {
         }
     }
 
+    // Batch / by-subscription export: the user picks a folder and each plugin
+    // lands there as its own standalone .idjplugin (same bundle-only rule as
+    // single export), so every file re-imports on its own.
+    val pendingFolderExport = remember { arrayOfNulls<List<PluginStore.Installed>>(1) }
+    val pendingFolderExportLabel = remember { arrayOfNulls<String>(1) }
+    val pluginFolderExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val targets = pendingFolderExport[0].orEmpty()
+        val label = pendingFolderExportLabel[0].orEmpty()
+        pendingFolderExport[0] = null
+        pendingFolderExportLabel[0] = null
+        if (uri != null && targets.isNotEmpty()) {
+            scope.launch {
+                var ok = 0
+                var failed = 0
+                var firstError: String? = null
+                withContext(Dispatchers.IO) {
+                    val parentUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(
+                        uri, android.provider.DocumentsContract.getTreeDocumentId(uri),
+                    )
+                    for (plugin in targets) {
+                        runCatching {
+                            val bytes = store.exportBundleBytes(plugin)
+                            val docUri = android.provider.DocumentsContract.createDocument(
+                                ctx.contentResolver, parentUri, "application/octet-stream",
+                                PluginStore.exportFileName(plugin.name, plugin.id, plugin.version),
+                            ) ?: error("无法在所选文件夹创建文件")
+                            ctx.contentResolver.openOutputStream(docUri)?.use { it.write(bytes) }
+                                ?: error("无法写入目标文件")
+                        }.onSuccess { ok++ }.onFailure { e ->
+                            failed++
+                            if (firstError == null) firstError = e.message
+                        }
+                    }
+                }
+                if (ok > 0) {
+                    report(
+                        (if (label.isNotEmpty()) "已导出「$label」的 $ok 个已安装插件" else "已导出 $ok 个插件") +
+                            "到所选文件夹" + if (failed > 0) "，失败 $failed 个" else "",
+                        null,
+                    )
+                } else {
+                    report(null, "导出失败：${firstError ?: "未知错误"}")
+                }
+            }
+        }
+    }
+
+    fun startExportPluginsToFolder(
+        targets: List<PluginStore.Installed>,
+        emptyHint: String,
+        label: String = "",
+    ) {
+        val distinct = targets.distinctBy { it.id }
+        if (distinct.isEmpty()) {
+            report(null, emptyHint)
+            return
+        }
+        pendingFolderExport[0] = distinct
+        pendingFolderExportLabel[0] = label
+        pluginFolderExportLauncher.launch(null)
+    }
+
     val installed = store.plugins.filter { !it.adult || adult }
     val hiddenAdultCount = store.plugins.size - installed.size
     val installedById = installed.associateBy { it.id }
@@ -386,6 +450,13 @@ fun PluginsScreen(onBack: () -> Unit) {
                     onTypeChange = { subDetailType = it },
                     selectedState = subDetailState,
                     onStateChange = { subDetailState = it },
+                    onExportSubscription = { sub ->
+                        startExportPluginsToFolder(
+                            PluginStore.installedForSubscription(sub, installed, adult),
+                            "「${sub.name.ifEmpty { sub.url }}」下没有已安装插件",
+                            sub.name.ifEmpty { sub.url },
+                        )
+                    },
                     runTask = ::run,
                     describePasted = ::describe,
                 )
@@ -451,6 +522,13 @@ fun PluginsScreen(onBack: () -> Unit) {
                     onOpenDomains = { id, name -> managingDomainsPlugin = id to name },
                     onRemove = { key, name -> removing = key to name },
                     onExportPlugin = { startPluginExport(it) },
+                    onExportSubscription = { sub ->
+                        startExportPluginsToFolder(
+                            PluginStore.installedForSubscription(sub, installed, adult),
+                            "「${sub.name.ifEmpty { sub.url }}」下没有已安装插件",
+                            sub.name.ifEmpty { sub.url },
+                        )
+                    },
                     report = ::report,
                     runTask = ::run,
                     describePasted = ::describe,
@@ -468,6 +546,12 @@ fun PluginsScreen(onBack: () -> Unit) {
                 report(if (on) "已批量启用 $n 个插件" else "已批量停用 $n 个插件", null)
             },
             onRequestBatchDelete = { confirmBatchDelete = true },
+            onBatchExport = {
+                startExportPluginsToFolder(
+                    installed.filter { it.id in selectedIds },
+                    "请先勾选要导出的插件",
+                )
+            },
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 14.dp, vertical = 14.dp),
         )
 
@@ -669,6 +753,7 @@ private fun PluginsMainList(
     onOpenDomains: (String, String) -> Unit,
     onRemove: (String, String) -> Unit,
     onExportPlugin: (PluginStore.Installed) -> Unit,
+    onExportSubscription: (PluginSubscription) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
     describePasted: suspend (PluginStore.Pasted) -> String,
@@ -789,6 +874,7 @@ private fun PluginsMainList(
                 onSubListFilterChange = onSubListFilterChange,
                 onOpenSubDetail = onOpenSubDetail,
                 onOpenDialog = onOpenDialog,
+                onExportSubscription = onExportSubscription,
                 report = report,
                 runTask = runTask,
             )
@@ -1104,6 +1190,7 @@ private fun LazyListScope.subscriptionListItems(
     onSubListFilterChange: (String) -> Unit,
     onOpenSubDetail: (PluginSubscription, Int) -> Unit,
     onOpenDialog: (String) -> Unit,
+    onExportSubscription: (PluginSubscription) -> Unit,
     report: (String?, String?) -> Unit,
     runTask: (suspend () -> String) -> Unit,
 ) {
@@ -1210,6 +1297,7 @@ private fun LazyListScope.subscriptionListItems(
                 updatableCount = updInSub,
                 showCmsCount = enableCMS && s.cms.isNotEmpty(),
                 onClick = { onOpenSubDetail(s, updInSub) },
+                onExportSub = { onExportSubscription(s) },
             )
         }
     }

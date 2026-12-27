@@ -1,6 +1,7 @@
 package app.iduanju.plugin
 
 import app.iduanju.core.plugin.PluginException
+import app.iduanju.core.plugin.PluginSubscription
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -78,5 +79,59 @@ class PluginExportTest {
         } catch (_: PluginException) {
             // expected: the import parser rejects it
         }
+    }
+
+    private fun inst(
+        id: String,
+        adult: Boolean = false,
+        origin: String = "file",
+        enabled: Boolean = true,
+    ) = PluginStore.Installed(
+        id = id, name = id, type = "video", adult = adult,
+        version = "1.0.0", enabled = enabled, origin = origin,
+    )
+
+    private fun entry(id: String, adult: Boolean? = null) = PluginSubscription.Entry(
+        id = id, name = id, manifest = "https://example.com/$id.idjplugin",
+        type = "video", adult = adult, version = "1.0.0", description = null,
+    )
+
+    @Test
+    fun installedForSubscriptionIncludesListedAndOriginPluginsOnly() {
+        val url = "https://example.com/subscription.json"
+        val sub = PluginSubscription(
+            url = url, name = "示例订阅",
+            plugins = listOf(entry("com.example.a"), entry("com.example.b")),
+        )
+        val listed = inst("com.example.a")
+        val disabledListed = inst("com.example.b", enabled = false)
+        val originOnly = inst("com.example.c", origin = "订阅：$url")
+        val local = inst("com.example.local")
+        val otherSubOrigin = inst("com.example.d", origin = "订阅：https://example.com/other.json")
+        val got = PluginStore.installedForSubscription(
+            sub, listOf(listed, disabledListed, originOnly, local, otherSubOrigin),
+            adultUnlocked = false,
+        ).map { it.id }
+        assertEquals(listOf("com.example.a", "com.example.b", "com.example.c"), got)
+    }
+
+    @Test
+    fun installedForSubscriptionRespectsAdultVisibility() {
+        val url = "https://example.com/s.json"
+        val sub = PluginSubscription(
+            url = url, name = "S",
+            plugins = listOf(entry("com.example.adult", adult = true), entry("com.example.ok")),
+        )
+        val adultInst = inst("com.example.adult", adult = true, origin = "订阅：$url")
+        val okInst = inst("com.example.ok")
+        val all = listOf(adultInst, okInst)
+        assertEquals(
+            listOf("com.example.ok"),
+            PluginStore.installedForSubscription(sub, all, adultUnlocked = false).map { it.id },
+        )
+        assertEquals(
+            listOf("com.example.adult", "com.example.ok"),
+            PluginStore.installedForSubscription(sub, all, adultUnlocked = true).map { it.id },
+        )
     }
 }
