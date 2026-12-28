@@ -262,12 +262,12 @@ class FrontendScreenshotTest {
      * assertion so a timeout names the underlying cause instead of a bare
      * "no frame".
      */
-    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, swipeStepFraction: Float = 0.035f, heroDragFraction: Float = 0f, groupDragFraction: Float = 0f, content: @Composable () -> Unit) {
+    private fun capture(name: String, dark: Boolean, bgArgb: Int, dockTab: Int = -1, scrollUpSwipes: Int = 0, swipeStepFraction: Float = 0.035f, heroDragFraction: Float = 0f, groupDragFraction: Float = 0f, widthDp: Int = 411, heightDp: Int = 891, content: @Composable () -> Unit) {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = dark) {
                 CompositionLocalProvider(
-                    LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    LocalLayoutMetrics provides LayoutMetrics(widthDp = widthDp, heightDp = heightDp, smallestWidthDp = widthDp),
                 ) {
                     val c = IdjThemeColors
                     Column(Modifier.fillMaxSize().background(c.bg)) {
@@ -458,7 +458,7 @@ class FrontendScreenshotTest {
                 showActions = true,
                 // Full-bleed phone hero returns before the action row (phone
                 // actions live in DetailBody); the non-full-bleed hero draws
-                // the same PrimaryPlayButton + icon row, so these scenes use
+                // the same two-row play pill + icon row, so these scenes use
                 // it to actually capture the row on screen.
                 topInset = heroFullBleed,
                 horizontalPadding = 20.dp,
@@ -511,8 +511,10 @@ class FrontendScreenshotTest {
     }
 
     // Boss 2026-12-26 (A2280233): with all four icon buttons present the
-    // primary pill was starved and 开始播放 ellipsized to 开…; long label
-    // with switch-source present must stay fully visible (light + dark).
+    // primary pill was starved and 开始播放 ellipsized to 开…; the
+    // 2026-12-28 two-row layout (A2460420, chase button squeezed it again to
+    // …) puts the pill on its own full-width row, so long labels and
+    // switch-source present must stay fully visible (light + dark).
     @Test
     fun detailPlayButtonLongTitleLight() {
         capture("detail-play-long-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
@@ -522,6 +524,43 @@ class FrontendScreenshotTest {
                 title = "丑小鸭与万人迷",
                 rating = 9.0, ratingCount = "20984", hotText = "4372 万热度", favoriteCount = 643_000,
                 synopsis = "米珂生得又胖又丑，只是万人迷宋静伊身边不起眼的陪衬。后来米珂绑定系统，靠祛痘变白瘦身，从不起眼的小胖妞活成顶级美人，也不再做受气的那个孩子。",
+                playTitle = "继续第 183 集",
+                canSwitchSource = true,
+                heroFullBleed = false,
+            )
+        }
+    }
+
+    // Narrow-width proof for the two-row layout (boss 2026-12-28 A2460420):
+    // at 320dp the full-width play pill must still show its whole label in
+    // both themes, with all five icon actions on the row below.
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp")
+    fun detailPlayButtonNarrowLight() {
+        capture("detail-play-narrow-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), widthDp = 320, heightDp = 640) {
+            detailScene(
+                dark = false,
+                poster = pinkPoster(),
+                title = "丑小鸭与万人迷",
+                rating = 9.0, ratingCount = "20984", hotText = "4372 万热度", favoriteCount = 643_000,
+                synopsis = "米珂生得又胖又丑，只是万人迷宋静伊身边不起眼的陪衬。后来米珂绑定系统，靠祛痘变白瘦身，从不起眼的小胖妞活成顶级美人，也不再做受气的那个孩子。",
+                playTitle = "继续播放 12:34",
+                canSwitchSource = true,
+                heroFullBleed = false,
+            )
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp")
+    fun detailPlayButtonNarrowDark() {
+        capture("detail-play-narrow-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt(), widthDp = 320, heightDp = 640) {
+            detailScene(
+                dark = true,
+                poster = earthPoster(),
+                title = "我合成了全世界啊第4季",
+                rating = 9.4, ratingCount = "13017", hotText = "6850 万热度", favoriteCount = 857_000,
+                synopsis = "程乞接受绯红歌姬的邀请观看完演唱会后前往出发，经历生地球进行对“高等人”的打击，经过“艰难”的战斗后“勉为其难”的接受了全王的战争赔款。",
                 playTitle = "继续第 183 集",
                 canSwitchSource = true,
                 heroFullBleed = false,
@@ -2458,13 +2497,39 @@ class FrontendScreenshotTest {
         val s2 = "shot-chase-fail"
         store.enable(
             sid = s1, title = "长安夜话第二季", cover = pinkPoster(), seasonNumber = 2,
-            knownEpisodes = 80, knownSeasonSids = setOf(s1, "shot-chase-s1"), now = now - 86_400_000L,
+            knownEpisodes = 80, knownSeasonSids = setOf(s1, "shot-chase-s1"), sourceLabel = "wabi红果", now = now - 86_400_000L,
         )
         store.applyEpisodeCheck(s1, s1, 83, now - 7_200_000L)
         store.applySeasonCheck(s1, "shot-chase-s3", 3, "长安夜话第三季", earthPoster(), now - 3_600_000L)
+        // 疑似很多时第一条正在追仍须在列表上方可见：候选子行挂在 s1 正下方（老板 2026-12-28 改版）。
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand4"), entrySid = s1,
+                candidateSid = "shot-chase-cand4", candidateTitle = "长安夜话第四季", candidateCover = bluePoster(),
+                candidateSeason = 4, candidateEpisodes = 32, sourceLabel = "多多红果",
+                kind = "season", detectedAt = now - 3_500_000L,
+            )
+        )
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand5"), entrySid = s1,
+                candidateSid = "shot-chase-cand5", candidateTitle = "长安夜话第五季", candidateCover = earthPoster(),
+                candidateSeason = 5, candidateEpisodes = 6, sourceLabel = "黄果",
+                kind = "season", detectedAt = now - 3_400_000L,
+            )
+        )
+        // 同一候选来源（多多红果）同基名第6季：与第4季合并为一条子行，季集写全（第4季32集 · 第6季3集）。
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand6"), entrySid = s1,
+                candidateSid = "shot-chase-cand6", candidateTitle = "长安夜话第六季", candidateCover = pinkPoster(),
+                candidateSeason = 6, candidateEpisodes = 3, sourceLabel = "多多红果",
+                kind = "season", detectedAt = now - 3_300_000L,
+            )
+        )
         store.enable(
             sid = s2, title = "雾都回声", cover = redPoster(), seasonNumber = 1,
-            knownEpisodes = 40, knownSeasonSids = setOf(s2), now = now - 172_800_000L,
+            knownEpisodes = 40, knownSeasonSids = setOf(s2), sourceLabel = "wabi红果", now = now - 172_800_000L,
         )
         store.recordSuccess(s2, now - 21_600_000L)
         store.recordFailure(s2, "详情加载超时", now - 21_000_000L)
@@ -2472,12 +2537,17 @@ class FrontendScreenshotTest {
             ChaseSuggestion(
                 id = ChaseLogic.suggestionId(s2, "shot-chase-cand"), entrySid = s2,
                 candidateSid = "shot-chase-cand", candidateTitle = "雾都回声第二季", candidateCover = bluePoster(),
-                candidateSeason = 2, candidateEpisodes = 24, sourceLabel = "示例源",
+                candidateSeason = 2, candidateEpisodes = 24, sourceLabel = "多多红果",
                 kind = "season", detectedAt = now - 21_540_000L,
             )
         )
+        // 同源同基名另一季条目：与 s1 在正在追列表合并为一行（最新第3季 · 已知104集），基线各自保留。
+        store.enable(
+            sid = "shot-chase-s3", title = "长安夜话第三季", cover = earthPoster(), seasonNumber = 3,
+            knownEpisodes = 24, knownSeasonSids = setOf("shot-chase-s3", s1), sourceLabel = "wabi红果", now = now - 3_000_000L,
+        )
         store.touchLastCheck(now - 21_000_000L)
-        return listOf(s1, s2)
+        return listOf(s1, s2, "shot-chase-s3")
     }
 
     private fun clearShotChase(sids: List<String>) {

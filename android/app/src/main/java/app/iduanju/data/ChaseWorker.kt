@@ -77,7 +77,7 @@ object ChaseChecker {
                     if (detail.isLive) throw IllegalStateException("直播不支持追剧检测")
                     if (detail.episodes.isEmpty()) throw IllegalStateException("暂时拿不到集数")
                     store.recordSuccess(entrySid, now)
-                    store.refreshMeta(entrySid, detail.title, detail.cover)
+                    store.refreshMeta(entrySid, detail.title, detail.cover, detail.source)
                     val currentEps = if (detail.lines.size > 1) detail.episodes.size else maxOf(detail.totalEps, detail.episodes.size)
                     store.applyEpisodeCheck(entrySid, entrySid, currentEps, now)?.let { newUpdates += it }
                     // 同源新季：relatedSeries 里冒出更高季号就是事实。

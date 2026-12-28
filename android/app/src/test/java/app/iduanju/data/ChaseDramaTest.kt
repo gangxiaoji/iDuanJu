@@ -30,7 +30,7 @@ class ChaseDramaTest {
 
     private fun enable(sid: String = "111", title: String = "长安夜话第二季", eps: Int = 80) = store.enable(
         sid = sid, title = title, cover = "", seasonNumber = 2, knownEpisodes = eps,
-        knownSeasonSids = setOf(sid, "110"), now = 1_000L,
+        knownSeasonSids = setOf(sid, "110"), sourceLabel = "wabi红果", now = 1_000L,
     )
 
     @Test
@@ -193,6 +193,54 @@ class ChaseDramaTest {
     }
 
     @Test
+    fun displayGroupsMergeSameSourceSameBaseOnly() {
+        enable() // 111 第二季，来源 wabi红果（helper）
+        store.enable(
+            sid = "333", title = "长安夜话第三季", cover = "", seasonNumber = 3, knownEpisodes = 24,
+            knownSeasonSids = setOf("333", "111"), sourceLabel = "wabi红果", now = 1_500L,
+        )
+        store.enable(
+            sid = "999", title = "长安夜话第二季", cover = "", seasonNumber = 2, knownEpisodes = 10,
+            knownSeasonSids = setOf("999"), sourceLabel = "多多红果", now = 1_800L,
+        )
+        val groups = ChaseLogic.displayGroups(store.entries.toList()) { it.sourceLabel }
+        // 不同源不合并；同源同基名两季合并一行，保留顺序（最新条目在前）。
+        assertEquals(2, groups.size)
+        assertEquals(listOf("999"), groups[0].map { it.sid })
+        assertEquals(setOf("111", "333"), groups[1].map { it.sid }.toSet())
+        val rep = ChaseLogic.representativeEntry(groups[1])
+        assertEquals("333", rep.sid)
+        assertEquals("最新第3季 · 已知 104 集 · 共2季", ChaseLogic.mergedEntryMeta(groups[1]))
+        // 无来源名不合并，避免误并不同源。
+        val noSrc = ChaseLogic.displayGroups(store.entries.toList()) { "" }
+        assertEquals(3, noSrc.size)
+    }
+
+    @Test
+    fun mergeSuggestionsSameSourceSameBaseOneRow() {
+        enable()
+        fun sugg(sid: String, title: String, season: Int, eps: Int, src: String, at: Long) = ChaseSuggestion(
+            id = ChaseLogic.suggestionId("111", sid), entrySid = "111", candidateSid = sid,
+            candidateTitle = title, candidateCover = "", candidateSeason = season,
+            candidateEpisodes = eps, sourceLabel = src, kind = "season", detectedAt = at,
+        )
+        val list = listOf(
+            sugg("c4", "长安夜话第四季", 4, 32, "多多红果", 2_000L),
+            sugg("c5", "长安夜话第五季", 5, 6, "黄果", 2_100L),
+            sugg("c6", "长安夜话第六季", 6, 3, "多多红果", 2_200L),
+            sugg("o2", "别的剧第二季", 2, 9, "多多红果", 2_300L),
+        )
+        val groups = ChaseLogic.mergeSuggestionsForDisplay(list)
+        // 多多红果同基名第4+6季合并一条、黄果单独一条、别的剧单独一条。
+        assertEquals(3, groups.size)
+        assertEquals(2, groups[0].size)
+        assertEquals("第4季32集 · 第6季3集", ChaseLogic.suggestionStatsText(groups[0]))
+        assertEquals("c6", ChaseLogic.representativeSuggestion(groups[0]).candidateSid)
+        assertEquals(1, groups[1].size)
+        assertEquals(1, groups[2].size)
+    }
+
+    @Test
     fun stateSurvivesReload() {
         enable()
         store.applyEpisodeCheck("111", "111", 82, 2_000L)
@@ -200,6 +248,8 @@ class ChaseDramaTest {
         val reloaded = ChaseStore(app)
         assertEquals(1, reloaded.entries.size)
         assertEquals(82, reloaded.entryForSid("111")!!.knownEpisodes)
+        // 正在追来源名随条目持久化（疑似子行要显示 wabi红果 → 候选源）。
+        assertEquals("wabi红果", reloaded.entryForSid("111")!!.sourceLabel)
         assertEquals(1, reloaded.updates.size)
         assertEquals(9_000L, reloaded.lastCheckAt)
     }

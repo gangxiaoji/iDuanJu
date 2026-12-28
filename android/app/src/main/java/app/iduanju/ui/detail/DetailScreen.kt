@@ -745,16 +745,27 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             enter = Motion.riseEnter(reduceMotion),
             exit = Motion.riseExit(reduceMotion),
         ) {
-            Row(
-                Modifier.fillMaxWidth().ymDockSurface(RoundedCornerShape(32.dp), shadowElevation = 18.dp, backdrop = detailBackdrop).padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PrimaryPlayButton(playTitle, resumeFraction, true, Modifier.weight(1f), height = 46.dp) { play(activeSid, startEp) }
-                d?.let { Heart(activeSid, it, 46.dp, floating = true) }
-                d?.let { ChaseButton(activeSid, it, 46.dp, floating = true, origin = activeHomeFolderOrigin) }
-                DownloadButton(46.dp, floating = true) { openDownloads() }
-                if (canSwitchSource) SwitchSourceButton(46.dp, floating = true) { switchSourceOpen = true }
+            d?.let { dd ->
+                DetailActionButtons(
+                    sid = activeSid,
+                    d = dd,
+                    playTitle = playTitle,
+                    resumeFraction = resumeFraction,
+                    playEnabled = true,
+                    showPlay = true,
+                    canSwitchSource = canSwitchSource,
+                    onSwitchSource = { switchSourceOpen = true },
+                    onDownload = openDownloads,
+                    onPlay = { play(activeSid, startEp) },
+                    chaseOrigin = activeHomeFolderOrigin,
+                    modifier = Modifier.fillMaxWidth().ymDockSurface(RoundedCornerShape(32.dp), shadowElevation = 18.dp, backdrop = detailBackdrop).padding(8.dp),
+                    playHeight = 46.dp,
+                    iconSize = 42.dp,
+                    rowGap = 8.dp,
+                    showLabels = false,
+                    includeShare = false,
+                    floating = true,
+                )
             }
         }
     }
@@ -890,9 +901,10 @@ private fun PrimaryPlayButton(
     // Phase 2: primary action joins the phase-1 unified teal tokens in both themes.
     val bg = c.accent
     val fg = c.onAccent
-    // Long labels (继续第 183 集 / 继续播放 mm:ss) step down a notch so the full
-    // text fits beside the icon buttons instead of ellipsizing (boss
-    // 2026-12-26: 开始播放 showed as 开… at phone width).
+    // Long labels (继续第 183 集 / 继续播放 mm:ss) step down a notch as extra
+    // headroom; the two-row DetailActionButtons layout gives the pill the full
+    // width, so the text no longer ellipsizes beside the icon buttons (boss
+    // 2026-12-26 开始播放只剩一字、2026-12-28 追剧钮加入后又挤成省略号).
     val titleSize = when {
         title.length <= 4 -> 15.5.sp
         title.length <= 7 -> 14.5.sp
@@ -920,6 +932,78 @@ private fun PrimaryPlayButton(
             ) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(resumeFraction.coerceIn(0.06f, 1f)).background(barColor))
             }
+        }
+    }
+}
+
+
+/** 详情页主操作区两排版式（老板 2026-12-28 真机截图 A2460420：播放钮与五个图标同排被挤成省略号，
+ * 此前 2026-12-26 也出现过 开始播放 只剩一个字）：播放主按钮单独占满一整行、文案完整显示；
+ * 收藏/追剧/换源/分享/下载图标按钮另排一行均分并带小字标签，触控区达标。
+ * [showPlay] 为假时（富内容块自带播放入口）只显示图标行；[includeShare]=false 供悬浮播放条复用（原悬浮条无分享）。 */
+@Composable
+private fun DetailActionButtons(
+    sid: String,
+    d: HGSeriesDetail,
+    playTitle: String,
+    resumeFraction: Float,
+    playEnabled: Boolean,
+    showPlay: Boolean,
+    canSwitchSource: Boolean,
+    onSwitchSource: () -> Unit,
+    onDownload: () -> Unit,
+    onPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+    chaseOrigin: HomeFolderPlaybackOrigin? = null,
+    playHeight: Dp = 50.dp,
+    iconSize: Dp = 44.dp,
+    rowGap: Dp = 10.dp,
+    showLabels: Boolean = true,
+    includeShare: Boolean = true,
+    floating: Boolean = false,
+) {
+    Column(
+        modifier,
+        verticalArrangement = Arrangement.spacedBy(rowGap),
+    ) {
+        if (showPlay) {
+            PrimaryPlayButton(playTitle, resumeFraction, playEnabled, Modifier.fillMaxWidth(), height = playHeight) { onPlay() }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            DetailActionItem("收藏", showLabels, Modifier.weight(1f)) { Heart(sid, d, iconSize, floating = floating) }
+            DetailActionItem("追剧", showLabels, Modifier.weight(1f)) { ChaseButton(sid, d, iconSize, floating = floating, origin = chaseOrigin) }
+            if (canSwitchSource) {
+                DetailActionItem("换源", showLabels, Modifier.weight(1f)) { SwitchSourceButton(iconSize, floating = floating) { onSwitchSource() } }
+            }
+            if (includeShare) {
+                DetailActionItem("分享", showLabels, Modifier.weight(1f)) { ShareButton(d.title, iconSize) }
+            }
+            DetailActionItem("下载", showLabels, Modifier.weight(1f)) { DownloadButton(iconSize, floating = floating) { onDownload() } }
+        }
+    }
+}
+
+/** 图标钮 + 小字标签：标签只作可见提示，钮本身的点击与无障碍标签（收藏/追剧……）不变。 */
+@Composable
+private fun DetailActionItem(
+    label: String,
+    showLabel: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val c = IdjThemeColors
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        content()
+        if (showLabel) {
+            Text(label, color = c.secondary, fontSize = 11.sp, maxLines = 1)
         }
     }
 }
@@ -1284,20 +1368,20 @@ internal fun DetailPosterHero(
                 if (d != null) InlineStatsRow(d)
             }
             if (showActions && d != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
-                        PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
-                    }
-                    Heart(sid, d, 44.dp)
-                    ChaseButton(sid, d, 44.dp)
-                    if (canSwitchSource) SwitchSourceButton(44.dp) { onSwitchSource() }
-                    ShareButton(d.title, 44.dp)
-                    DownloadButton(44.dp) { onDownload() }
-                }
+                DetailActionButtons(
+                    sid = sid,
+                    d = d,
+                    playTitle = playTitle,
+                    resumeFraction = resumeFraction,
+                    playEnabled = eps.isNotEmpty(),
+                    showPlay = d.blocks.isEmpty() && d.nestedItems.isEmpty(),
+                    canSwitchSource = canSwitchSource,
+                    onSwitchSource = onSwitchSource,
+                    onDownload = onDownload,
+                    onPlay = { onPlay(sid, startEp) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).padding(top = 7.dp),
+                    playHeight = 48.dp,
+                )
             }
         }
     }
@@ -1592,6 +1676,7 @@ private fun ChaseButton(sid: String, d: HGSeriesDetail, size: Dp, floating: Bool
                         knownSeasonSids = d.relatedSeries.map { it.seriesId }.filter { it.isNotBlank() }.toSet(),
                         homeGroupId = resolvedOrigin?.folderId.orEmpty(),
                         homeGroupAdult = resolvedOrigin?.adult == true,
+                        sourceLabel = d.source,
                     )
                     app.iduanju.data.ChaseScheduler.enqueueImmediate(ctx)
                     GlassToast.show("已开启追剧，有更新会提醒你")
@@ -1802,20 +1887,21 @@ private fun TabletPortraitHero(
                     }
                 }
 
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (d.blocks.isEmpty() && d.nestedItems.isEmpty()) {
-                        PrimaryPlayButton(playTitle, resumeFraction, d.episodes.isNotEmpty(), Modifier.weight(1f), height = 50.dp) { onPlay(sid, startEp) }
-                    }
-                    Heart(sid, d, 50.dp)
-                    ChaseButton(sid, d, 50.dp)
-                    if (canSwitchSource) SwitchSourceButton(50.dp, onClick = onSwitchSource)
-                    ShareButton(d.title, 50.dp)
-                    DownloadButton(50.dp) { onDownload() }
-                }
+                DetailActionButtons(
+                    sid = sid,
+                    d = d,
+                    playTitle = playTitle,
+                    resumeFraction = resumeFraction,
+                    playEnabled = d.episodes.isNotEmpty(),
+                    showPlay = d.blocks.isEmpty() && d.nestedItems.isEmpty(),
+                    canSwitchSource = canSwitchSource,
+                    onSwitchSource = onSwitchSource,
+                    onDownload = onDownload,
+                    onPlay = { onPlay(sid, startEp) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    playHeight = 50.dp,
+                    iconSize = 48.dp,
+                )
             }
         }
     }
@@ -1971,20 +2057,20 @@ private fun DetailBody(
         Intro(d.desc)
     }
     if (showActions) {
-        Row(
-            Modifier.padding(horizontal = 20.dp).padding(top = 14.dp).onGloballyPositioned { onActions(it.boundsInRoot().bottom) },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore) {
-                PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
-            }
-            Heart(sid, d, 44.dp)
-            ChaseButton(sid, d, 44.dp)
-            if (canSwitchSource) SwitchSourceButton(44.dp, onClick = onSwitchSource)
-            ShareButton(d.title, 44.dp)
-            DownloadButton(44.dp) { onDownload() }
-        }
+        DetailActionButtons(
+            sid = sid,
+            d = d,
+            playTitle = playTitle,
+            resumeFraction = resumeFraction,
+            playEnabled = eps.isNotEmpty(),
+            showPlay = d.blocks.isEmpty() && d.nestedItems.isEmpty() && !d.nestedHasMore,
+            canSwitchSource = canSwitchSource,
+            onSwitchSource = onSwitchSource,
+            onDownload = onDownload,
+            onPlay = { onPlay(sid, startEp) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 14.dp).onGloballyPositioned { onActions(it.boundsInRoot().bottom) },
+            playHeight = 50.dp,
+        )
     }
 
     downloadEntry()
