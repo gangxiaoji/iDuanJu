@@ -2518,6 +2518,15 @@ class FrontendScreenshotTest {
                 kind = "season", detectedAt = now - 3_400_000L,
             )
         )
+        // 同一候选来源（多多红果）同基名第6季：与第4季合并为一条子行，季集写全（第4季32集 · 第6季3集）。
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand6"), entrySid = s1,
+                candidateSid = "shot-chase-cand6", candidateTitle = "长安夜话第六季", candidateCover = pinkPoster(),
+                candidateSeason = 6, candidateEpisodes = 3, sourceLabel = "多多红果",
+                kind = "season", detectedAt = now - 3_300_000L,
+            )
+        )
         store.enable(
             sid = s2, title = "雾都回声", cover = redPoster(), seasonNumber = 1,
             knownEpisodes = 40, knownSeasonSids = setOf(s2), sourceLabel = "wabi红果", now = now - 172_800_000L,
@@ -2532,8 +2541,13 @@ class FrontendScreenshotTest {
                 kind = "season", detectedAt = now - 21_540_000L,
             )
         )
+        // 同源同基名另一季条目：与 s1 在正在追列表合并为一行（最新第3季 · 已知104集），基线各自保留。
+        store.enable(
+            sid = "shot-chase-s3", title = "长安夜话第三季", cover = earthPoster(), seasonNumber = 3,
+            knownEpisodes = 24, knownSeasonSids = setOf("shot-chase-s3", s1), sourceLabel = "wabi红果", now = now - 3_000_000L,
+        )
         store.touchLastCheck(now - 21_000_000L)
-        return listOf(s1, s2)
+        return listOf(s1, s2, "shot-chase-s3")
     }
 
     private fun clearShotChase(sids: List<String>) {

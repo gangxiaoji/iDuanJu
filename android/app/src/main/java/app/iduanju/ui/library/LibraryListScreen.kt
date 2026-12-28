@@ -459,13 +459,26 @@ private fun ChaseListContent(top: androidx.compose.ui.unit.Dp, checking: Boolean
             item(key = "chase-list-head") {
                 Text("正在追（${visibleEntries.size}）", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
-            items(visibleEntries, key = { "entry-" + it.sid }) { e ->
-                val latest = visibleUpdates.firstOrNull { it.entrySid == e.sid }
-                val subs = visibleSuggestions.filter { it.entrySid == e.sid }
+            // 展示合并（仅显示层）：同源同基名多季只显示一行合并项，紧凑显示最新已知季与集数统计；
+            // 组内每季条目/基线不变，点行进代表（最新季）条目详情。成人条目已在 visibleEntries 过滤掉。
+            items(app.iduanju.data.ChaseLogic.displayGroups(visibleEntries) { chaseEntrySourceLabel(it) },
+                key = { "entry-group-" + app.iduanju.data.ChaseLogic.representativeEntry(it).sid }) { group ->
+                val rep = app.iduanju.data.ChaseLogic.representativeEntry(group)
+                val groupSids = group.map { it.sid }.toSet()
+                val latest = visibleUpdates.firstOrNull { it.entrySid in groupSids }
+                val subs = visibleSuggestions.filter { it.entrySid in groupSids }
+                val failed = group.firstOrNull { it.consecutiveFailures > 0 }
+                val failureText = failed?.let {
+                    if (it.sid == rep.sid) "上次检测失败：${it.lastError}" else "有条目上次检测失败：${it.lastError}"
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChaseEntryRow(e, latest?.message) { onOpenDetail(e.sid) }
-                    subs.forEach { sub ->
-                        ChaseSuggestionSubRow(sub, chaseEntrySourceLabel(e))
+                    ChaseEntryRow(
+                        rep, latest?.message,
+                        metaText = if (group.size > 1) app.iduanju.data.ChaseLogic.mergedEntryMeta(group) else null,
+                        failureText = failureText,
+                    ) { onOpenDetail(rep.sid) }
+                    app.iduanju.data.ChaseLogic.mergeSuggestionsForDisplay(subs).forEach { subGroup ->
+                        ChaseSuggestionSubRow(subGroup, chaseEntrySourceLabel(rep))
                     }
                 }
             }
@@ -499,16 +512,18 @@ private fun chaseEntrySourceLabel(e: app.iduanju.data.ChaseEntry): String =
  * 以及绑定追剧 / 不是这部两个小按钮。点绑定才绑定（沿用 bindSuggestion 语义并顺带新季更新），点不是这部即忽略消失。
  */
 @Composable
-private fun ChaseSuggestionSubRow(s: app.iduanju.data.ChaseSuggestion, entrySource: String) {
+private fun ChaseSuggestionSubRow(group: List<app.iduanju.data.ChaseSuggestion>, entrySource: String) {
     val c = IdjThemeColors
     val store = IdjApp.instance.chase
+    // 同一候选来源同基名多季已合并为一条子行：代表取最高季，季集统计写全；绑定/忽略只作用代表候选这一条。
+    val s = app.iduanju.data.ChaseLogic.representativeSuggestion(group)
     val kindLabel = if (s.kind == "season") "疑似新季" else "疑似同剧"
+    val stats = app.iduanju.data.ChaseLogic.suggestionStatsText(group)
     val meta = buildList {
         if (entrySource.isNotBlank() && s.sourceLabel.isNotBlank()) add("$entrySource → ${s.sourceLabel}")
         else if (s.sourceLabel.isNotBlank()) add(s.sourceLabel)
         else if (entrySource.isNotBlank()) add(entrySource)
-        if (s.candidateSeason > 0) add("$kindLabel · 第${s.candidateSeason}季")
-        if (s.candidateEpisodes > 0) add("共${s.candidateEpisodes}集")
+        if (stats.isNotBlank()) add("$kindLabel · $stats") else add(kindLabel)
     }.joinToString(" · ")
     Row(
         Modifier.fillMaxWidth().padding(start = 26.dp).dsCard(SettingsListTokens.cardCorner)
@@ -555,7 +570,10 @@ private fun ChaseUpdateRow(u: app.iduanju.data.ChaseUpdate, onOpen: () -> Unit) 
 }
 
 @Composable
-private fun ChaseEntryRow(e: app.iduanju.data.ChaseEntry, latestUpdate: String?, onOpen: () -> Unit) {
+private fun ChaseEntryRow(
+    e: app.iduanju.data.ChaseEntry, latestUpdate: String?, metaText: String? = null, failureText: String? = null,
+    onOpen: () -> Unit,
+) {
     val c = IdjThemeColors
     val store = IdjApp.instance.chase
     Row(
@@ -567,9 +585,10 @@ private fun ChaseEntryRow(e: app.iduanju.data.ChaseEntry, latestUpdate: String?,
         ChaseCover(e.cover, e.sid)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(e.title, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("第${e.seasonNumber}季 · 已知 ${e.knownEpisodes} 集", color = c.secondary, fontSize = 12.sp)
+            Text(metaText ?: "第${e.seasonNumber}季 · 已知 ${e.knownEpisodes} 集", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when {
                 latestUpdate != null -> Text(latestUpdate, color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                failureText != null -> Text(failureText, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 e.consecutiveFailures > 0 -> Text("上次检测失败：${e.lastError}", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 e.lastCheckedAt > 0 -> Text("上次检测 ${chaseTimeLabel(e.lastCheckedAt)}", color = c.secondary, fontSize = 12.sp)
             }
