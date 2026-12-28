@@ -104,6 +104,13 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
         }
     }
 
+    // 追剧角标：成人文件夹锁定时其条目不计数、不露出（与历史同口径）。
+    val chaseAdultIds = ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+    val chaseAdultKeys = ia.settings.homeFolders.filter { it.adult }.flatMap { it.confirmedSourceKeys }.toSet()
+    val chaseVisible by remember { derivedStateOf { ia.chase.visibleEntries(chaseAdultIds, chaseAdultKeys, ia.cms.adultUnlocked) } }
+    val chaseTotal = chaseVisible.size
+    val chaseUnread by remember { derivedStateOf { ia.chase.unreadCount(chaseAdultIds, chaseAdultKeys, ia.cms.adultUnlocked) } }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null || backupBusy) return@rememberLauncherForActivityResult
         backupBusy = true
@@ -199,6 +206,13 @@ fun ProfileScreen(onOpenDetail: (String) -> Unit = {}) {
     val libraryGroupBlock: @Composable () -> Unit = {
         GroupItem {
             LinkRow("观看历史", ProfileIcons.history, trailing = historyItems.size.takeIf { it > 0 }?.toString()) { go("library/history") }
+            RowDivider()
+            LinkRow(
+                "追剧", ProfileIcons.chase,
+                trailing = chaseUnread.takeIf { it > 0 }?.let { "$it 部有更新" }
+                    ?: chaseTotal.takeIf { it > 0 }?.let { "$it 部" },
+                sub = if (chaseUnread > 0) "$chaseUnread 部剧有更新，点开看新增集数" else null,
+            ) { go("library/chase") }
             RowDivider()
             LinkRow("剧星榜", ProfileIcons.star) { go("actorRank") }
             RowDivider()

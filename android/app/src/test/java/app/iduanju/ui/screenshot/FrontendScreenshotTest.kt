@@ -86,6 +86,8 @@ import app.iduanju.core.hongguo.HGRankSub
 import app.iduanju.data.HomeFolder
 import app.iduanju.plugin.PluginStore
 import app.iduanju.data.DownloadParallelPrefs
+import app.iduanju.data.ChaseLogic
+import app.iduanju.data.ChaseSuggestion
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
@@ -2446,5 +2448,72 @@ class FrontendScreenshotTest {
     @Test
     fun channelGlassUnlockedLight() =
         captureChannelGlass("home-channel-glass-unlocked-light", dark = false, strength = 0.72f, unlocked = true)
+
+    // --- chase-drama scenes (档2追剧推荐版) ------------------------------------
+
+    private fun seedShotChase(): List<String> {
+        val store = IdjApp.instance.chase
+        val now = System.currentTimeMillis()
+        val s1 = "shot-chase-main"
+        val s2 = "shot-chase-fail"
+        store.enable(
+            sid = s1, title = "长安夜话第二季", cover = pinkPoster(), seasonNumber = 2,
+            knownEpisodes = 80, knownSeasonSids = setOf(s1, "shot-chase-s1"), now = now - 86_400_000L,
+        )
+        store.applyEpisodeCheck(s1, s1, 83, now - 7_200_000L)
+        store.applySeasonCheck(s1, "shot-chase-s3", 3, "长安夜话第三季", earthPoster(), now - 3_600_000L)
+        store.enable(
+            sid = s2, title = "雾都回声", cover = redPoster(), seasonNumber = 1,
+            knownEpisodes = 40, knownSeasonSids = setOf(s2), now = now - 172_800_000L,
+        )
+        store.recordSuccess(s2, now - 21_600_000L)
+        store.recordFailure(s2, "详情加载超时", now - 21_000_000L)
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s2, "shot-chase-cand"), entrySid = s2,
+                candidateSid = "shot-chase-cand", candidateTitle = "雾都回声第二季", candidateCover = bluePoster(),
+                candidateSeason = 2, candidateEpisodes = 24, sourceLabel = "示例源",
+                kind = "season", detectedAt = now - 21_540_000L,
+            )
+        )
+        store.touchLastCheck(now - 21_000_000L)
+        return listOf(s1, s2)
+    }
+
+    private fun clearShotChase(sids: List<String>) {
+        val store = IdjApp.instance.chase
+        sids.forEach { store.disable(it) }
+    }
+
+    @Test
+    fun chaseListLight() {
+        val sids = seedShotChase()
+        try {
+            capture("chase-list-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+                LibraryListScreen(kind = "chase", onBack = {}, onOpenDetail = {})
+            }
+        } finally {
+            clearShotChase(sids)
+        }
+    }
+
+    @Test
+    fun chaseListDark() {
+        val sids = seedShotChase()
+        try {
+            capture("chase-list-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                LibraryListScreen(kind = "chase", onBack = {}, onOpenDetail = {})
+            }
+        } finally {
+            clearShotChase(sids)
+        }
+    }
+
+    @Test
+    fun chaseEmptyDark() {
+        capture("chase-empty-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+            LibraryListScreen(kind = "chase", onBack = {}, onOpenDetail = {})
+        }
+    }
 
 }

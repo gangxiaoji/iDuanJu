@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.*
@@ -201,6 +202,7 @@ internal fun TextAction(text: String, enabled: Boolean = true, onClick: () -> Un
 
 internal object ProfileIcons {
     val history = Icons.Outlined.History
+    val chase = Icons.Filled.PlaylistAddCheck
     val star = Icons.Outlined.StarOutline
     val heart = Icons.Outlined.FavoriteBorder
     val telegram = Icons.Outlined.Send

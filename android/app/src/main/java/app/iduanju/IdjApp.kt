@@ -5,6 +5,7 @@ import app.iduanju.core.hongguo.HGPlayerDevice
 import app.iduanju.core.hongguo.HongguoClient
 import app.iduanju.data.LibraryStore
 import app.iduanju.data.SettingsStore
+import app.iduanju.data.ChaseStore
 
 class IdjApp : Application(), coil.ImageLoaderFactory {
     lateinit var settings: SettingsStore
@@ -17,6 +18,8 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
     lateinit var hgWebAccount: app.iduanju.data.HongguoWebAccount
         private set
     lateinit var library: LibraryStore
+        private set
+    lateinit var chase: ChaseStore
         private set
     lateinit var cms: app.iduanju.data.CMSStore
     lateinit var tvbox: app.iduanju.tvbox.TVBoxStore
@@ -82,6 +85,7 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         hgWebAccount = app.iduanju.data.HongguoWebAccount(this)
         app.iduanju.core.hls.HLSAdFilter.enabled = getSharedPreferences("idj", MODE_PRIVATE).getBoolean("stv.hls.adstrip", true)
         library = LibraryStore(this)
+        chase = ChaseStore(this)
         // Repair stock history rows misattributed by older builds before any playback
         // write rewrites them: resolve each row to its unique confirmed owning folder.
         // Locked at startup, so adult partitions stay unloaded here; ordinary rows
