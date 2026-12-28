@@ -519,12 +519,13 @@ private fun ChaseSuggestionSubRow(group: List<app.iduanju.data.ChaseSuggestion>,
     val s = app.iduanju.data.ChaseLogic.representativeSuggestion(group)
     val kindLabel = if (s.kind == "season") "疑似新季" else "疑似同剧"
     val stats = app.iduanju.data.ChaseLogic.suggestionStatsText(group)
-    val meta = buildList {
-        if (entrySource.isNotBlank() && s.sourceLabel.isNotBlank()) add("$entrySource → ${s.sourceLabel}")
-        else if (s.sourceLabel.isNotBlank()) add(s.sourceLabel)
-        else if (entrySource.isNotBlank()) add(entrySource)
-        if (stats.isNotBlank()) add("$kindLabel · $stats") else add(kindLabel)
-    }.joinToString(" · ")
+    // 来源与季集统计分两行：合并子行一次写全多季集数时不能被右侧按钮挤成省略号。
+    val sourceMeta = when {
+        entrySource.isNotBlank() && s.sourceLabel.isNotBlank() -> "$entrySource → ${s.sourceLabel}"
+        s.sourceLabel.isNotBlank() -> s.sourceLabel
+        else -> entrySource
+    }
+    val statsMeta = if (stats.isNotBlank()) "$kindLabel · $stats" else kindLabel
     Row(
         Modifier.fillMaxWidth().padding(start = 26.dp).dsCard(SettingsListTokens.cardCorner)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -536,9 +537,10 @@ private fun ChaseSuggestionSubRow(group: List<app.iduanju.data.ChaseSuggestion>,
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(s.candidateTitle, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (meta.isNotBlank()) {
-                Text(meta, color = c.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sourceMeta.isNotBlank()) {
+                Text(sourceMeta, color = c.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Text(statsMeta, color = c.secondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End) {
             GlassTextButton("绑定追剧", color = c.accent) {
