@@ -28,8 +28,8 @@ android {
         applicationId = "app.iduanju"
         minSdk = MIN_SDK_VERSION
         targetSdk = 35
-        versionCode = if (independentApp) 224 else 122
-        versionName = if (independentApp) "1.1.14-android" else "1.0.22-android"
+        versionCode = if (independentApp) 225 else 122
+        versionName = if (independentApp) "1.1.15-android" else "1.0.22-android"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Chaquopy requires an explicit ABI list (each one costs about 17 MB): ARM by default, emulators with
         // -Pidj.abis=arm64-v8a,armeabi-v7a,x86_64. Without Python every ABI of the native dependencies is packaged.
@@ -183,6 +183,8 @@ dependencies {
     // Haze (Apache-2.0): backdrop blur for sticky bars/sheets
     implementation("dev.chrisbanes.haze:haze:1.5.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // 追剧后台检测：WorkManager 约 6 小时周期任务（清单自动合并初始化器，无额外权限）
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("wang.harlon.quickjs:wrapper-android:3.2.3")
     if (withTdlib) {
         // Prebuilt official TDLib 1.8.71 Android AAR (libtdjni.so compiled with ANDROID_PLATFORM=android-21, 16KB aligned, BSL-1.0).

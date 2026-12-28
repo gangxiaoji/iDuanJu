@@ -1,5 +1,6 @@
 package app.iduanju.ui.detail
 
+import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -92,6 +95,11 @@ import app.iduanju.ui.home.progressForHomeFolder
 import app.iduanju.ui.home.visibleHomeProgressForSource
 import app.iduanju.ui.home.playbackOriginForHistoryWrite
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import app.iduanju.ui.Routes
 import app.iduanju.ui.player.PlayerSources
 import app.iduanju.ui.theme.IdjThemeColors
@@ -354,6 +362,10 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
     val resumeEp = resume?.let { r -> eps.firstOrNull { it.ep == r.episodeNumber } ?: eps.getOrNull(r.episodeIndex) }
     val startEp = (if (live && resume != null) eps.getOrNull(app.iduanju.core.tvbox.LiveKey(resume.episodeNumber, resume.episodeGroup, resume.episodeTitle).find(eps))?.ep else resumeEp?.ep ?: resume?.episodeNumber)
         ?: eps.firstOrNull()?.ep ?: 1
+    // 追剧：看完新集（或打开新季详情）自动消更新角标。
+    LaunchedEffect(activeSid, resume?.episodeNumber) {
+        if (!live) ia.chase.clearWatched(activeSid, resume?.episodeNumber ?: 0)
+    }
     // 本剧任务（观众口径：同源同剧名合并、跨季/跨 vid 也算同一部剧），锁定成人文件夹不可见。
     val detailVisibleDownloads = app.iduanju.ui.downloads.visibleDownloadTasks(
         downloadTasks, ia.cms.adultUnlocked,
@@ -740,6 +752,7 @@ fun DetailScreen(seriesId: String, onBack: () -> Unit, onOpenSeries: (String) ->
             ) {
                 PrimaryPlayButton(playTitle, resumeFraction, true, Modifier.weight(1f), height = 46.dp) { play(activeSid, startEp) }
                 d?.let { Heart(activeSid, it, 46.dp, floating = true) }
+                d?.let { ChaseButton(activeSid, it, 46.dp, floating = true, origin = activeHomeFolderOrigin) }
                 DownloadButton(46.dp, floating = true) { openDownloads() }
                 if (canSwitchSource) SwitchSourceButton(46.dp, floating = true) { switchSourceOpen = true }
             }
@@ -1280,6 +1293,7 @@ internal fun DetailPosterHero(
                         PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
                     }
                     Heart(sid, d, 44.dp)
+                    ChaseButton(sid, d, 44.dp)
                     if (canSwitchSource) SwitchSourceButton(44.dp) { onSwitchSource() }
                     ShareButton(d.title, 44.dp)
                     DownloadButton(44.dp) { onDownload() }
@@ -1531,6 +1545,75 @@ private fun Heart(sid: String, d: HGSeriesDetail, size: Dp, floating: Boolean = 
 }
 
 
+/** 追剧开关：紧邻收藏按钮。开启时记下当前集数基线与同源各季 sid，之后由启动检测与 WorkManager 轮询新集/新季。 */
+@Composable
+private fun ChaseButton(sid: String, d: HGSeriesDetail, size: Dp, floating: Boolean = false, origin: HomeFolderPlaybackOrigin? = null) {
+    val c = IdjThemeColors
+    val ia = IdjApp.instance
+    val haptics = rememberHaptics()
+    val ctx = LocalContext.current
+    val chasing = ia.chase.isChasing(sid)
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        ia.chase.setNotificationAsked()
+        if (!granted) GlassToast.show("通知未开启，追剧更新只在App内提醒")
+    }
+    val s by animateFloatAsState(if (chasing) 1f else 0.9f, DS.press(), label = "chase")
+    Box(
+        Modifier.size(size)
+            .then(
+                if (chasing) {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(c.accent.copy(alpha = if (c.dark) 0.18f else 0.12f))
+                        .ymDashedRim(CircleShape, c.accent.copy(alpha = 0.42f), strokeWidth = 1.1.dp, dashOn = 5.5.dp, dashOff = 3.8.dp)
+                } else {
+                    Modifier.ymControlSurface(CircleShape, floating = floating)
+                },
+            )
+            .pressClick(label = if (chasing) "取消追剧" else "开启追剧") {
+                haptics.tick()
+                if (d.isLive) {
+                    GlassToast.show("直播内容不支持追剧")
+                    return@pressClick
+                }
+                if (chasing) {
+                    ia.chase.disable(sid)
+                    GlassToast.show("已取消追剧")
+                } else {
+                    val resolvedOrigin = origin?.takeIf { it.folderId.isNotBlank() }
+                        ?: app.iduanju.data.uniqueConfirmedHistoryOwner(ia.settings.homeFolders, sid)
+                    val knownEps = if (d.lines.size > 1) d.episodes.size else maxOf(d.totalEps, d.episodes.size)
+                    ia.chase.enable(
+                        sid = sid,
+                        title = d.title,
+                        cover = d.cover,
+                        seasonNumber = app.iduanju.core.hongguo.SeasonParser.seasonNo(d.title),
+                        knownEpisodes = knownEps,
+                        knownSeasonSids = d.relatedSeries.map { it.seriesId }.filter { it.isNotBlank() }.toSet(),
+                        homeGroupId = resolvedOrigin?.folderId.orEmpty(),
+                        homeGroupAdult = resolvedOrigin?.adult == true,
+                    )
+                    app.iduanju.data.ChaseScheduler.enqueueImmediate(ctx)
+                    GlassToast.show("已开启追剧，有更新会提醒你")
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                        !ia.chase.notificationAsked
+                    ) {
+                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (chasing) Icons.Filled.PlaylistAddCheck else Icons.Filled.PlaylistAdd,
+            null,
+            Modifier.size(22.dp).scale(s / 0.95f),
+            tint = if (chasing) c.accent else c.text,
+        )
+    }
+}
+
 @Composable
 private fun SourceBadgePill(source: String, switchable: Boolean, onSwitch: () -> Unit, posterPalette: PosterTextPalette? = null) {
     val c = IdjThemeColors
@@ -1728,6 +1811,7 @@ private fun TabletPortraitHero(
                         PrimaryPlayButton(playTitle, resumeFraction, d.episodes.isNotEmpty(), Modifier.weight(1f), height = 50.dp) { onPlay(sid, startEp) }
                     }
                     Heart(sid, d, 50.dp)
+                    ChaseButton(sid, d, 50.dp)
                     if (canSwitchSource) SwitchSourceButton(50.dp, onClick = onSwitchSource)
                     ShareButton(d.title, 50.dp)
                     DownloadButton(50.dp) { onDownload() }
@@ -1896,6 +1980,7 @@ private fun DetailBody(
                 PrimaryPlayButton(playTitle, resumeFraction, eps.isNotEmpty(), Modifier.weight(1f), height = 48.dp) { onPlay(sid, startEp) }
             }
             Heart(sid, d, 44.dp)
+            ChaseButton(sid, d, 44.dp)
             if (canSwitchSource) SwitchSourceButton(44.dp, onClick = onSwitchSource)
             ShareButton(d.title, 44.dp)
             DownloadButton(44.dp) { onDownload() }

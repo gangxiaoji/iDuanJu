@@ -1,12 +1,22 @@
 package app.iduanju.ui.library
+import android.provider.Settings
+import android.os.Build
+import android.content.Intent
 
+import android.Manifest
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -19,6 +29,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
@@ -43,7 +54,9 @@ import app.iduanju.ui.home.visibleHomeProgress
 import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.profile.SubPage
 import app.iduanju.ui.theme.IdjThemeColors
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
 
 /**
  * iOS LibraryListView parity:
@@ -61,6 +74,31 @@ fun LibraryListScreen(
     val c = IdjThemeColors
     val lib = IdjApp.instance.library
     val fav = kind == "favorites"
+    val chase = kind == "chase"
+    val chaseStore = IdjApp.instance.chase
+    val chaseScope = rememberCoroutineScope()
+    val chaseCtx = LocalContext.current
+    var chaseChecking by remember { mutableStateOf(false) }
+    val runChaseCheck: () -> Unit = {
+        if (!chaseChecking) {
+            chaseChecking = true
+            chaseScope.launch {
+                runCatching { app.iduanju.data.ChaseChecker.checkNow(chaseCtx, manual = true, forceCross = true) }
+                    .onSuccess { r ->
+                        GlassToast.show(
+                            when {
+                                r.newUpdates > 0 -> "检测完成：${r.newUpdates} 条新更新"
+                                r.suggestionsAdded > 0 -> "检测完成：多了 ${r.suggestionsAdded} 个疑似候选"
+                                r.failures > 0 && r.entriesChecked == 0 -> "这次没查成功，详情见列表里的失败标记"
+                                else -> "检测完成，暂无新更新"
+                            }
+                        )
+                    }
+                    .onFailure { GlassToast.show("检测失败：${it.message ?: "未知错误"}") }
+                chaseChecking = false
+            }
+        }
+    }
     val haptics = rememberHaptics()
     val reduceMotion = LocalReduceMotion.current
     var confirmClear by remember { mutableStateOf(false) }
@@ -104,11 +142,13 @@ fun LibraryListScreen(
     )
 
     SubPage(
-        title = if (fav) "我的收藏" else "观看历史",
+        title = if (fav) "我的收藏" else if (chase) "追剧" else "观看历史",
         onBack = onBack,
         pinned = { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 4 },
         trailing = {
-            if (fav && favItems.isNotEmpty()) {
+            if (chase) {
+                GlassTextButton(if (chaseChecking) "检测中…" else "立即检测", color = c.accent, enabled = !chaseChecking) { runChaseCheck() }
+            } else if (fav && favItems.isNotEmpty()) {
                 GlassTextButton(if (editing) "完成" else "管理", color = if (editing) c.accent else c.text) {
                     editing = !editing
                     if (!editing) selected.clear()
@@ -205,6 +245,8 @@ fun LibraryListScreen(
                     }
                 }
             }
+        } else if (chase) {
+            ChaseListContent(top = top, checking = chaseChecking, onRefresh = runChaseCheck, onOpenDetail = onOpenDetail)
         } else {
             if (historyItems.isEmpty()) EmptyState("还没有观看记录", Modifier.padding(top = top + 80.dp), icon = Icons.Outlined.Schedule)
             else LazyVerticalGrid(
@@ -326,6 +368,201 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
         }
         GlassMenu(menu, { menu = false }) {
             GlassMenuItem("删除观看记录", icon = Icons.Outlined.Delete, destructive = true, staggerIndex = 0) { menu = false; onRemove(p) }
+        }
+    }
+}
+
+/** 追剧列表：上次检测与降级说明、疑似候选确认绑定、未读更新、正在追的条目。成人文件夹锁定时其条目整行不显示。 */
+@Composable
+private fun ChaseListContent(top: androidx.compose.ui.unit.Dp, checking: Boolean, onRefresh: () -> Unit, onOpenDetail: (String) -> Unit) {
+    val c = IdjThemeColors
+    val ia = IdjApp.instance
+    val store = ia.chase
+    val ctx = LocalContext.current
+    val adultFolderIds = ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+    val adultSourceKeys = ia.settings.homeFolders.filter { it.adult }.flatMap { it.confirmedSourceKeys }.toSet()
+    val adultUnlocked = ia.cms.adultUnlocked
+    val visibleEntries = store.visibleEntries(adultFolderIds, adultSourceKeys, adultUnlocked)
+    val visibleUpdates = store.visibleUpdates(adultFolderIds, adultSourceKeys, adultUnlocked).filter { !it.read }
+    val visibleSuggestions = store.visibleSuggestions(adultFolderIds, adultSourceKeys, adultUnlocked)
+    val failures = visibleEntries.count { it.consecutiveFailures > 0 }
+    val notifGranted = app.iduanju.data.ChaseNotifier.permissionGranted(ctx)
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        store.setNotificationAsked()
+        if (granted) GlassToast.show("系统通知已开启") else GlassToast.show("通知未开启，追剧更新只在App内提醒")
+    }
+    val openNotifSettings: () -> Unit = {
+        if (!store.notificationAsked && Build.VERSION.SDK_INT >= 33) {
+            permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            runCatching {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+    val hPad = SettingsListTokens.pageHorizontalPadding
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = hPad, end = hPad, top = top + 4.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (visibleEntries.isEmpty() && visibleSuggestions.isEmpty()) {
+            item(key = "chase-empty") {
+                Column(Modifier.fillMaxWidth()) {
+                    EmptyState("还没有开启追剧", Modifier.padding(top = 64.dp), icon = Icons.Filled.PlaylistAddCheck)
+                    Text(
+                        "打开任意剧的详情页，点收藏旁的按钮即可开启追剧；有新集或新季时会提醒你。",
+                        color = c.secondary, fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+        if (visibleEntries.isNotEmpty()) {
+            item(key = "chase-info") {
+                Column(Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        if (store.lastCheckAt > 0) "上次检测：${chaseTimeLabel(store.lastCheckAt)}" else "尚未检测，点右上角「立即检测」",
+                        color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    if (failures > 0) {
+                        Text("$failures 部剧上次检测失败，已在列表里标记，不会误报更新。", color = c.secondary, fontSize = 12.sp)
+                    }
+                    if (Build.VERSION.SDK_INT >= 33 && !notifGranted) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("系统通知未开启：新集只会在App内提醒", color = c.secondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            GlassTextButton("去开启", color = c.accent) { openNotifSettings() }
+                        }
+                    }
+                    Text(
+                        "后台约每6小时自动检测一次，也可能被系统省电延迟；如果通知经常迟到，可在系统设置里允许本应用后台运行。",
+                        color = c.secondary, fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+        if (visibleSuggestions.isNotEmpty()) {
+            item(key = "chase-sugg-head") {
+                Column {
+                    Text("疑似同剧或新季", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("在其他源找到疑似同一部剧的候选。确认是同一部就点绑定，之后才会按它提醒你。", color = c.secondary, fontSize = 12.sp)
+                }
+            }
+            items(visibleSuggestions, key = { "sugg-" + it.id }) { s ->
+                val entry = visibleEntries.firstOrNull { it.sid == s.entrySid }
+                ChaseSuggestionRow(s, entry?.title.orEmpty()) { store.bindSuggestion(s.id) }
+            }
+        }
+        if (visibleUpdates.isNotEmpty()) {
+            item(key = "chase-upd-head") {
+                Text("有更新", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            items(visibleUpdates, key = { "upd-" + it.id }) { u ->
+                ChaseUpdateRow(u) { onOpenDetail(u.targetSid) }
+            }
+        }
+        if (visibleEntries.isNotEmpty()) {
+            item(key = "chase-list-head") {
+                Text("正在追（${visibleEntries.size}）", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            items(visibleEntries, key = { "entry-" + it.sid }) { e ->
+                val latest = visibleUpdates.firstOrNull { it.entrySid == e.sid }
+                ChaseEntryRow(e, latest?.message) { onOpenDetail(e.sid) }
+            }
+        }
+    }
+}
+
+private fun chaseTimeLabel(at: Long): String =
+    java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date(at))
+
+@Composable
+private fun ChaseCover(cover: String, sid: String) {
+    val c = IdjThemeColors
+    Box(Modifier.size(56.dp, 74.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
+        Icon(Icons.Outlined.Movie, null, tint = c.secondary.copy(alpha = 0.45f), modifier = Modifier.align(Alignment.Center).size(20.dp))
+        AsyncImage(cover.ifBlank { Catalog.peekCover(sid) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+@Composable
+private fun ChaseSuggestionRow(s: app.iduanju.data.ChaseSuggestion, entryTitle: String, onBind: () -> Unit) {
+    val c = IdjThemeColors
+    val store = IdjApp.instance.chase
+    Row(
+        Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
+            .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ChaseCover(s.candidateCover, s.candidateSid)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(s.candidateTitle, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when (s.kind) {
+                    "season" -> "疑似新季 · 第${s.candidateSeason}季${if (s.candidateEpisodes > 0) " · 共${s.candidateEpisodes}集" else ""} · ${s.sourceLabel}"
+                    else -> "疑似同剧 · 第${s.candidateSeason}季${if (s.candidateEpisodes > 0) " · 共${s.candidateEpisodes}集" else ""} · ${s.sourceLabel}"
+                },
+                color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (entryTitle.isNotBlank()) Text("正在追：《$entryTitle》", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            GlassTextButton("绑定追剧", color = c.accent) {
+                val u = store.bindSuggestion(s.id)
+                if (u != null) GlassToast.show("已绑定，并记下第${s.candidateSeason}季已上线") else GlassToast.show("已绑定《${s.candidateTitle}》")
+            }
+            GlassTextButton("不是这部", color = c.secondary) { store.dismissSuggestion(s.id) }
+        }
+    }
+}
+
+@Composable
+private fun ChaseUpdateRow(u: app.iduanju.data.ChaseUpdate, onOpen: () -> Unit) {
+    val c = IdjThemeColors
+    Row(
+        Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ChaseCover(u.cover, u.targetSid)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(u.title, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(u.message, color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text("发现于 ${chaseTimeLabel(u.detectedAt)}", color = c.secondary, fontSize = 12.sp)
+        }
+        Icon(Icons.Outlined.PlayArrow, null, tint = c.secondary, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun ChaseEntryRow(e: app.iduanju.data.ChaseEntry, latestUpdate: String?, onOpen: () -> Unit) {
+    val c = IdjThemeColors
+    val store = IdjApp.instance.chase
+    Row(
+        Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ChaseCover(e.cover, e.sid)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(e.title, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("第${e.seasonNumber}季 · 已知 ${e.knownEpisodes} 集", color = c.secondary, fontSize = 12.sp)
+            when {
+                latestUpdate != null -> Text(latestUpdate, color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                e.consecutiveFailures > 0 -> Text("上次检测失败：${e.lastError}", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                e.lastCheckedAt > 0 -> Text("上次检测 ${chaseTimeLabel(e.lastCheckedAt)}", color = c.secondary, fontSize = 12.sp)
+            }
+        }
+        GlassTextButton("取消追剧", color = c.secondary) {
+            store.disable(e.sid)
+            GlassToast.show("已取消追剧")
         }
     }
 }

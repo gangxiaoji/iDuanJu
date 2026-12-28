@@ -1,6 +1,7 @@
 package app.iduanju
 
 import android.content.res.Configuration
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,7 @@ object PipHost {
 
 class MainActivity : ComponentActivity() {
     private var startedOnce = false
+    private val initialRouteState = mutableStateOf<String?>(null)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val autoRefreshSubsRunnable = Runnable { IdjApp.instance.plugins.autoRefreshSubscriptionsIfNeeded() }
 
@@ -41,14 +43,21 @@ class MainActivity : ComponentActivity() {
             app.iduanju.ui.UiEvidence.landscape=intent?.getBooleanExtra("qaLandscape",false) ?: false
             app.iduanju.ui.UiEvidence.switchEpisode=intent?.getBooleanExtra("qaSwitch",false) ?: false
         }
+        initialRouteState.value = intent?.getStringExtra("route")
         app.iduanju.ui.components.GlassRenderSafety.beginStartupRenderProbe()
         setContent {
             IdjTheme {
                 Surface(Modifier.fillMaxSize(), color = IdjThemeColors.bg) {
-                    RootScreen(initialRoute = intent?.getStringExtra("route"))
+                    RootScreen(initialRoute = initialRouteState.value)
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        initialRouteState.value = intent.getStringExtra("route")
     }
 
     override fun onStart() {

@@ -107,6 +107,7 @@ fun RootScreen(initialRoute: String? = null) {
         runCatching { nav.navigate(to) }
     }
     val updater = app.iduanju.IdjApp.instance.updater
+    val chaseCtx = androidx.compose.ui.platform.LocalContext.current
     val webdav = app.iduanju.IdjApp.instance.webdav
     val rootScope = rememberCoroutineScope()
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -118,6 +119,13 @@ fun RootScreen(initialRoute: String? = null) {
         app.iduanju.ui.components.GlassRenderSafety.markStartupRenderHealthy()
     }
     LaunchedEffect(Unit) { updater.autoCheck() }
+    LaunchedEffect(Unit) {
+        app.iduanju.data.ChaseScheduler.ensureScheduled(chaseCtx.applicationContext)
+        rootScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(2_500)
+            runCatching { app.iduanju.data.ChaseChecker.checkIfDue(chaseCtx.applicationContext) }
+        }
+    }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(2_200)
         webdav.autoSyncIfNeeded()
