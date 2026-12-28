@@ -13,6 +13,8 @@ data class ChaseEntry(
     val sid: String,
     val title: String,
     val cover: String,
+    /** 开启追剧时详情的来源名（如 wabi红果）；旧条目为空，子行来源回退插件名或只显示候选源。 */
+    val sourceLabel: String = "",
     /** 归一化剧名基名（去季后缀、去书名号、空白折叠、小写），跨源同剧匹配用。 */
     val baseKey: String,
     val seasonNumber: Int,
@@ -128,6 +130,7 @@ class ChaseStore(ctx: Context) {
                     sid = o.optString("sid"),
                     title = o.optString("title"),
                     cover = o.optString("cover"),
+                    sourceLabel = o.optString("sourceLabel"),
                     baseKey = o.optString("baseKey"),
                     seasonNumber = o.optInt("seasonNumber", 1),
                     episodesBySid = eps,
@@ -173,7 +176,7 @@ class ChaseStore(ctx: Context) {
         val es = JSONArray()
         entries.forEach { e ->
             es.put(JSONObject().apply {
-                put("sid", e.sid); put("title", e.title); put("cover", e.cover); put("baseKey", e.baseKey)
+                put("sid", e.sid); put("title", e.title); put("cover", e.cover); put("sourceLabel", e.sourceLabel); put("baseKey", e.baseKey)
                 put("seasonNumber", e.seasonNumber)
                 put("episodesBySid", JSONObject().apply { e.episodesBySid.forEach { (k, v) -> put(k, v) } })
                 put("knownSeasonSids", JSONArray(e.knownSeasonSids.toList()))
@@ -225,13 +228,26 @@ class ChaseStore(ctx: Context) {
     fun enable(
         sid: String, title: String, cover: String, seasonNumber: Int, knownEpisodes: Int,
         knownSeasonSids: Set<String>, homeGroupId: String = "", homeGroupAdult: Boolean = false,
+        sourceLabel: String = "",
         now: Long = System.currentTimeMillis(),
     ): ChaseEntry {
         val nsid = LibraryStore.normalizePortableSid(sid)
-        entryForSid(nsid)?.let { return it }
+        entryForSid(nsid)?.let { existing ->
+            // 旧条目（无来源名）再次开启时顺带补记，不动基线。
+            if (existing.sourceLabel.isBlank() && sourceLabel.isNotBlank()) {
+                val idx = entryIndex(existing.sid)
+                if (idx >= 0) {
+                    entries[idx] = existing.copy(sourceLabel = sourceLabel)
+                    persistLocked()
+                    return entries[idx]
+                }
+            }
+            return existing
+        }
+
         val base = seasonMergeBaseKey(title) ?: title.trim().trim('"', '\'', '《', '》').replace(Regex("\\s+"), " ").lowercase()
         val entry = ChaseEntry(
-            sid = nsid, title = title, cover = cover, baseKey = base,
+            sid = nsid, title = title, cover = cover, sourceLabel = sourceLabel, baseKey = base,
             seasonNumber = seasonNumber.coerceAtLeast(1),
             episodesBySid = mapOf(nsid to knownEpisodes.coerceAtLeast(0)),
             knownSeasonSids = knownSeasonSids + nsid,
@@ -255,12 +271,13 @@ class ChaseStore(ctx: Context) {
 
     /** 刷新条目展示信息（检测成功时顺带更新片名/封面，不动基线）。 */
     @Synchronized
-    fun refreshMeta(entrySid: String, title: String, cover: String) {
+    fun refreshMeta(entrySid: String, title: String, cover: String, sourceLabel: String = "") {
         val i = entryIndex(entrySid); if (i < 0) return
         val e = entries[i]
         val nt = title.ifBlank { e.title }; val nc = cover.ifBlank { e.cover }
-        if (nt != e.title || nc != e.cover) {
-            entries[i] = e.copy(title = nt, cover = nc)
+        val ns = sourceLabel.ifBlank { e.sourceLabel }
+        if (nt != e.title || nc != e.cover || ns != e.sourceLabel) {
+            entries[i] = e.copy(title = nt, cover = nc, sourceLabel = ns)
             persistLocked()
         }
     }

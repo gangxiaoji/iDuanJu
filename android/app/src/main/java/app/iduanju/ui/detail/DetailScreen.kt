@@ -1676,6 +1676,7 @@ private fun ChaseButton(sid: String, d: HGSeriesDetail, size: Dp, floating: Bool
                         knownSeasonSids = d.relatedSeries.map { it.seriesId }.filter { it.isNotBlank() }.toSet(),
                         homeGroupId = resolvedOrigin?.folderId.orEmpty(),
                         homeGroupAdult = resolvedOrigin?.adult == true,
+                        sourceLabel = d.source,
                     )
                     app.iduanju.data.ChaseScheduler.enqueueImmediate(ctx)
                     GlassToast.show("已开启追剧，有更新会提醒你")

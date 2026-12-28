@@ -372,7 +372,7 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
     }
 }
 
-/** 追剧列表：上次检测与降级说明、疑似候选确认绑定、未读更新、正在追的条目。成人文件夹锁定时其条目整行不显示。 */
+/** 追剧列表：上次检测与降级说明、未读更新、正在追的条目；疑似候选不再置顶成整块，改为挂在它对应的正在追条目正下方的缩进子行，点绑定才生效。成人文件夹锁定时其条目与子行整行不显示。 */
 @Composable
 private fun ChaseListContent(top: androidx.compose.ui.unit.Dp, checking: Boolean, onRefresh: () -> Unit, onOpenDetail: (String) -> Unit) {
     val c = IdjThemeColors
@@ -446,18 +446,7 @@ private fun ChaseListContent(top: androidx.compose.ui.unit.Dp, checking: Boolean
                 }
             }
         }
-        if (visibleSuggestions.isNotEmpty()) {
-            item(key = "chase-sugg-head") {
-                Column {
-                    Text("疑似同剧或新季", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("在其他源找到疑似同一部剧的候选。确认是同一部就点绑定，之后才会按它提醒你。", color = c.secondary, fontSize = 12.sp)
-                }
-            }
-            items(visibleSuggestions, key = { "sugg-" + it.id }) { s ->
-                val entry = visibleEntries.firstOrNull { it.sid == s.entrySid }
-                ChaseSuggestionRow(s, entry?.title.orEmpty()) { store.bindSuggestion(s.id) }
-            }
-        }
+        // 疑似候选已并入下方对应条目（见正在追条目后的缩进子行），不再置顶占位顶走正在追列表。
         if (visibleUpdates.isNotEmpty()) {
             item(key = "chase-upd-head") {
                 Text("有更新", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -472,7 +461,13 @@ private fun ChaseListContent(top: androidx.compose.ui.unit.Dp, checking: Boolean
             }
             items(visibleEntries, key = { "entry-" + it.sid }) { e ->
                 val latest = visibleUpdates.firstOrNull { it.entrySid == e.sid }
-                ChaseEntryRow(e, latest?.message) { onOpenDetail(e.sid) }
+                val subs = visibleSuggestions.filter { it.entrySid == e.sid }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ChaseEntryRow(e, latest?.message) { onOpenDetail(e.sid) }
+                    subs.forEach { sub ->
+                        ChaseSuggestionSubRow(sub, chaseEntrySourceLabel(e))
+                    }
+                }
             }
         }
     }
@@ -490,26 +485,45 @@ private fun ChaseCover(cover: String, sid: String) {
     }
 }
 
+/** 正在追条目的来源名：优先开启/检测时记下的 sourceLabel，旧条目为空时回退到插件名（仅 plugin sid）。 */
+private fun chaseEntrySourceLabel(e: app.iduanju.data.ChaseEntry): String =
+    e.sourceLabel.ifBlank {
+        runCatching {
+            val pid = app.iduanju.core.plugin.PluginVideo.pluginId(e.sid)
+            if (pid == null) "" else IdjApp.instance.plugins.plugins.firstOrNull { it.id == pid }?.name.orEmpty()
+        }.getOrDefault("")
+    }
+
+/**
+ * 疑似候选紧凑子行：挂在对应正在追条目正下方、右缩进像子菜单，只给正在追源 → 候选源、疑似季数与集数，
+ * 以及绑定追剧 / 不是这部两个小按钮。点绑定才绑定（沿用 bindSuggestion 语义并顺带新季更新），点不是这部即忽略消失。
+ */
 @Composable
-private fun ChaseSuggestionRow(s: app.iduanju.data.ChaseSuggestion, entryTitle: String, onBind: () -> Unit) {
+private fun ChaseSuggestionSubRow(s: app.iduanju.data.ChaseSuggestion, entrySource: String) {
     val c = IdjThemeColors
     val store = IdjApp.instance.chase
+    val kindLabel = if (s.kind == "season") "疑似新季" else "疑似同剧"
+    val meta = buildList {
+        if (entrySource.isNotBlank() && s.sourceLabel.isNotBlank()) add("$entrySource → ${s.sourceLabel}")
+        else if (s.sourceLabel.isNotBlank()) add(s.sourceLabel)
+        else if (entrySource.isNotBlank()) add(entrySource)
+        if (s.candidateSeason > 0) add("$kindLabel · 第${s.candidateSeason}季")
+        if (s.candidateEpisodes > 0) add("共${s.candidateEpisodes}集")
+    }.joinToString(" · ")
     Row(
-        Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
-            .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().padding(start = 26.dp).dsCard(SettingsListTokens.cardCorner)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ChaseCover(s.candidateCover, s.candidateSid)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(s.candidateTitle, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                when (s.kind) {
-                    "season" -> "疑似新季 · 第${s.candidateSeason}季${if (s.candidateEpisodes > 0) " · 共${s.candidateEpisodes}集" else ""} · ${s.sourceLabel}"
-                    else -> "疑似同剧 · 第${s.candidateSeason}季${if (s.candidateEpisodes > 0) " · 共${s.candidateEpisodes}集" else ""} · ${s.sourceLabel}"
-                },
-                color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (entryTitle.isNotBlank()) Text("正在追：《$entryTitle》", color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.size(30.dp, 40.dp).clip(RoundedCornerShape(6.dp)).background(c.glass)) {
+            Icon(Icons.Outlined.Movie, null, tint = c.secondary.copy(alpha = 0.45f), modifier = Modifier.align(Alignment.Center).size(14.dp))
+            AsyncImage(s.candidateCover.ifBlank { Catalog.peekCover(s.candidateSid) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(s.candidateTitle, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (meta.isNotBlank()) {
+                Text(meta, color = c.secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             GlassTextButton("绑定追剧", color = c.accent) {

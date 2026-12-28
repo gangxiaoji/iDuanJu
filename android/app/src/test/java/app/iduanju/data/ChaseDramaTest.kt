@@ -30,7 +30,7 @@ class ChaseDramaTest {
 
     private fun enable(sid: String = "111", title: String = "长安夜话第二季", eps: Int = 80) = store.enable(
         sid = sid, title = title, cover = "", seasonNumber = 2, knownEpisodes = eps,
-        knownSeasonSids = setOf(sid, "110"), now = 1_000L,
+        knownSeasonSids = setOf(sid, "110"), sourceLabel = "wabi红果", now = 1_000L,
     )
 
     @Test
@@ -200,6 +200,8 @@ class ChaseDramaTest {
         val reloaded = ChaseStore(app)
         assertEquals(1, reloaded.entries.size)
         assertEquals(82, reloaded.entryForSid("111")!!.knownEpisodes)
+        // 正在追来源名随条目持久化（疑似子行要显示 wabi红果 → 候选源）。
+        assertEquals("wabi红果", reloaded.entryForSid("111")!!.sourceLabel)
         assertEquals(1, reloaded.updates.size)
         assertEquals(9_000L, reloaded.lastCheckAt)
     }

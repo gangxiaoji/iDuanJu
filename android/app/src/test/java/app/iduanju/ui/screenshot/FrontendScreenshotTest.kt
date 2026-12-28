@@ -2497,13 +2497,30 @@ class FrontendScreenshotTest {
         val s2 = "shot-chase-fail"
         store.enable(
             sid = s1, title = "长安夜话第二季", cover = pinkPoster(), seasonNumber = 2,
-            knownEpisodes = 80, knownSeasonSids = setOf(s1, "shot-chase-s1"), now = now - 86_400_000L,
+            knownEpisodes = 80, knownSeasonSids = setOf(s1, "shot-chase-s1"), sourceLabel = "wabi红果", now = now - 86_400_000L,
         )
         store.applyEpisodeCheck(s1, s1, 83, now - 7_200_000L)
         store.applySeasonCheck(s1, "shot-chase-s3", 3, "长安夜话第三季", earthPoster(), now - 3_600_000L)
+        // 疑似很多时第一条正在追仍须在列表上方可见：候选子行挂在 s1 正下方（老板 2026-12-28 改版）。
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand4"), entrySid = s1,
+                candidateSid = "shot-chase-cand4", candidateTitle = "长安夜话第四季", candidateCover = bluePoster(),
+                candidateSeason = 4, candidateEpisodes = 32, sourceLabel = "多多红果",
+                kind = "season", detectedAt = now - 3_500_000L,
+            )
+        )
+        store.addSuggestion(
+            ChaseSuggestion(
+                id = ChaseLogic.suggestionId(s1, "shot-chase-cand5"), entrySid = s1,
+                candidateSid = "shot-chase-cand5", candidateTitle = "长安夜话第五季", candidateCover = earthPoster(),
+                candidateSeason = 5, candidateEpisodes = 6, sourceLabel = "黄果",
+                kind = "season", detectedAt = now - 3_400_000L,
+            )
+        )
         store.enable(
             sid = s2, title = "雾都回声", cover = redPoster(), seasonNumber = 1,
-            knownEpisodes = 40, knownSeasonSids = setOf(s2), now = now - 172_800_000L,
+            knownEpisodes = 40, knownSeasonSids = setOf(s2), sourceLabel = "wabi红果", now = now - 172_800_000L,
         )
         store.recordSuccess(s2, now - 21_600_000L)
         store.recordFailure(s2, "详情加载超时", now - 21_000_000L)
@@ -2511,7 +2528,7 @@ class FrontendScreenshotTest {
             ChaseSuggestion(
                 id = ChaseLogic.suggestionId(s2, "shot-chase-cand"), entrySid = s2,
                 candidateSid = "shot-chase-cand", candidateTitle = "雾都回声第二季", candidateCover = bluePoster(),
-                candidateSeason = 2, candidateEpisodes = 24, sourceLabel = "示例源",
+                candidateSeason = 2, candidateEpisodes = 24, sourceLabel = "多多红果",
                 kind = "season", detectedAt = now - 21_540_000L,
             )
         )
