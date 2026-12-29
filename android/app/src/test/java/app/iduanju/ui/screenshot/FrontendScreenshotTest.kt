@@ -995,7 +995,7 @@ class FrontendScreenshotTest {
             CMSCategory("new", "新剧", true, "榜单"),
         )
         PluginEditorialCache.selectedTab["shotplugin2"] = 0
-        val covers2 = listOf(earthPoster(), magentaPoster(), bluePoster(), redPoster())
+        val covers2 = List(4) { magentaPoster() }
         BoardCache.seed(
             "pl-shotplugin2-hot",
             (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
