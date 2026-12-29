@@ -737,6 +737,13 @@ class PlayerSession internal constructor(
 
     // ── loading ─────────────────────────────────────────────────────────────────────────────────────────
 
+    /** The stream now playing is a completed download served from local files. */
+    private fun playingDownloaded(): Boolean {
+        val p = playable ?: return false
+        val ep = episode ?: return false
+        return EpisodeCache.isDownloaded(ep.vid, p)
+    }
+
     private fun resumeAnchor(): Long? = if (live) null else (if (mediaReady && firstFrame) clock.pos else startedAt).takeIf { it > 0L }
 
     private fun resumeFor(index: Int): Long {
@@ -982,7 +989,7 @@ class PlayerSession internal constructor(
                 frameShown("watchdog_fallback")
                 return@launch
             }
-            if (!refreshed && !channelList) {
+            if (!refreshed && !channelList && !playingDownloaded()) {
                 refreshed = true
                 episode?.let { ep ->
                     val cur = playable
@@ -997,7 +1004,12 @@ class PlayerSession internal constructor(
             delay(LAST_CHANCE_MS)
             if (!firstFrame && mediaReady && !playsUnseen()) {
                 player.pause()
-                fail(if (live) "信号源暂时不可用" else if (streams.size > 1 || multiLine) "长时间没有画面，请换一个画质或线路" else "加载超时，请检查网络后重试")
+                fail(when {
+                    playingDownloaded() -> "已下载的文件加载失败，请重新下载这一集"
+                    live -> "信号源暂时不可用"
+                    streams.size > 1 || multiLine -> "长时间没有画面，请换一个画质或线路"
+                    else -> "加载超时，请检查网络后重试"
+                })
             }
         }
     }
@@ -1029,6 +1041,17 @@ class PlayerSession internal constructor(
                 }
             }
             if (player.playbackState != Player.STATE_BUFFERING || !mediaReady) return@launch
+            if (playingDownloaded()) {
+                if (!refreshed) {
+                    refreshed = true
+                    hint = "缓冲超时，正在从下载文件恢复…"
+                    load(resumeAnchor())
+                } else {
+                    player.pause()
+                    fail("已下载的文件播放失败，请重新下载这一集")
+                }
+                return@launch
+            }
             if (failover("缓冲超时")) return@launch
             if (autoSwitches < MAX_AUTO_SWITCHES) {
                 autoSwitches++
@@ -1052,7 +1075,7 @@ class PlayerSession internal constructor(
 
     /** Next quality of this line, then the next line; at most three automatic switches per episode. */
     private fun failover(reason: String): Boolean {
-        if (queued || fixture || autoSwitches >= MAX_AUTO_SWITCHES) return false
+        if (queued || fixture || autoSwitches >= MAX_AUTO_SWITCHES || playingDownloaded()) return false
         val at = resumeAnchor()
         stream?.let { triedStreams.add(streamKey(it)) }
         return when (val next = FailoverPlanner.next(
@@ -1107,8 +1130,12 @@ class PlayerSession internal constructor(
         cutAt = at
         autoSwitches++
         hint = "播放中断，正在恢复…"
-        episode?.let { EpisodeCache.forget(it) }
-        load(at, forced = stream, forceResolve = true)
+        if (playingDownloaded()) {
+            load(at)
+        } else {
+            episode?.let { EpisodeCache.forget(it) }
+            load(at, forced = stream, forceResolve = true)
+        }
         return true
     }
 
@@ -1185,6 +1212,22 @@ class PlayerSession internal constructor(
         }
         if (live && e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition(); player.prepare(); return
+        }
+        // A completed download failing mid-playback (missing/corrupt later segment, or a
+        // wrong key/init after playlist rotation): going online here only masks the local
+        // failure behind a plugin/network error while offline. Reload the local file once
+        // from the current position; a second failure is reported as what it is.
+        if (playingDownloaded()) {
+            if (e.errorCode in 4000..4999) {
+                fail("设备无法解码这个视频")
+            } else if (!refreshed) {
+                refreshed = true
+                hint = "播放中断，正在从下载文件恢复…"
+                load(resumeAnchor())
+            } else {
+                fail("已下载的文件播放失败，请重新下载这一集")
+            }
+            return
         }
         val http = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         // A signed address that outlived its validity: resolve again once before blaming the source.

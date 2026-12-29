@@ -3,6 +3,12 @@ package app.iduanju.ui.player
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -10,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.Proxy
 import java.nio.file.Files
 
 /**
@@ -157,4 +164,152 @@ class OfflineDownloadPlaybackTest {
         assertNull(VideoDownloads.pickCompletedTask(tasks, "s1", 99, "wanted-vid"))
         assertNull(VideoDownloads.pickCompletedTask(tasks, "s9", 3, "wanted-vid"))
     }
+    // --- Later-segment integrity (owner 07:52: front plays, seeking later stalls) ---
+
+    private fun engineClient(): OkHttpClient = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
+
+    private fun engineServer(dispatcher: Dispatcher): MockWebServer =
+        MockWebServer().apply { this.dispatcher = dispatcher; start() }
+
+    @Test fun masterDownloadGetsEverySegmentIncludingTheLast() {
+        val variantPlaylist = buildString {
+            append("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:10\n")
+            for (i in 1..6) append("#EXTINF:10,\nseg$i.ts\n")
+            append("#EXT-X-ENDLIST\n")
+        }
+        val master = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+            1080/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+            720/index.m3u8
+        """.trimIndent() + "\n"
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/master.m3u8" -> MockResponse().setResponseCode(200).setBody(master)
+                    path == "/720/index.m3u8" -> MockResponse().setResponseCode(200).setBody(variantPlaylist)
+                    path.startsWith("/720/seg") -> MockResponse().setResponseCode(200)
+                        .setBody("segment-" + path.removePrefix("/720/seg").removeSuffix(".ts"))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsResolved(engineClient(), master, srv.url("/master.m3u8").toString(), emptyMap(), null, out, "720P")
+            }
+            for (i in 0..5) {
+                assertEquals("segment-${i + 1}", File(out, "seg_%04d.ts".format(i)).readText())
+            }
+            val local = File(out, "index.m3u8").readText()
+            assertTrue(local.contains("seg_0005.ts"))
+            assertTrue(local.contains("#EXT-X-ENDLIST"))
+            assertFalse("no remote URLs left", local.contains("http"))
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun rotatedKeysEachDownloadAndRewriteToTheirOwnFile() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-TARGETDURATION:10
+            #EXT-X-KEY:METHOD=AES-128,URI="k1.bin"
+            #EXTINF:10,
+            s0.ts
+            #EXTINF:10,
+            s1.ts
+            #EXT-X-KEY:METHOD=AES-128,URI="k2.bin"
+            #EXTINF:10,
+            s2.ts
+            #EXTINF:10,
+            s3.ts
+            #EXT-X-ENDLIST
+        """.trimIndent() + "\n"
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path.orEmpty()) {
+                "/k1.bin" -> MockResponse().setResponseCode(200).setBody("key-one-01234567")
+                "/k2.bin" -> MockResponse().setResponseCode(200).setBody("key-two-01234567")
+                "/s0.ts" -> MockResponse().setResponseCode(200).setBody("seg-0")
+                "/s1.ts" -> MockResponse().setResponseCode(200).setBody("seg-1")
+                "/s2.ts" -> MockResponse().setResponseCode(200).setBody("seg-2")
+                "/s3.ts" -> MockResponse().setResponseCode(200).setBody("seg-3")
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsPlaylist(engineClient(), playlist, srv.url("/index.m3u8").toString(), emptyMap(), null, out)
+            }
+            assertEquals("key-one-01234567", File(out, "key.bin").readText())
+            assertEquals("key-two-01234567", File(out, "key_1.bin").readText())
+            for (i in 0..3) {
+                assertEquals("seg-$i", File(out, "seg_%04d.ts".format(i)).readText())
+            }
+            val lines = File(out, "index.m3u8").readText().lines()
+            val firstKey = lines.indexOfFirst { it.contains("URI=\"key.bin\"") }
+            val secondKey = lines.indexOfFirst { it.contains("URI=\"key_1.bin\"") }
+            val seg1Line = lines.indexOfFirst { it.contains("seg_0001.ts") }
+            val seg2Line = lines.indexOfFirst { it.contains("seg_0002.ts") }
+            assertTrue(firstKey in 0 until seg1Line)
+            assertTrue(seg1Line < secondKey && secondKey < seg2Line)
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun changedInitSegmentsEachDownloadAndRewriteToTheirOwnFile() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-TARGETDURATION:10
+            #EXT-X-MAP:URI="init1.mp4"
+            #EXTINF:10,
+            s0.m4s
+            #EXTINF:10,
+            s1.m4s
+            #EXT-X-DISCONTINUITY
+            #EXT-X-MAP:URI="init2.mp4"
+            #EXTINF:10,
+            s2.m4s
+            #EXTINF:10,
+            s3.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent() + "\n"
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path.orEmpty()) {
+                "/init1.mp4" -> MockResponse().setResponseCode(200).setBody("init-one")
+                "/init2.mp4" -> MockResponse().setResponseCode(200).setBody("init-two")
+                "/s0.m4s" -> MockResponse().setResponseCode(200).setBody("seg-0")
+                "/s1.m4s" -> MockResponse().setResponseCode(200).setBody("seg-1")
+                "/s2.m4s" -> MockResponse().setResponseCode(200).setBody("seg-2")
+                "/s3.m4s" -> MockResponse().setResponseCode(200).setBody("seg-3")
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsPlaylist(engineClient(), playlist, srv.url("/index.m3u8").toString(), emptyMap(), null, out)
+            }
+            assertEquals("init-one", File(out, "init.mp4").readText())
+            assertEquals("init-two", File(out, "init_1.mp4").readText())
+            for (i in 0..3) {
+                assertEquals("seg-$i", File(out, "seg_%04d.m4s".format(i)).readText())
+            }
+            val lines = File(out, "index.m3u8").readText().lines()
+            val firstMap = lines.indexOfFirst { it.contains("URI=\"init.mp4\"") }
+            val secondMap = lines.indexOfFirst { it.contains("URI=\"init_1.mp4\"") }
+            val seg1Line = lines.indexOfFirst { it.contains("seg_0001.m4s") }
+            val seg2Line = lines.indexOfFirst { it.contains("seg_0002.m4s") }
+            assertTrue(firstMap in 0 until seg1Line)
+            assertTrue(seg1Line < secondMap && secondMap < seg2Line)
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
 }

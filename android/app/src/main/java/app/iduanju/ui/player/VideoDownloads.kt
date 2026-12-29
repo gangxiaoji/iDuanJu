@@ -720,19 +720,33 @@ internal fun rewriteHlsPlaylist(
     localNames: List<String>,
     keyLocalName: String?,
     mapLocalName: String?,
+    keyLocalByUri: Map<String, String> = emptyMap(),
+    mapLocalByKey: Map<String, String> = emptyMap(),
 ): String {
     var segIndex = 0
     val uriRe = Regex("""URI\s*=\s*"[^"]+"""", RegexOption.IGNORE_CASE)
+    val uriValueRe = Regex("""URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
     val byteRangeAttr = Regex(""",?\s*BYTERANGE\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE)
+    val byteRangeValueRe = Regex("""BYTERANGE\s*=\s*"(\d+)@(\d+)"""", RegexOption.IGNORE_CASE)
     return playlist.lines().joinToString("\n") { line ->
         val t = line.trim()
         when {
             // Byte-range pieces were sliced into standalone local files.
             t.startsWith("#EXT-X-BYTERANGE", ignoreCase = true) -> ""
-            t.startsWith("#EXT-X-KEY:") && keyLocalName != null ->
-                uriRe.replace(line, "URI=\"$keyLocalName\"")
-            t.startsWith("#EXT-X-MAP:") && mapLocalName != null ->
-                byteRangeAttr.replace(uriRe.replace(line, "URI=\"$mapLocalName\""), "")
+            t.startsWith("#EXT-X-KEY:") && (keyLocalName != null || keyLocalByUri.isNotEmpty()) -> {
+                // Each KEY line points at its own downloaded key (rotation-safe);
+                // the single-name fallback covers keyBytes-resolved keys.
+                val local = uriValueRe.find(line)?.groupValues?.getOrNull(1)
+                    ?.let { keyLocalByUri[it] } ?: keyLocalName
+                if (local != null) uriRe.replace(line, "URI=\"$local\"") else line
+            }
+            t.startsWith("#EXT-X-MAP:") && (mapLocalName != null || mapLocalByKey.isNotEmpty()) -> {
+                val uri = uriValueRe.find(line)?.groupValues?.getOrNull(1)
+                val range = byteRangeValueRe.find(line)
+                    ?.let { "${it.groupValues[2]}-${it.groupValues[1]}" } ?: ""
+                val local = uri?.let { mapLocalByKey["$it#$range"] } ?: mapLocalName
+                if (local != null) byteRangeAttr.replace(uriRe.replace(line, "URI=\"$local\""), "") else line
+            }
             t.isNotEmpty() && !t.startsWith("#") -> localNames.getOrNull(segIndex++) ?: line
             else -> line
         }
@@ -881,37 +895,52 @@ internal suspend fun downloadHlsPlaylist(
 ) {
     hlsUnsupportedReason(playlistText)?.let { throw IOException(it) }
     outDir.mkdirs()
-    val keyFileName = filePrefix + "key.bin"
-    val keyUri = Regex("""#EXT-X-KEY:[^\n]*URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
-        .find(playlistText)?.groupValues?.getOrNull(1)
+    // Every distinct EXT-X-KEY URI gets its own local file: a source that rotates
+    // keys mid-playlist would otherwise leave later segments decrypting against
+    // the first key (front plays, later segments stall). A directly resolved
+    // keyBytes still covers every KEY line, as before.
+    val keyUriRe = Regex("""#EXT-X-KEY:[^\n]*URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+    val keyLocalByUri = LinkedHashMap<String, String>()
     var keyLocalName: String? = null
     if (keyBytes != null && keyBytes.size == 16) {
-        File(outDir, keyFileName).writeBytes(keyBytes)
-        keyLocalName = keyFileName
-    } else if (keyUri != null) {
-        downloadBytesToFile(client, resolveMediaUrl(baseUrl, keyUri), headers, File(outDir, keyFileName))
-        keyLocalName = keyFileName
-    }
-    val mapLine = playlistText.lineSequence().firstOrNull { it.trim().startsWith("#EXT-X-MAP:", ignoreCase = true) }
-    val mapUri = mapLine?.let { line ->
-        Regex("""URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
-    }
-    var mapLocalName: String? = null
-    if (mapUri != null) {
-        val resolvedMap = resolveMediaUrl(baseUrl, mapUri)
-        val name = filePrefix + "init." + (segmentLocalName(0, resolvedMap).substringAfterLast('.'))
-        val mapRange = mapLine?.let { line ->
-            Regex("""BYTERANGE\s*=\s*"(\d+)@(\d+)"""", RegexOption.IGNORE_CASE).find(line)
-                ?.let { it.groupValues[2].toLongOrNull() to it.groupValues[1].toLongOrNull() }
-                ?.let { (s, l) -> if (s != null && l != null) s to l else null }
+        File(outDir, filePrefix + "key.bin").writeBytes(keyBytes)
+        keyLocalName = filePrefix + "key.bin"
+    } else {
+        for (m in keyUriRe.findAll(playlistText)) {
+            val uri = m.groupValues[1]
+            if (uri in keyLocalByUri) continue
+            val name = filePrefix + if (keyLocalByUri.isEmpty()) "key.bin" else "key_${keyLocalByUri.size}.bin"
+            downloadBytesToFile(client, resolveMediaUrl(baseUrl, uri), headers, File(outDir, name))
+            keyLocalByUri[uri] = name
         }
+        keyLocalName = keyLocalByUri.values.firstOrNull()
+    }
+    // Every distinct EXT-X-MAP (init segment) gets its own local file, keyed by
+    // URI + byte-range: fMP4 playlists that change init segment mid-stream
+    // (discontinuity) must not reuse the first init for later segments.
+    val mapLocalByKey = LinkedHashMap<String, String>()
+    var mapLocalName: String? = null
+    val mapLines = playlistText.lineSequence().map { it.trim() }
+        .filter { it.startsWith("#EXT-X-MAP:", ignoreCase = true) }
+    for (mapLine in mapLines) {
+        val mapUri = Regex("""URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+            .find(mapLine)?.groupValues?.getOrNull(1) ?: continue
+        val mapRange = Regex("""BYTERANGE\s*=\s*"(\d+)@(\d+)"""", RegexOption.IGNORE_CASE).find(mapLine)
+            ?.let { it.groupValues[2].toLongOrNull() to it.groupValues[1].toLongOrNull() }
+            ?.let { (off, len) -> if (off != null && len != null) off to len else null }
+        val mapKey = mapUri + "#" + (mapRange?.let { "${it.first}-${it.second}" } ?: "")
+        if (mapKey in mapLocalByKey) continue
+        val resolvedMap = resolveMediaUrl(baseUrl, mapUri)
+        val ext = segmentLocalName(0, resolvedMap).substringAfterLast('.')
+        val name = filePrefix + if (mapLocalByKey.isEmpty()) "init.$ext" else "init_${mapLocalByKey.size}.$ext"
         if (mapRange != null) {
             downloadRangeToFile(client, resolvedMap, headers, File(outDir, name), mapRange.first, mapRange.second)
         } else {
             downloadBytesToFile(client, resolvedMap, headers, File(outDir, name))
         }
-        mapLocalName = name
+        mapLocalByKey[mapKey] = name
     }
+    mapLocalName = mapLocalByKey.values.firstOrNull()
     val segments = hlsSegmentRefs(playlistText)
     if (segments.isEmpty()) throw IOException("播放列表没有分片")
     val localNames = segments.mapIndexed { i, ref -> segmentLocalName(i, ref.uriLine, filePrefix) }
@@ -953,7 +982,27 @@ internal suspend fun downloadHlsPlaylist(
         }.awaitAll()
     }
     onProgress(segments.size, segments.size, totalBytes.get())
-    File(outDir, indexName).writeText(rewriteHlsPlaylist(playlistText, localNames, keyLocalName, mapLocalName))
+    val written = rewriteHlsPlaylist(playlistText, localNames, keyLocalName, mapLocalName, keyLocalByUri, mapLocalByKey)
+    File(outDir, indexName).writeText(written)
+    // The rewritten playlist must not reference anything missing on disk: a hole
+    // is exactly "front plays, seeking later stalls". Fail the download rather
+    // than completing a task that cannot play whole.
+    val referenced = LinkedHashSet<String>()
+    for (raw in written.lines()) {
+        val line = raw.trim()
+        when {
+            line.isEmpty() -> Unit
+            line.startsWith("#EXT-X-KEY:") || line.startsWith("#EXT-X-MAP:") ->
+                Regex("""URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+                    .find(line)?.groupValues?.getOrNull(1)?.let { referenced.add(it) }
+            !line.startsWith("#") -> referenced.add(line)
+        }
+    }
+    val missing = referenced.firstOrNull { name ->
+        val f = File(outDir, name)
+        !f.isFile || f.length() == 0L
+    }
+    if (missing != null) throw IOException("下载不完整：缺少 $missing")
 }
 
 // ── Multi-bitrate master playlists (phase 2) ────────────────────────────────────
