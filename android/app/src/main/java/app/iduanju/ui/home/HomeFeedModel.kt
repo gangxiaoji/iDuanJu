@@ -367,6 +367,23 @@ internal fun homeEntrySelectedPage(entry: HomeTopEntry, selectedKey: String?): H
     }
 
 /**
+ * True when a restored/landing scroll position is a near-top residual rather
+ * than a real remembered position (boss 2026-12-29, A2511754): item 0 with any
+ * offset, or item 1 (the hero, below the always-emitted 0dp-when-warm top
+ * spacer) at zero/small offset. Such positions render at the very top but
+ * report "scrolled" (index > 0), which pins the melt header band over the
+ * poster until the user pulls down to true zero. Landing snaps these to
+ * item 0 / offset 0; deeper remembered positions are untouched. A negative
+ * [secondItemMaxOffsetPx] restricts this to item 0 (poster grids).
+ */
+internal fun homeNearTopResidual(firstIndex: Int, firstOffset: Int, secondItemMaxOffsetPx: Int): Boolean =
+    when {
+        firstIndex == 0 -> firstOffset > 0
+        firstIndex == 1 -> firstOffset in 0..secondItemMaxOffsetPx
+        else -> false
+    }
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.

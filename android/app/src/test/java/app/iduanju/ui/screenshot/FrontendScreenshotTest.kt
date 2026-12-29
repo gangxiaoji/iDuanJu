@@ -1057,6 +1057,7 @@ class FrontendScreenshotTest {
             //    standalone (shotplugin). Its page must differ clearly from
             //    the remembered-plugin landing, proving no first-member
             //    transit page was involved.
+            ia.settings.clearLastHomePageKey()
             ia.settings.dissolveFolder(folder.id)
             val firstMember = shotWaitStable(host)
             shotSave("home-group-direct-first-member", firstMember)
@@ -1115,6 +1116,128 @@ class FrontendScreenshotTest {
             }
         } finally {
             ia.settings.dissolveFolder(folder.id)
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
+    // True-top landing (boss 2026-12-29, A2511754/A2511755): after landing
+    // and resting a few px into the hero, leaving and returning must settle
+    // at true item 0 / offset 0 — same first frame as the fresh landing, with
+    // no pinned melt band washing the poster top (the returned frame must
+    // match the landed frame in the top band, where the band would show).
+    @Test
+    fun homeGroupLandingTrueTopAfterTinyScrollLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "真顶测试组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                IdjTheme(dark = false) {
+                    CompositionLocalProvider(
+                        LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    ) {
+                        val c = IdjThemeColors
+                        Column(Modifier.fillMaxSize().background(c.bg)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("10:07", color = c.text, fontSize = 12.sp)
+                                Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val view = composeView()
+            assertNotNull("no laid-out compose host view", view)
+            val host = view!!
+            fun avgDiff(a: Bitmap, b: Bitmap, topRowsOnly: Boolean): Double {
+                var diffSum = 0L
+                var points = 0
+                val fyRange = if (topRowsOnly) 0..2 else 0..8
+                for (fy in fyRange) for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.04f + fy * 0.05f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+                return diffSum.toDouble() / (points * 3)
+            }
+            fun tinyUp() {
+                val w = host.width.toFloat()
+                val h = host.height.toFloat()
+                val downT = SystemClock.uptimeMillis()
+                val x = w / 2f
+                val y0 = h * 0.78f
+                host.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, x, y0, 0))
+                val steps = 8
+                for (step in 1..steps) {
+                    host.dispatchTouchEvent(
+                        MotionEvent.obtain(downT, downT + step * 40L, MotionEvent.ACTION_MOVE, x, y0 - step * h * 0.005f, 0),
+                    )
+                }
+                host.dispatchTouchEvent(
+                    MotionEvent.obtain(downT, downT + (steps + 1) * 40L, MotionEvent.ACTION_UP, x, y0 - steps * h * 0.005f, 0),
+                )
+            }
+            // Fresh first landing: already true item 0 / offset 0.
+            val landed = shotWaitStable(host)
+            shotSave("home-group-top-landed", landed)
+            // Rest a few px into the hero, leave, and return.
+            tinyUp()
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
+            val back = shotWaitStable(host)
+            shotSave("home-group-top-back", back)
+            val dTop = avgDiff(back, landed, topRowsOnly = true)
+            val dAll = avgDiff(back, landed, topRowsOnly = false)
+            back.recycle()
+            landed.recycle()
+            println("GROUP_TRUE_TOP topDiff=$dTop allDiff=$dAll")
+            assertTrue("returned landing must be true top with no pinned band (topDiff=$dTop)", dTop < 20.0)
+            assertTrue("returned landing must match fresh landing overall (allDiff=$dAll)", dAll < 40.0)
+        } finally {
+            runCatching { ia.settings.dissolveFolder(folder.id) }
             ia.settings.clearLastHomePageKey()
             ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
             PluginEditorialCache.invalidate("shotplugin2")

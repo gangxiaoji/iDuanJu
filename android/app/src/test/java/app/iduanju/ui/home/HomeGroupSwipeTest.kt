@@ -7,6 +7,7 @@ import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.withHomeFolderOrigin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -253,11 +254,12 @@ class HomeGroupSwipeTest {
         val locked = entries.map {
             if (it is HomeTopEntry.Folder) it.copy(folder = it.folder.copy(locked = true)) else it
         }
-        val fallback = page("plugin:fallback")
+        val s1 = (entries[2] as HomeTopEntry.Source).page
         assertEquals(
-            listOf(HomeTopEntry.Source(page("plugin:s1"))),
-            homePagerEntries(locked.dropLast(1), emptySet(), page("plugin:s1")),
+            listOf(HomeTopEntry.Source(s1)),
+            homePagerEntries(locked.dropLast(1), emptySet(), s1),
         )
+        val fallback = page("plugin:fallback")
         assertEquals(
             listOf(HomeTopEntry.Source(fallback)),
             homePagerEntries(locked.dropLast(1), emptySet(), fallback),
@@ -291,5 +293,18 @@ class HomeGroupSwipeTest {
         // Standalone source always renders itself.
         val s = entries[2] as HomeTopEntry.Source
         assertEquals("plugin:s1", homeEntrySelectedPage(s, "plugin:a2")?.key)
+    }
+
+    // Near-top residual (boss 2026-12-29 A2511754): only resting positions at
+    // the very top count; a real remembered position deeper down never snaps.
+    @Test
+    fun nearTopResidualOnlyMatchesTopRestingPositions() {
+        assertTrue(homeNearTopResidual(0, 1, 48))
+        assertFalse(homeNearTopResidual(0, 0, 48))
+        assertTrue(homeNearTopResidual(1, 0, 48))
+        assertTrue(homeNearTopResidual(1, 48, 48))
+        assertFalse(homeNearTopResidual(1, 49, 48))
+        assertFalse(homeNearTopResidual(1, 0, -1))
+        assertFalse(homeNearTopResidual(2, 0, 48))
     }
 }

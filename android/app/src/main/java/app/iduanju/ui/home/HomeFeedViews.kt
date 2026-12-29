@@ -198,6 +198,33 @@ internal fun Modifier.categoryRowOwnsHorizontalDrag(state: LazyListState): Modif
     }
 }
 
+/**
+ * Landing snap for the near-top residual above: on (re)composition, and again
+ * when the hero cache turns warm (the spacer collapses headerH -> 0dp and the
+ * same resting position can reappear as item 1 / offset 0), a residual resting
+ * position is scrolled to true item 0 / offset 0 so the settled first frame is
+ * the poster at the very top with no pinned melt band. Real remembered
+ * positions below the residual band are preserved untouched.
+ */
+@Composable
+internal fun SnapHomeNearTopResidual(list: LazyListState, heroVisible: Boolean? = null) {
+    val thresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    fun residual() = homeNearTopResidual(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, thresholdPx)
+    LaunchedEffect(list) { if (residual()) list.scrollToItem(0, 0) }
+    if (heroVisible != null) {
+        LaunchedEffect(list, heroVisible) { if (heroVisible && residual()) list.scrollToItem(0, 0) }
+    }
+}
+
+@Composable
+internal fun SnapHomeNearTopResidualGrid(grid: LazyGridState) {
+    LaunchedEffect(grid) {
+        if (homeNearTopResidual(grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset, -1)) {
+            grid.scrollToItem(0, 0)
+        }
+    }
+}
+
 @Composable
 internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val subs = remember(source) { source.subs() }
@@ -243,6 +270,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     }
     val heroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
     SideEffect { heroReport(heroVisible && topInset == 0.dp) }
+    SnapHomeNearTopResidual(list, heroVisible)
     val scope = rememberCoroutineScope()
     var refreshing by remember(tab) { mutableStateOf(false) }
     GlassPullToRefresh(refreshing, {
@@ -378,6 +406,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val edHeroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
     val edHeroReport = LocalHomeHeroVisible.current
     SideEffect { edHeroReport(edHeroVisible && edTopInset == 0.dp) }
+    SnapHomeNearTopResidual(list, edHeroVisible)
 
     GlassPullToRefresh(refreshing, {
         if (!refreshing) scope.launch {
@@ -436,6 +465,7 @@ private fun PluginSingleBoardPage(
     var error by remember(boardId) { mutableStateOf<String?>(null) }
     val grid = rememberSaveable(boardId, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
+    SnapHomeNearTopResidualGrid(grid)
     DisposableEffect(boardId, grid) {
         onDispose {
             bucket.firstIndex = grid.firstVisibleItemIndex
