@@ -308,6 +308,23 @@ class HomeGroupSwipeTest {
         assertFalse(homeNearTopResidual(2, 0, 48))
     }
 
+    // First-frame header (boss 2026-12-29 A2520739): at the exact top the
+    // list may report the hero as first visible (item 1 / offset 0, below
+    // the 0dp-when-warm spacer). That renders at the very top and must not
+    // count as scrolled, or the pinned light band covers the poster until
+    // a light slide. Any real offset into the hero, or a deeper item,
+    // still pins the header.
+    @Test
+    fun listScrolledPastTopTreatsExactTopHeroAsNotScrolled() {
+        assertFalse(homeListScrolledPastTop(0, 0))
+        assertFalse(homeListScrolledPastTop(1, 0))
+        assertFalse(homeListScrolledPastTop(1, 12))
+        assertTrue(homeListScrolledPastTop(0, 13))
+        assertTrue(homeListScrolledPastTop(1, 13))
+        assertTrue(homeListScrolledPastTop(2, 0))
+        assertTrue(homeListScrolledPastTop(5, 0))
+    }
+
     @Test
     fun normalizedRestoreCollapsesResidualToTrueTop() {
         assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 1, 48))
