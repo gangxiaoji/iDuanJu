@@ -249,6 +249,17 @@ internal object MediaHeadCache {
     }
 }
 
+internal fun subtitleLangScore(tag: String?, targetTag: String): Int {
+    val t = tag?.takeIf { it.isNotBlank() && it != "und" } ?: return 0
+    if (t.equals(targetTag, ignoreCase = true)) return 2
+    val a = java.util.Locale.forLanguageTag(t).language
+    val b = java.util.Locale.forLanguageTag(targetTag).language
+    return if (a.isNotEmpty() && a.equals(b, ignoreCase = true)) 1 else 0
+}
+
+internal fun subtitlePreferenceScore(tag: String?, label: String, pref: String): Int =
+    when (subtitleLangScore(tag, pref)) { 2 -> 3; 1 -> 2; else -> if (label == pref) 1 else 0 }
+
 internal object PlayerSources {
     /** Shared request path used by the DataSource factory and strict-DASH integration tests. */
     internal fun requestClient(lan: Boolean, targetUrl: String? = null, strictDash: Boolean = false): OkHttpClient =
@@ -291,12 +302,16 @@ internal object PlayerSources {
     fun create(context: Context, p: Playable): MediaSource {
         val uri = if (p.uri.startsWith("/")) Uri.fromFile(File(p.uri)) else Uri.parse(p.uri)
         val kind = p.kind ?: if (p.hls) MediaKind.Hls else null
+        val subtitleConfigs = p.subtitles.mapIndexedNotNull { i, sub -> subtitle(sub, i) }
+        val defaultSubtitle = bestSubtitleIndex(subtitleConfigs)
         val item = MediaItem.Builder().setUri(uri)
             .apply {
                 if (kind == MediaKind.Dash) setMimeType(MimeTypes.APPLICATION_MPD)
                 else kind?.mime?.let { setMimeType(it) }
             }
-            .setSubtitleConfigurations(p.subtitles.mapNotNull(::subtitle).mapIndexed { i, s -> if (i == 0) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s })
+            .setSubtitleConfigurations(subtitleConfigs.mapIndexed { i, s ->
+                if (i == defaultSubtitle) s.buildUpon().setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build() else s
+            })
             .build()
         val extractors = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
@@ -305,18 +320,27 @@ internal object PlayerSources {
             .setLoadErrorHandlingPolicy(errorPolicy).createMediaSource(item)
     }
 
-    private fun subtitle(s: HGSubtitle): MediaItem.SubtitleConfiguration? {
+    private fun subtitle(s: HGSubtitle, index: Int): MediaItem.SubtitleConfiguration? {
         if (s.url.isBlank()) return null
-        val hint = (s.format.orEmpty() + " " + s.url.substringBefore('?').substringAfterLast('.')).lowercase()
-        val mime = when {
-            "vtt" in hint -> MimeTypes.TEXT_VTT
-            "ass" in hint || "ssa" in hint -> MimeTypes.TEXT_SSA
-            "ttml" in hint || "dfxp" in hint || "xml" in hint -> MimeTypes.APPLICATION_TTML
-            else -> MimeTypes.APPLICATION_SUBRIP
-        }
+        val pathExt = runCatching { Uri.parse(s.url.substringBefore('#')).lastPathSegment?.substringAfterLast('.', "")?.lowercase() }.getOrNull().orEmpty()
+        val ext = pathExt.takeIf { it in SUBTITLE_MIME_BY_EXT } ?: s.format?.trim()?.lowercase()?.removePrefix(".")
+        val mime = ext?.let { SUBTITLE_MIME_BY_EXT[it] } ?: MimeTypes.APPLICATION_SUBRIP // legacy plugins without extension remain usable
+        val lang = s.language?.ifBlank { null }
         return MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLabel(s.name.ifBlank { null })
-            .setLanguage(s.language?.ifBlank { null }).setId("ext:" + s.url.hashCode()).build()
+            .setLanguage(lang).setId("ext:$index:${lang ?: "und"}").build()
     }
+
+    private fun bestSubtitleIndex(subtitles: List<MediaItem.SubtitleConfiguration>): Int {
+        if (subtitles.isEmpty()) return -1
+        val system = java.util.Locale.getDefault().toLanguageTag()
+        return subtitles.indices.maxByOrNull { i -> subtitleLangScore(subtitles[i].language, system) } ?: 0
+    }
+
+    private val SUBTITLE_MIME_BY_EXT = mapOf(
+        "vtt" to MimeTypes.TEXT_VTT, "srt" to MimeTypes.APPLICATION_SUBRIP,
+        "ass" to MimeTypes.TEXT_SSA, "ssa" to MimeTypes.TEXT_SSA,
+        "ttml" to MimeTypes.APPLICATION_TTML, "dfxp" to MimeTypes.APPLICATION_TTML,
+    )
 }
 
 /**

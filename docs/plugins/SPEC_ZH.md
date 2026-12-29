@@ -51,7 +51,7 @@ manga18fx/
 | `category` | `{ id, page, filters }` | `{ items, page, hasMore }` | 分类翻页，`page` 从 1 开始 |
 | `search` | `{ keyword, page }` | `{ items, page, hasMore }` | 全局搜索会并发调用所有开着的插件 |
 | `detail` | `{ id }` | 视频：`{ title, cover, desc, lines:[{name, episodes:[{id,name}]}], blocks?, mode?, items? }`；漫画：`{ title, cover, desc, chapters:[{id,name}] }` | 进详情页或二级列表 |
-| `play` | `{ line, episodeId, id }` | `{ streams:[{ url?, format, headers, proxy?, dash? }], subtitles?, danmaku?, skip? }` | 点播放；`expiresAt` 到期前会再调。Android 双轨 DASH 见 §4 |
+| `play` | `{ line, episodeId, id }` | `{ streams:[{ url?, format, headers, proxy?, dash?, subtitles? }], subtitles?, danmaku?, skip? }` | 点播放；`expiresAt` 到期前会再调。Android 双轨 DASH 见 §4 |
 | `pages` | `{ chapterId }` | `{ images:[{ url, transform? }], headers? }` | 漫画进章节 |
 | `danmaku` | `{ episodeKey, episodeId, seriesId, id, line, title, episodeName, ep, url, from, to }` | `{ items:[{ time, text, color?, mode?, likes? }], truncated? }` 等 | 可选；支持独立 `danmaku()` 导出或由 `play()` 直接返回 |
 | `filterPanel` | `{ genre? }` | `{ rows:[{ type, name, selectType?: "single"\|"multi"\|1\|2, items:[{ id, name }] }] }` | 可选；分类找片多维筛选面板（配合 `category({ id: "__filter", filters, offset, sessionId, seenIds })`） |
@@ -128,15 +128,28 @@ recommendations: [
 
 ```js
 return {
-  streams: [{
-    name: '1080P', url: 'https://cdn.example.com/x/index.m3u8', format: 'hls',
-    headers: { Referer: 'https://example.com/' },
-    proxy: { stripFakeHeader: 'auto' }          // TS 段前有假 PNG 头时
-  }],
-  subtitles: [{ url: 'https://example.com/a.vtt', lang: 'zh', format: 'vtt' }],
+  streams: [
+    {
+      name: '1080P', url: 'https://cdn.example.com/1080.m3u8', format: 'hls',
+      headers: { Referer: 'https://example.com/' },
+      proxy: { stripFakeHeader: 'auto' },
+      subtitles: [{ url: 'https://example.com/1080.vtt', lang: 'zh-Hans', format: 'vtt', name: '简体中文' }]
+    },
+    {
+      name: '720P', url: 'https://cdn.example.com/720.m3u8', format: 'hls',
+      subtitles: [{ url: 'https://example.com/720.srt', lang: 'zh', format: 'srt' }]
+    }
+  ],
+  // 可选：顶层字幕应用到所有清晰度；流内字幕只跟随对应 stream。
+  subtitles: [{ url: 'https://example.com/all.vtt', lang: 'en', format: 'vtt' }],
+  danmaku: { url: 'https://comment.example.com/ep1.xml', headers: { Referer: 'https://example.com/' } },
   skip: { introEnd: 90 }
 };
 ```
+
+字幕项使用 `{ url, lang?, language?, format?, name?, label?, title? }`；`format` 可用 `vtt`、`srt`、`ass`、`ssa`、`ttml`、`dfxp`，省略时按已知文件扩展名推断。顶层字幕会提供给每条流，流内字幕优先，重复 URL 只留一条。字幕地址遵循与视频流相同的 HTTPS、无 URL 凭据、无端口或 443 规则；不合格字幕单独忽略，不影响视频流。
+
+`play().danmaku` 可返回 URL 字符串、`{ url, headers }`、`{ items: [...] }` 或 `{ xml: "..." }`；也兼容直接返回 XML 文本。URL 形式由 App 请求，`headers` 只接受 `Referer`、`User-Agent`、`Origin`、`Accept`、`Accept-Language`。`items` 与 `xml` 由 App 原生解析并绘制，不会另行调用 `danmaku()`；原有独立 `danmaku(arg)` 导出仍然支持。
 
 `proxy` 能声明的处理（都由 App 原生代码执行，插件不在播放热路径里跑代码）：`stripFakeHeader`（去假头）、`hlsKey`（覆盖 AES-128 key）、`segmentDecrypt`（分段解密）、`drm: {type:'cenc-ctr', key}`（CENC MP4 解密）、`rewriteHosts`（段地址换 CDN）。
 图片同理：`transform: {type:'stripes', segments: 10}` 让 App 原生把打乱的横条拼回去（18comic 这类）；`{type:'aes', ...}` 解密加密图片（黄果封面这类）。

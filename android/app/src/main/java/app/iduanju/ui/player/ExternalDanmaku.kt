@@ -20,8 +20,10 @@ internal object ExternalDanmaku {
     private val node = Regex("""<d\s+[^>]*?p="([^"]*)"[^>]*>(.*?)</d>""", RegexOption.DOT_MATCHES_ALL)
 
     /** Blocking; call off the main thread. [lan]: may the address lead into the local network. */
-    fun fetch(url: String, lan: Boolean = true): HGDanmakuResult = try {
-        val text = PlayerHttp.client(lan).newCall(Request.Builder().url(url).header("User-Agent", app.iduanju.core.cms.MacCMS.UA).build()).execute().use { resp ->
+    fun fetch(url: String, lan: Boolean = true, headers: Map<String, String> = emptyMap()): HGDanmakuResult = try {
+        val request = Request.Builder().url(url).header("User-Agent", app.iduanju.core.cms.MacCMS.UA)
+        PlayerHttp.safe(headers).forEach { (name, value) -> request.header(name, value) }
+        val text = PlayerHttp.client(lan, url).newCall(request.build()).execute().use { resp ->
             if (!resp.isSuccessful) return HGDanmakuResult(emptyList(), error = "弹幕 HTTP ${resp.code}")
             val body = resp.body ?: return HGDanmakuResult(emptyList())
             // OkHttp only undoes gzip; the Bilibili endpoint answers with a raw deflate stream.

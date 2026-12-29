@@ -254,7 +254,7 @@ class PlaybackClock {
 
 /** One selectable audio / subtitle track. */
 @Stable
-class TrackChoice(val label: String, val detail: String, val selected: Boolean, internal val group: Tracks.Group, internal val index: Int)
+class TrackChoice(val label: String, val detail: String, val selected: Boolean, internal val group: Tracks.Group, internal val index: Int, val languageTag: String? = null, val supported: Boolean = true)
 
 /**
  * Everything the one player knows, for every source: short drama, long video, TVBox VOD, TVBox live, novel video
@@ -317,8 +317,10 @@ class PlayerSession internal constructor(
     val hasNext: Boolean get() = if (channelList) episodes.size > 1 else epIndex >= 0 && epIndex + 1 < episodes.size
     /** Official 红果 comments, or the address a TVBox source delivered with the stream. */
     var danmakuUrl by mutableStateOf<String?>(null)
+    var danmakuItems by mutableStateOf<List<app.iduanju.core.hongguo.HGDanmaku>?>(null)
+    var danmakuHeaders by mutableStateOf<Map<String, String>>(emptyMap())
         private set
-    val danmakuCapable: Boolean get() = seriesId.all { it.isDigit() } || danmakuUrl != null || PluginDanmaku.capable(seriesId)
+    val danmakuCapable: Boolean get() = seriesId.all { it.isDigit() } || danmakuUrl != null || danmakuItems != null || PluginDanmaku.capable(seriesId)
 
     var streams by mutableStateOf<List<HGStream>>(emptyList())
         private set
@@ -462,6 +464,7 @@ class PlayerSession internal constructor(
             audioTracks = choices(tracks, C.TRACK_TYPE_AUDIO)
             textTracks = choices(tracks, C.TRACK_TYPE_TEXT)
             recordDashDiagnostic("track_selection")
+            reapplySubtitlePref()
         }
         // videoFormat / audioFormat are populated once the renderers start, after onTracksChanged
         override fun onRenderedFirstFrame() = frameShown("rendered_first_frame")
@@ -617,7 +620,7 @@ class PlayerSession internal constructor(
         watchedMs[0] = 0L
         resetAttempts()
         cutAt = -1L
-        streams = emptyList(); stream = null; danmakuUrl = null
+        streams = emptyList(); stream = null; danmakuUrl = null; danmakuItems = null; danmakuHeaders = emptyMap()
         ended = false
         replay = null
         holding = false
@@ -699,7 +702,7 @@ class PlayerSession internal constructor(
         lineIndex = index
         epIndex = episodeIndexOnLine(index, number).takeIf { it >= 0 }
             ?: epIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0))
-        streams = emptyList(); stream = null; danmakuUrl = null
+        streams = emptyList(); stream = null; danmakuUrl = null; danmakuItems = null; danmakuHeaders = emptyMap()
         refreshed = false; resniffed = false
     }
 
@@ -768,7 +771,7 @@ class PlayerSession internal constructor(
                     EpisodeCache.peek(ep.vid)?.takeIf { prefer == null || it.quality == prefer } else null
                 if (quick != null) {
                     EpisodeCache.peekResolved(ep)?.let { r ->
-                        streams = r.streams; danmakuUrl = r.danmaku
+                        streams = r.streams; danmakuUrl = r.danmaku; danmakuItems = r.danmakuItems; danmakuHeaders = r.danmakuHeaders
                         stream = r.streams.firstOrNull { it.quality == quick.quality && it.codec == quick.codec }
                     }
                     reused = quick.hls || !quick.uri.startsWith("/")
@@ -779,7 +782,7 @@ class PlayerSession internal constructor(
                 status = if (live) "正在连接…" else "取流中…"
                 // Episode 1 of a 播完连刷推荐 drama is usually already prepared; fall back to a fresh resolve on any failure.
                 val prepared = if (useVidCache && forced == null && !forceResolve && !channelList) PlayerNextDrama.takePrepared(ep.vid)?.let { pre ->
-                    try { pre.await() } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
+                    try { pre.await().takeUnless { isExpired(it.expiresAt) } } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
                 } else null
                 val program = replay
                 reused = prepared != null || !forceResolve && EpisodeCache.peekResolved(ep) != null
@@ -787,13 +790,15 @@ class PlayerSession internal constructor(
                     else EpisodeCache.peekResolved(ep)?.takeIf { prepared != null && !forceResolve } ?: EpisodeCache.resolve(ep, forceResolve).await()
                 streams = r.streams
                 danmakuUrl = r.danmaku
+                danmakuItems = r.danmakuItems
+                danmakuHeaders = r.danmakuHeaders
                 val s = forced?.let { f -> r.streams.firstOrNull { it.streamId == f.streamId } ?: r.streams.firstOrNull { it.quality == f.quality } }
                     ?: withContext(Dispatchers.Default) { DecoderCaps.pick(r.streams, prefer) } ?: throw IllegalStateException(r.err ?: "无可用流")
                 stream = s
                 openedAt = System.currentTimeMillis()
                 val p = prepared?.takeIf { it.quality == s.quality } ?: EpisodeCache.open(
                     ep.vid, s, channelList, forceSniff,
-                    candidateIndex = EpisodeCache.candidateIndexOf(r.streams, s),
+                    candidateIndex = EpisodeCache.candidateIndexOf(r.streams, s), expiresAt = r.expiresAt,
                 ) { status = it }
                 if (!channelList && useVidCache) EpisodeCache.remember(ep.vid, p)
                 play(ep, p, startAt)
@@ -1374,15 +1379,16 @@ class PlayerSession internal constructor(
         for (g in tracks.groups) {
             if (g.type != type) continue
             for (i in 0 until g.length) {
-                if (!g.isTrackSupported(i)) continue
+                val supported = g.isTrackSupported(i)
                 val f = g.getTrackFormat(i)
                 val n = out.size + 1
-                val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }?.let { java.util.Locale.forLanguageTag(it).displayLanguage.ifBlank { it } }
+                val languageTag = f.language?.takeIf { it.isNotBlank() && it != "und" }
+                val lang = languageTag?.let { java.util.Locale.forLanguageTag(it).displayLanguage.ifBlank { it } }
                 val label = f.label?.takeIf { it.isNotBlank() } ?: lang ?: if (type == C.TRACK_TYPE_AUDIO) "音轨 $n" else "字幕 $n"
-                val detail = if (type == C.TRACK_TYPE_AUDIO) listOfNotNull(
+                val detail = if (!supported) "不支持" else if (type == C.TRACK_TYPE_AUDIO) listOfNotNull(
                     lang?.takeIf { it != label }, TechTags.audioName(f.sampleMimeType), f.channelCount.takeIf { it > 0 }?.let { if (it == 6) "5.1" else if (it == 8) "7.1" else "$it.0" },
                 ).joinToString(" · ") else lang?.takeIf { it != label }.orEmpty()
-                out.add(TrackChoice(label, detail, g.isTrackSelected(i), g, i))
+                out.add(TrackChoice(label, detail, supported && g.isTrackSelected(i), g, i, languageTag, supported))
             }
         }
         return out
@@ -1393,13 +1399,34 @@ class PlayerSession internal constructor(
             .setOverrideForType(TrackSelectionOverride(t.group.mediaTrackGroup, t.index)).build()
     }
 
-    /** null = subtitles off. */
+    /** null = subtitles off. The chosen preference is restored when tracks change. */
     fun selectText(t: TrackChoice?) {
+        if (t != null && !t.supported) { hint = "该字幕暂不支持"; return }
+        applyTextSelection(t, persist = true)
+        hint = if (t == null) "字幕：关闭" else "字幕：${t.label}"
+    }
+
+    private fun applyTextSelection(t: TrackChoice?, persist: Boolean) {
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, t == null)
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .apply { if (t != null) addOverride(TrackSelectionOverride(t.group.mediaTrackGroup, t.index)) }.build()
-        hint = if (t == null) "字幕：关闭" else "字幕：${t.label}"
+        if (persist) {
+            PlayerPrefs.setSubtitleEnabled(ctx, t != null)
+            PlayerPrefs.setSubtitleLang(ctx, t?.languageTag ?: t?.label)
+        }
+    }
+
+    private fun reapplySubtitlePref() {
+        if (!PlayerPrefs.getSubtitleEnabled(ctx)) {
+            if (textTracks.any { it.selected }) applyTextSelection(null, persist = false)
+            return
+        }
+        val pref = PlayerPrefs.getSubtitleLang(ctx) ?: return
+        fun score(t: TrackChoice) = subtitlePreferenceScore(t.languageTag, t.label, pref)
+        val match = textTracks.filter { it.supported }.maxByOrNull(::score) ?: return
+        val current = textTracks.firstOrNull { it.selected && it.supported }
+        if (score(match) > (current?.let(::score) ?: 0)) applyTextSelection(match, persist = false)
     }
 
     // ── clock / progress ────────────────────────────────────────────────────────────────────────────────

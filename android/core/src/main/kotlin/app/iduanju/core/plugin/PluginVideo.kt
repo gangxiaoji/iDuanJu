@@ -424,12 +424,13 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         val rawStreams = PluginOut.objs(o.opt("streams"), 12)
         val pluginStreamCandidates = rawStreams.count { st ->
             PluginOut.s(st.opt("url"), 2000).isNotEmpty() ||
-                (PluginOut.s(st.opt("format"), 20) == "dash" && st.optJSONObject("dash") != null)
+                (PluginOut.s(st.opt("format"), 20).equals("dash", ignoreCase = true) && st.optJSONObject("dash") != null)
         }
+        val topSubtitles = parseSubtitles(o.opt("subtitles"))
         val streams = rawStreams.mapIndexedNotNull { i, st ->
             val rawUrl = PluginOut.url(st.opt("url"))
-            val rawFormat = PluginOut.s(st.opt("format"), 20)
-            val fmt = rawFormat.ifEmpty { if (rawUrl.contains(".m3u8")) "hls" else "mp4" }
+            val rawFormat = PluginOut.s(st.opt("format"), 20).lowercase()
+            val fmt = rawFormat.ifEmpty { if (isM3u8Url(rawUrl)) "hls" else "mp4" }
             val rawDash = st.optJSONObject("dash")
             if (fmt == "dash") {
                 val rawVideo = rawDash?.optJSONObject("video")
@@ -480,7 +481,7 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                     width = video.width ?: 0, height = video.height ?: 0, codec = video.codecs,
                     bitrate = video.bandwidth.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     kind = HGStreamKind.dash, headers = h, format = "dash", dash = dash,
-                    dashResolveId = resolveAttempt, dashCandidateIndex = i,
+                    dashResolveId = resolveAttempt, dashCandidateIndex = i, subtitles = parseSubtitles(st.opt("subtitles")),
                 )
             }
             val u = PluginOut.url(st.opt("url"))
@@ -525,15 +526,81 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
                 height = diagnosticPositiveInt(st.opt("height"), HGDashLimits.MAX_DIMENSION) ?: 0,
                 codec = PluginOut.s(st.opt("codec") ?: st.opt("codecs"), 100),
                 bitrate = diagnosticPositiveInt(st.opt("bitrate")) ?: diagnosticPositiveInt(st.opt("bandwidth")) ?: 0,
-                key = key, kind = kind, headers = h, hlsManifest = inlineManifest,
+                key = key, kind = kind, headers = h, hlsManifest = inlineManifest, subtitles = parseSubtitles(st.opt("subtitles")),
             )
         }
         val first = streams.firstOrNull() ?: throw ProviderException.upstream(
             if (pluginStreamCandidates == 0) "插件 play() 未返回流地址"
             else "插件返回的流地址被宿主校验拒绝",
         )
-        return HGResolvedVideo(ep.vid, first.url, streams = streams, expiresAt = o.optLong("expiresAt"),
-            danmaku = PluginOut.url(o.opt("danmaku")).ifEmpty { null })
+        val attachedStreams = streams.map { stream -> stream.copy(subtitles = (stream.subtitles + topSubtitles).distinctBy { it.url }.take(20)) }
+        val dm = parsePlayDanmaku(o.opt("danmaku"))
+        return HGResolvedVideo(ep.vid, first.url, streams = attachedStreams, expiresAt = normalizeExpiresAt(o.optLong("expiresAt")),
+            danmaku = dm.url, danmakuItems = dm.items, danmakuHeaders = dm.headers)
+    }
+
+    /** Plugin media URLs use the same scheme/credential/port contract as play().streams;
+     * intentionally do not add an upstream-only DNS or public-IP filter here. */
+    private fun validPluginMediaUrl(raw: Any?): String? {
+        val url = PluginOut.url(raw)
+        if (url.isEmpty()) return null
+        val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        if (parsed.scheme != "https" || parsed.host.isNullOrBlank() || parsed.rawUserInfo != null || (parsed.port != -1 && parsed.port != 443)) return null
+        return url
+    }
+
+    private fun parseSubtitles(raw: Any?): List<HGSubtitle> {
+        val array = raw as? JSONArray ?: return emptyList()
+        val out = ArrayList<HGSubtitle>()
+        val seen = HashSet<String>()
+        for (i in 0 until minOf(array.length(), 40)) {
+            val row = array.optJSONObject(i) ?: continue
+            val url = validPluginMediaUrl(row.opt("url"))
+            if (url == null) {
+                inst.host.log("✕ 丢弃不符合插件播放地址规则的字幕项 #${i + 1}")
+                continue
+            }
+            if (!seen.add(url)) continue
+            val language = PluginOut.s(row.opt("lang"), 32).ifBlank { PluginOut.s(row.opt("language"), 32) }.ifBlank { null }
+            val pathExt = runCatching { java.net.URI(url).path.substringAfterLast('.', "").lowercase() }.getOrNull().orEmpty()
+            val format = PluginOut.s(row.opt("format"), 20).lowercase().ifBlank {
+                pathExt.takeIf { it in setOf("vtt", "srt", "ass", "ssa", "ttml", "dfxp") }.orEmpty()
+            }.ifBlank { null }
+            val explicitName = PluginOut.s(row.opt("name"), 80).ifBlank { PluginOut.s(row.opt("label"), 80) }.ifBlank { PluginOut.s(row.opt("title"), 80) }
+            val name = explicitName.ifBlank {
+                language?.let { tag ->
+                    when (tag.lowercase()) {
+                        "zh", "zh-cn", "zh-hans", "chi", "zho" -> "简体中文"
+                        "zh-tw", "zh-hant", "zh-hk" -> "繁体中文"
+                        "en", "en-us", "eng" -> "English"
+                        "ja", "jpn" -> "日本語"
+                        "ko", "kor" -> "한국어"
+                        else -> tag
+                    }
+                } ?: "外挂字幕"
+            }.let { base -> if (explicitName.isBlank() && format != null) "$base (${format.uppercase()})" else base }
+            out += HGSubtitle(name, url, language, format)
+            if (out.size >= 20) break
+        }
+        return out
+    }
+
+    private data class PlayDanmaku(val url: String? = null, val headers: Map<String, String> = emptyMap(), val items: List<HGDanmaku>? = null)
+
+    private fun parsePlayDanmaku(raw: Any?): PlayDanmaku {
+        if (raw is String) {
+            val url = PluginOut.url(raw)
+            if (url.isNotEmpty()) return validPluginMediaUrl(url)?.let { PlayDanmaku(url = it) } ?: PlayDanmaku()
+            if (raw.trimStart().startsWith("<")) return PlayDanmaku(items = parseDanmakuPayload(raw).items.takeIf { it.isNotEmpty() })
+            return PlayDanmaku()
+        }
+        val row = raw as? JSONObject ?: return PlayDanmaku()
+        val url = PluginOut.url(row.opt("url"))
+        val headers = PluginOut.headers(row.opt("headers"))
+        if (url.isNotEmpty()) return validPluginMediaUrl(url)?.let { PlayDanmaku(url = it, headers = headers) } ?: PlayDanmaku()
+        if (row.has("items")) return PlayDanmaku(items = parseDanmakuPayload(row).items.takeIf { it.isNotEmpty() })
+        if (row.has("xml")) return PlayDanmaku(items = parseDanmakuPayload(row).items.takeIf { it.isNotEmpty() })
+        return PlayDanmaku()
     }
 
     fun hasDanmaku(): Boolean = "danmaku" in m.capabilities || DANMAKU_EXPORT_RE.containsMatchIn(inst.bundle.source)
@@ -873,6 +940,19 @@ class PluginVideo(val inst: PluginInstance, private val extraDomains: List<Strin
         private val DANMAKU_EXPORT_RE = Regex("""(?:async\s+)?danmaku\s*(?:\(|:)""")
         private fun b64(s: String) = Base64Codec.encodeUrlNoPadding(s.toByteArray())
         private fun unb64(s: String) = String(Base64Codec.decodeUrl(s))
+        /** Plugin `expiresAt` has historically been emitted as seconds or milliseconds. Normalize
+         * once to epoch milliseconds so cache readers use one unit; missing/non-positive stays 0. */
+        internal fun normalizeExpiresAt(raw: Long): Long = when {
+            raw <= 0L -> 0L
+            raw < 1_000_000_000_000L -> if (raw > Long.MAX_VALUE / 1000L) Long.MAX_VALUE else raw * 1000L
+            else -> raw
+        }
+
+        /** Decide HLS from the path extension only, not a query or fragment that happens to contain `.m3u8`. */
+        fun isM3u8Url(raw: String): Boolean = runCatching {
+            java.net.URI(raw).path?.substringAfterLast('/', "")?.endsWith(".m3u8", ignoreCase = true) == true
+        }.getOrDefault(false)
+
         fun isPlugin(id: String) = id.startsWith("plugin:")
         fun sid(pid: String, id: String) = "plugin:$pid:${b64(id)}"
         fun parseSid(s: String): Pair<String, String>? { val p = s.split(":"); return if (p.size == 3 && p[0] == "plugin") runCatching { p[1] to unb64(p[2]) }.getOrNull() else null }

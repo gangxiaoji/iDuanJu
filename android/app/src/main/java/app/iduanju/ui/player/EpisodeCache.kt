@@ -46,7 +46,16 @@ data class Playable(
     val dashAudioRepresentationId: Int? = null,
     val dashVideoWidth: Int? = null,
     val dashVideoHeight: Int? = null,
+    /** Source address expiry; 0 means no stated expiry or a durable local item. */
+    val expiresAt: Long = 0,
 )
+
+/** Plugin timestamps may be Unix seconds or milliseconds. */
+internal fun isExpired(expiresAt: Long, now: Long = System.currentTimeMillis()): Boolean {
+    if (expiresAt <= 0L) return false
+    val expiryMs = if (expiresAt < 1_000_000_000_000L) (expiresAt * 1000L).coerceAtLeast(0L) else expiresAt
+    return expiryMs <= now
+}
 
 /**
  * Resolving, opening and warming up episodes.
@@ -151,7 +160,7 @@ object EpisodeCache {
                     }
                     else -> return p
                 }
-            } else if (hit.fresh(RESOLVE_TTL_MS)) return p else ready.remove(vid)
+            } else if (hit.fresh(RESOLVE_TTL_MS) && !isExpired(p.expiresAt)) return p else ready.remove(vid)
         }
         val f = disk[safeName(vid)] ?: return null
         if (f.length() <= 0) { disk.remove(safeName(vid)); return null }
@@ -160,7 +169,8 @@ object EpisodeCache {
     }
 
     /** The streams of an episode that was already resolved and is still valid. */
-    fun peekResolved(ep: HGEpisode): HGResolvedVideo? = resolved[key(ep)]?.takeIf { it.fresh(RESOLVE_TTL_MS) }?.value
+    fun peekResolved(ep: HGEpisode): HGResolvedVideo? = resolved[key(ep)]
+        ?.takeIf { it.fresh(RESOLVE_TTL_MS) && !isExpired(it.value.expiresAt) }?.value
 
     /** Decoded first video frame, for instant swipe-back and next-episode previews. */
     fun peekFirstFrame(vid: String): android.graphics.Bitmap? = synchronized(firstFrames) { firstFrames.get(vid) }
@@ -206,10 +216,10 @@ object EpisodeCache {
     fun abandon(keep: String?) { resolving.values.filter { it.vid != keep && TVBoxId.isTVBox(it.vid) }.forEach { it.task.cancel() } }
 
     /** [live] streams are always played from their own address: a rewritten playlist would be a snapshot. */
-    suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, candidateIndex: Int = -1, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
+    suspend fun open(vid: String, s: HGStream, live: Boolean = false, forceSniff: Boolean = false, candidateIndex: Int = -1, expiresAt: Long = 0, onStatus: (String) -> Unit = {}): Playable = withContext(Dispatchers.IO) {
         if (s.key.isNotEmpty() && s.kind == HGStreamKind.mp4Cenc) return@withContext openCenc(vid, s)
         if (usesStructuredDashPipeline(vid, s)) {
-            return@withContext openDash(vid, s, candidateIndex = candidateIndex)
+            return@withContext openDash(vid, s, candidateIndex = candidateIndex, expiresAt = expiresAt)
         }
         var kind = if (forceSniff) null else MediaKinds.guess(s.url, s.format, s.kind)
         val sniffed = kind == null
@@ -218,9 +228,9 @@ object EpisodeCache {
         }
         if (kind == MediaKind.Hls && !live) {
             onStatus("解析播放列表…")
-            localPlaylist(vid, s)?.let { return@withContext it.copy(sniffed = sniffed) }
+            localPlaylist(vid, s)?.let { return@withContext it.copy(sniffed = sniffed, expiresAt = expiresAt) }
         }
-        Playable(s.url, s.quality, s.codec, false, hls = kind == MediaKind.Hls, headers = s.headers, kind = kind, subtitles = s.subtitles, live = live, sniffed = sniffed, lan = s.lan)
+        Playable(s.url, s.quality, s.codec, false, hls = kind == MediaKind.Hls, headers = s.headers, kind = kind, subtitles = s.subtitles, live = live, sniffed = sniffed, lan = s.lan, expiresAt = expiresAt)
     }
 
     /** DASH is exposed to Media3 only as a generated local MPD; signed track URLs are never logged. */
@@ -229,6 +239,7 @@ object EpisodeCache {
         s: HGStream,
         outputDirectory: File = dir(),
         candidateIndex: Int = -1,
+        expiresAt: Long = 0,
     ): Playable {
         val dash = s.dash ?: throw IllegalArgumentException("DASH 双轨信息不可用")
         val structuredDash = usesStructuredDashPipeline(vid, s)
@@ -292,6 +303,7 @@ object EpisodeCache {
             dashAudioRepresentationId = dash.audio.id.takeIf { bilibiliDash },
             dashVideoWidth = dash.video.width.takeIf { bilibiliDash },
             dashVideoHeight = dash.video.height.takeIf { bilibiliDash },
+            expiresAt = expiresAt,
         )
     }
 
@@ -312,7 +324,6 @@ object EpisodeCache {
         val hasHlsKey = s.key.isNotEmpty() && s.kind == HGStreamKind.hls
         if (!hasInline && !hasHlsKey && !app.iduanju.core.hls.HLSAdFilter.enabled) return null
         val headers = PlayerHttp.safe(s.headers)
-        var renditions = false
         val prep = try {
             app.iduanju.core.hls.HLSLocal.prepare(s.url) { u ->
                 if (hasInline && u == s.url) {
@@ -320,13 +331,13 @@ object EpisodeCache {
                 } else {
                     PlayerHttp.quick(s.lan, 5_000).newCall(Request.Builder().url(u).apply { headers.forEach { (k, v) -> header(k, v) } }.build()).execute().use { resp ->
                         if (!resp.isSuccessful) throw java.io.IOException("播放列表 HTTP ${resp.code}")
-                        PlayerHttp.playlist(resp).also { if (Regex("#EXT-X-MEDIA:[^\\n]*TYPE=AUDIO[^\\n]*URI=").containsMatchIn(it)) renditions = true }
+                        PlayerHttp.playlist(resp)
                     }
                 }
             }
         } catch (e: Exception) { android.util.Log.i("IDJ", "playlist prepare failed: ${e.message}"); return null }
         var text = prep.text
-        if (renditions || !text.trimStart('﻿').startsWith("#EXTM3U")) return null
+        if (app.iduanju.core.hls.HLSLocal.hasSeparateRenditions(text) || !text.trimStart('﻿').startsWith("#EXTM3U")) return null
         if (!hasInline && "#EXT-X-ENDLIST" !in text && "#EXT-X-PLAYLIST-TYPE:VOD" !in text) return null
         val keyBytes = if (hasHlsKey) hexToBytes(s.key)?.takeIf { it.size == 16 } else null
         if (keyBytes != null) {
@@ -406,7 +417,7 @@ object EpisodeCache {
         inflight[ep.vid]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
             val r = resolve(ep).await()
             val s = DecoderCaps.pick(r.streams, prefer) ?: throw Exception(r.err ?: "无可用流")
-            open(ep.vid, s, candidateIndex = candidateIndexOf(r.streams, s)).also { p ->
+            open(ep.vid, s, candidateIndex = candidateIndexOf(r.streams, s), expiresAt = r.expiresAt).also { p ->
                 remember(ep.vid, p)
                 if (p.uri.startsWith("$CENC_SCHEME://")) CencStore.get(p.uri.removePrefix("$CENC_SCHEME://"))?.prefetch(CENC_WARM_BYTES)
                 else if (p.uri.startsWith("/") && !p.hls) scope.launch { cacheFirstFrame(ep.vid, p.uri) }

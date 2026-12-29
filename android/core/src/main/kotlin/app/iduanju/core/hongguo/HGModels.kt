@@ -181,6 +181,10 @@ data class HGResolvedVideo(
     var note: String? = null,
     /** TVBox 弹幕 (XML / JSON) address, when the source provides one. */
     val danmaku: String? = null,
+    /** Optional top-level play().danmaku items/XML form; null means no inline payload was supplied. */
+    val danmakuItems: List<HGDanmaku>? = null,
+    /** Request headers paired with play().danmaku { url, headers }. */
+    val danmakuHeaders: Map<String, String> = emptyMap(),
 )
 
 enum class HGRankGenre(val label: String) {

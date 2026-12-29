@@ -233,7 +233,7 @@ private fun TvPlayerDanmaku(session: PlayerSession) {
     if (session.channelList || !session.danmakuCapable || episode.vid.isBlank()) return
     val externalUrl = session.danmakuUrl
     // A line can supply a different comment source even for the same episode.
-    androidx.compose.runtime.key(session.seriesId, episode.vid, externalUrl, session.stream?.lan) {
+    androidx.compose.runtime.key(session.seriesId, episode.vid, externalUrl, session.danmakuHeaders, session.danmakuItems, session.stream?.lan) {
         DanmakuOverlay(
             player = session.player,
             seriesId = session.seriesId,
@@ -242,6 +242,8 @@ private fun TvPlayerDanmaku(session: PlayerSession) {
             bottomLimit = 110.dp,
             externalUrl = externalUrl,
             externalLan = session.stream?.lan ?: true,
+            externalHeaders = session.danmakuHeaders,
+            inlineItems = session.danmakuItems,
             playing = session.playing,
         ) { android.util.Log.i("IDJ", "TV danmaku: $it") }
     }
