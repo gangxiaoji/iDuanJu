@@ -379,7 +379,7 @@ class PluginHost(
         }
         return when (name) {
             "host.version" -> out(JSONObject().put("app", PluginManifest.APP_VERSION).put("spec", "idj1"))
-            "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "storage", "settings", "url", "files", "streams", "web"))
+            "host.has" -> out(str("cap") in setOf("http", "http.direct", "http.cookies", "cookie", "cookieShare", "html", "crypto.hash", "crypto.hmac", "crypto.aes", "crypto.rsa", "codec", "m3u8", "rss", "storage", "settings", "url", "files", "streams", "web"))
             "http.request" -> out(httpRequest(a, deadlineNanos))
             "http.allowed" -> out(allowed(str("url")))
             "cookie.get" -> out(cookieGet(a))
@@ -418,6 +418,7 @@ class PluginHost(
             "codec.gunzip" -> out(String(GZIPInputStream(ByteArrayInputStream(dec(str("data"), "base64"))).readBytes(), Charsets.UTF_8))
             "codec.unpack" -> out(JSUnpacker.unpack(str("js")) ?: "")
             "m3u8.parse" -> out(m3u8(str("text"), str("base")))
+            "rss.parse" -> out(rssParse(a))
             "storage.get" -> { needStorage(); out(synchronized(kv) { kv.opt(str("k")) }) }
             "storage.set", "storage.remove" -> {
                 needStorage()
@@ -438,6 +439,22 @@ class PluginHost(
             "log" -> { log("📝 " + str("m").take(500)); null }
             else -> throw PluginException("E_UNSUPPORTED", "未知的宿主能力 $name")
         }
+    }
+
+    private fun rssParse(args: JSONObject): JSONObject {
+        val feed = app.iduanju.core.rss.RssFeedParser.parse(args.optString("text"), args.optString("sourceUrl"))
+        val articles = JSONArray()
+        feed.articles.forEach { article ->
+            articles.put(JSONObject()
+                .put("id", article.id).put("title", article.title).put("link", article.link)
+                .put("author", article.author).put("publishedAtMs", article.publishedAtMs)
+                .put("updatedAtMs", article.updatedAtMs).put("summary", article.summary)
+                .put("content", article.content).put("cover", article.cover)
+                .put("read", article.read).put("starred", article.starred).put("readLater", article.readLater)
+                .put("tags", JSONArray(article.tags)))
+        }
+        return JSONObject().put("title", feed.title).put("siteUrl", feed.siteUrl)
+            .put("icon", feed.icon).put("articles", articles)
     }
 
     private fun callToolHost(name: String, args: JSONObject): Any? {

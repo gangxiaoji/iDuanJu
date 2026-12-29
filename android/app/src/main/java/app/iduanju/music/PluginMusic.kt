@@ -100,6 +100,22 @@ class PluginMusic(private val pluginId: String) {
             }
             return parsedCount >= minOf(limit.coerceAtLeast(1), 15)
         }
+
+        internal fun extractPlaylistArray(raw: Any?): Any? {
+            if (raw is JSONArray) return raw
+            val root = raw as? JSONObject ?: return null
+            for (key in listOf("items", "playlists", "list", "data")) {
+                val value = root.opt(key)
+                if (value is JSONArray) return value
+                if (value is JSONObject) {
+                    for (nestedKey in listOf("items", "playlists", "list", "data")) {
+                        val nested = value.opt(nestedKey)
+                        if (nested is JSONArray) return nested
+                    }
+                }
+            }
+            return null
+        }
     }
 
     fun searchPage(query: String, page: Int = 1, limit: Int = 50): Pair<List<MusicTrack>, Boolean> {
@@ -158,35 +174,53 @@ class PluginMusic(private val pluginId: String) {
         }
     }
 
+    private fun parsePlaylistItems(raw: Any?, limit: Int): List<MusicPlaylist> =
+        PluginOut.objs(raw, limit).mapNotNull { item ->
+            val rid = PluginOut.s(item.opt("id"), 120)
+            val name = PluginOut.s(item.opt("name"), 160)
+            if (rid.isEmpty() || name.isEmpty()) return@mapNotNull null
+            val tracks = parseTracks(item.opt("tracks"), 200)
+            val count = maxOf(item.optInt("trackCount", 0), tracks.size)
+            val playCount = PluginOut.s(item.opt("playCountText"), 40).ifEmpty { null }
+            val subtitle = PluginOut.s(item.opt("subtitle"), 120)
+                .ifEmpty { pluginName + (playCount?.let { " · $it" } ?: "") }
+            MusicPlaylist(
+                id = "plugin:$pluginId:pl:$rid",
+                name = name,
+                subtitle = subtitle,
+                coverURL = PluginOut.url(item.opt("cover")),
+                tracks = tracks,
+                sourceId = MusicSourceKind.PLUGIN.id,
+                remoteId = rid,
+                trackCountHint = count,
+                playCountText = playCount,
+                isSubscribed = item.optBoolean("isSubscribed", false),
+                pluginId = pluginId,
+            )
+        }.distinctBy { it.id }
+
+    fun searchPlaylists(keyword: String, page: Int = 1, limit: Int = 16): List<MusicPlaylist> {
+        val query = keyword.trim()
+        if (query.isEmpty() || !plugins.hasCapability(pluginId, "searchPlaylists")) return emptyList()
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 100)
+        val raw = runCatching {
+            inst().call(
+                "searchPlaylists",
+                JSONObject().put("keyword", query).put("page", safePage).put("limit", safeLimit),
+                18.0,
+            )
+        }.getOrNull() ?: return emptyList()
+        return parsePlaylistItems(extractPlaylistArray(raw), safeLimit)
+    }
+
     fun playlists(limit: Int = 12): Pair<List<MusicPlaylist>, Boolean> {
         if (!plugins.hasCapability(pluginId, "playlists")) return emptyList<MusicPlaylist>() to false
         val o = runCatching {
             inst().call("playlists", JSONObject().put("limit", limit), 20.0) as? JSONObject
         }.getOrNull() ?: return emptyList<MusicPlaylist>() to false
         val personalized = o.optBoolean("personalized", false)
-        val list = PluginOut.objs(o.opt("items"), limit).mapNotNull { item ->
-            val rid = PluginOut.s(item.opt("id"), 120)
-            val name = PluginOut.s(item.opt("name"), 160)
-            if (rid.isEmpty() || name.isEmpty()) return@mapNotNull null
-            val tracks = parseTracks(item.opt("tracks"), 200)
-            val cnt = maxOf(item.optInt("trackCount", 0), tracks.size)
-            val playCount = PluginOut.s(item.opt("playCountText"), 40).ifEmpty { null }
-            val sub = PluginOut.s(item.opt("subtitle"), 120)
-                .ifEmpty { pluginName + (playCount?.let { " · $it" } ?: "") }
-            MusicPlaylist(
-                id = "plugin:$pluginId:pl:$rid",
-                name = name,
-                subtitle = sub,
-                coverURL = PluginOut.url(item.opt("cover")),
-                tracks = tracks,
-                sourceId = MusicSourceKind.PLUGIN.id,
-                remoteId = rid,
-                trackCountHint = cnt,
-                playCountText = playCount,
-                isSubscribed = item.optBoolean("isSubscribed", false),
-                pluginId = pluginId,
-            )
-        }
+        val list = parsePlaylistItems(o.opt("items"), limit)
         return list to personalized
     }
 

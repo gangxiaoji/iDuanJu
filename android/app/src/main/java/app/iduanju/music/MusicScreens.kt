@@ -143,6 +143,7 @@ import app.iduanju.IdjApp
 import app.iduanju.ui.LocalNavigate
 import app.iduanju.ui.components.LocalLayoutMetrics
 import app.iduanju.ui.home.rootBottomInset
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -190,6 +191,7 @@ fun MusicHomePage(
     var searchText by remember { mutableStateOf("") }
     var searchActiveQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
+    var searchPlaylists by remember { mutableStateOf<List<MusicPlaylist>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchPage by remember { mutableIntStateOf(1) }
     var searchHasMore by remember { mutableStateOf(false) }
@@ -309,6 +311,7 @@ fun MusicHomePage(
         if (clearInput) searchText = ""
         searchActiveQuery = ""
         searchResults = emptyList()
+        searchPlaylists = emptyList()
         searching = false
         searchPage = 1
         searchHasMore = false
@@ -324,22 +327,29 @@ fun MusicHomePage(
         val generation = ++searchGeneration
         searchActiveQuery = query
         searchResults = emptyList()
+        searchPlaylists = emptyList()
         searchPage = 1
         searchHasMore = false
         loadingMoreSearch = false
         searching = true
         scope.launch {
             try {
-                val result = MusicProviderHub.searchPage(
-                    query = query,
-                    page = 1,
-                    limitPerSource = 50,
-                    enabledSources = store.enabledOnlineSources,
-                    nasTracks = store.nasTracks,
-                    cookies = store.cookieMap(),
-                )
+                val tracksTask = async {
+                    MusicProviderHub.searchPage(
+                        query = query,
+                        page = 1,
+                        limitPerSource = 50,
+                        enabledSources = store.enabledOnlineSources,
+                        nasTracks = store.nasTracks,
+                        cookies = store.cookieMap(),
+                    )
+                }
+                val playlistsTask = async { MusicProviderHub.searchPlaylists(query, 24) }
+                val result = tracksTask.await()
+                val playlists = playlistsTask.await()
                 if (generation == searchGeneration) {
                     searchResults = result.tracks
+                    searchPlaylists = playlists
                     searchHasMore = result.hasMore
                 }
             } finally {
@@ -429,6 +439,7 @@ fun MusicHomePage(
                         searchText = it
                         searchActiveQuery = ""
                         searchResults = emptyList()
+                        searchPlaylists = emptyList()
                         searchPage = 1
                         searchHasMore = false
                         searching = false
@@ -437,6 +448,7 @@ fun MusicHomePage(
                     onSearchSubmit = { submitMusicSearch() },
                     searching = searching,
                     searchResults = searchResults,
+                    searchPlaylists = searchPlaylists,
                     searchPage = searchPage,
                     searchHasMore = searchHasMore,
                     loadingMoreSearch = loadingMoreSearch,

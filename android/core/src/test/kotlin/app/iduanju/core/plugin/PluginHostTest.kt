@@ -23,6 +23,22 @@ class PluginHostTest {
         NetGuard.resolverOverride = null
     }
 
+    @Test fun rssParserIsExposedThroughHostAndCapabilityProbe() {
+        val h = host()
+        assertEquals("true", h.handle("host.has", JSONObject().put("cap", "rss").toString()))
+        assertEquals("false", h.handle("host.has", JSONObject().put("cap", "unknown").toString()))
+        assertTrue(PluginGlue.PRELUDE.contains("rss: { parse: (text, sourceUrl)"))
+        val xml = """<rss version="2.0"><channel><title>Demo feed</title><link>https://example.com/</link>
+            <item><guid>entry-1</guid><title>First article</title><link>https://example.com/first</link><description>Summary</description></item>
+        </channel></rss>"""
+        val result = JSONObject(h.handle("rss.parse", JSONObject().put("text", xml).put("sourceUrl", "https://example.com/feed.xml").toString()))
+        assertEquals("Demo feed", result.getString("title"))
+        val article = result.getJSONArray("articles").getJSONObject(0)
+        assertEquals("entry-1", article.getString("id"))
+        assertEquals("First article", article.getString("title"))
+        assertEquals("https://example.com/first", article.getString("link"))
+    }
+
     @Test fun credentialURLsAndHeaderInjectionAreRejected() {
         val h=host();h.fixture={_,_->Triple(200,emptyMap(),ByteArray(0))}
         assertFalse(h.allowed("https://u:p@www.example.com/"))

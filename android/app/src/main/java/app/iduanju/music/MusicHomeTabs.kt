@@ -161,6 +161,7 @@ internal fun DiscoverTab(
     onSearchSubmit: () -> Unit,
     searching: Boolean,
     searchResults: List<MusicTrack>,
+    searchPlaylists: List<MusicPlaylist>,
     searchPage: Int,
     searchHasMore: Boolean,
     loadingMoreSearch: Boolean,
@@ -243,38 +244,59 @@ internal fun DiscoverTab(
                     Text("客户端多源直连聚合检索中…", fontSize = 13.sp, color = sec)
                 }
             }
-        } else if (searchResults.isNotEmpty()) {
-            item("search_hdr") {
-                Text("多源聚合结果 · ${searchResults.size} 首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
-            }
-            itemsIndexed(searchResults, key = { _, t -> t.id }) { idx, track ->
-                TrackRowItem(rank = idx + 1, track = track, onClick = { onPlayTrack(track, searchResults) })
-            }
-            item("search_more") {
-                Box(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when {
-                        loadingMoreSearch -> Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = YMColors.accent, strokeWidth = 2.dp)
-                            Text("正在加载第 ${searchPage + 1} 页…", fontSize = 12.5.sp, color = sec)
+        } else if (searchResults.isNotEmpty() || searchPlaylists.isNotEmpty()) {
+            if (searchPlaylists.isNotEmpty()) {
+                item("search_playlists") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("相关歌单 · ${searchPlaylists.size}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(searchPlaylists, key = { "search-pl-${it.id}" }) { playlist ->
+                                Column(
+                                    Modifier.width(128.dp).clickable { onOpenPlaylist(playlist) },
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    YMCoverImage(playlist.displayCoverURL, Modifier.size(128.dp), corner = 14.dp)
+                                    Text(playlist.name, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("${playlist.displayTrackCount} 首 · ${playlist.subtitle}", fontSize = 10.5.sp, color = sec, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
-                        searchHasMore -> Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(YMColors.fill)
-                                .ymDashedRim(CircleShape, YMColors.border, strokeWidth = 1.dp, dashOn = 5.dp, dashOff = 4.dp)
-                                .clickable(onClick = onLoadMoreSearch)
-                                .padding(horizontal = 20.dp, vertical = 9.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("加载更多", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg)
+                    }
+                }
+            }
+            if (searchResults.isNotEmpty()) {
+                item("search_hdr") {
+                    Text("多源聚合结果 · ${searchResults.size} 首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = sec)
+                }
+                itemsIndexed(searchResults, key = { _, t -> t.id }) { idx, track ->
+                    TrackRowItem(rank = idx + 1, track = track, onClick = { onPlayTrack(track, searchResults) })
+                }
+                item("search_more") {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            loadingMoreSearch -> Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(16.dp), color = YMColors.accent, strokeWidth = 2.dp)
+                                Text("正在加载第 ${searchPage + 1} 页…", fontSize = 12.5.sp, color = sec)
+                            }
+                            searchHasMore -> Box(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(YMColors.fill)
+                                    .ymDashedRim(CircleShape, YMColors.border, strokeWidth = 1.dp, dashOn = 5.dp, dashOff = 4.dp)
+                                    .clickable(onClick = onLoadMoreSearch)
+                                    .padding(horizontal = 20.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("加载更多", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = fg)
+                            }
+                            else -> Text("已显示全部 ${searchResults.size} 首搜索结果", fontSize = 12.sp, color = sec)
                         }
-                        else -> Text("已显示全部 ${searchResults.size} 首搜索结果", fontSize = 12.sp, color = sec)
                     }
                 }
             }

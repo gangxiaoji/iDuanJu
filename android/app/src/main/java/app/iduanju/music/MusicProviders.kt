@@ -354,6 +354,33 @@ object MusicProviderHub {
         out
     }
 
+    suspend fun searchPlaylists(query: String, limit: Int = 24): List<MusicPlaylist> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val safeLimit = limit.coerceIn(1, 100)
+        val plugins = app.iduanju.IdjApp.instance.plugins.musicPlugins("searchPlaylists")
+        if (plugins.isEmpty()) return@withContext emptyList()
+        val buckets = coroutineScope {
+            plugins.map { rec ->
+                async {
+                    runCatching { PluginMusic(rec.id).searchPlaylists(clean, page = 1, limit = safeLimit) }
+                        .getOrDefault(emptyList())
+                }
+            }.awaitAll()
+        }.filter { it.isNotEmpty() }
+        val merged = ArrayList<MusicPlaylist>()
+        val seen = HashSet<String>()
+        val maxLen = buckets.maxOfOrNull { it.size } ?: 0
+        for (index in 0 until maxLen) {
+            for (bucket in buckets) {
+                if (index < bucket.size && seen.add(bucket[index].id)) merged += bucket[index]
+            }
+        }
+        val results = merged.take(safeLimit)
+        synchronized(remotePlaylistsById) { results.forEach { remotePlaylistsById[it.id] = it } }
+        results
+    }
+
     internal fun fetchNetEasePersonalizedPlaylists(cookie: String): List<MusicPlaylist> {
         val json = getJson(
             "https://music.163.com/api/v1/discovery/recommend/resource",
