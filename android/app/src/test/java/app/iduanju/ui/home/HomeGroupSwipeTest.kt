@@ -220,6 +220,61 @@ class HomeGroupSwipeTest {
         assertEquals(5, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 5))
     }
 
+    // Boss 2026-12-29: switching GROUP must land at the page top (poster
+    // visible), not at the category row its rememberSaveable scroll state
+    // restores. Reset only when the settle lands on a different top entry.
+    @Test
+    fun topResetCrossGroupSwipeTargetsRememberedLandingNotTransientEdge() {
+        val (pages, entries) = fixture()
+        // From A remembered a2 (1) settling on B edge b1 (3): reset the
+        // redirect landing b2 (4), never the transient edge page.
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 3))
+        // Mirror: from B remembered b2 (4) settling on A edge a3 (2) -> a2 (1).
+        assertEquals(1, homeTopResetTargetIndex(pages, entries, fromIndex = 4, toIndex = 2))
+        // Same-group swipe steps to the adjacent group: reset that landing.
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 2))
+        assertEquals(1, homeTopResetTargetIndex(pages, entries, fromIndex = 4, toIndex = 3))
+    }
+
+    @Test
+    fun topResetCrossGroupLandingExactlyOnRememberedSourceResetsIt() {
+        val (pages, entries) = fixture()
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 4))
+        assertEquals(1, homeTopResetTargetIndex(pages, entries, fromIndex = 4, toIndex = 1))
+        // Folder -> standalone entry also resets the standalone landing page.
+        assertEquals(5, homeTopResetTargetIndex(pages, entries, fromIndex = 4, toIndex = 5))
+        // Standalone -> folder edge redirects to remembered source; reset it.
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 5, toIndex = 3))
+    }
+
+    @Test
+    fun topResetExplicitJumpResetsOnlyAcrossEntries() {
+        val (pages, entries) = fixture()
+        // Selector jump across groups: reset the picked page.
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 4, pendingExplicitJumpPage = 4))
+        // Selector jump to another plugin inside the same folder: keep its
+        // remembered scroll (no reset).
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = 0, toIndex = 2, pendingExplicitJumpPage = 2))
+        // Re-picking the current page: no reset.
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 1, pendingExplicitJumpPage = 1))
+    }
+
+    @Test
+    fun topResetBounceBackAndInvalidSettlesKeepScroll() {
+        val (pages, entries) = fixture()
+        // Edge bounce returns to the start page: keep position.
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = 2, toIndex = 1))
+        // A settle one page right inside a folder still steps to the next
+        // GROUP (T439 ruling), so it resets that group's landing page.
+        assertEquals(4, homeTopResetTargetIndex(pages, entries, fromIndex = 0, toIndex = 1))
+        // Cancelled swipe settles back on the start page.
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 1))
+        // Out-of-range / negative indices never reset.
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = -1, toIndex = 3))
+        assertNull(homeTopResetTargetIndex(pages, entries, fromIndex = 1, toIndex = 99))
+        assertNull(homeTopResetTargetIndex(emptyList(), entries, fromIndex = 0, toIndex = 0))
+    }
+
     @Test
     fun settledLabelExplicitJumpAndCancelledSwipe() {
         val (pages, entries) = fixture()

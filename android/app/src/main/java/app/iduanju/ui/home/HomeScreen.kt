@@ -298,6 +298,14 @@ internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> 
 /** True while the header sits over a poster: channel tabs switch to light foreground. */
 internal val LocalHomeHeaderLight = staticCompositionLocalOf { false }
 
+/**
+ * (isTopResetTargetForThisPage, resetCounter) provided per pager page by
+ * HomeScreen: the settle collector sets the signal for the landing page
+ * when a group/entry switch settles (see homeTopResetTargetIndex), and the
+ * page's feed jumps to item 0 once per counter. False/0 on every other page.
+ */
+internal val LocalHomeTopReset = staticCompositionLocalOf { false to 0 }
+
 @Composable
 internal fun ReportScrolled(scrolled: () -> Boolean) {
     val report = LocalFeedScrolled.current
@@ -399,12 +407,21 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     // 1.0.98 verdict): it holds the previous name during a swipe and
     // switches once at settle, never flashing the transient edge plugin.
     var labelPageIndex by remember { mutableIntStateOf(pager.currentPage) }
+    // Group-switch top reset (boss 2026-12-29): (landing page key, monotonic
+    // counter) set by the settle collector below; the landing page's feed
+    // scrolls to item 0 once per counter, after the pager has settled and
+    // the page is composed — so the reset wins over saveable restore and
+    // over the cold-cache top-spacer index shift, in either arrival order.
+    var topResetSignal by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var topResetCounter by remember { mutableIntStateOf(0) }
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage to pager.isScrollInProgress }.collect { (pageIndex, scrolling) ->
             if (scrolling || pageIndex == lastSettledPageIndex) return@collect
             val fromIndex = lastSettledPageIndex
             val pagesNow = latestPages
-            labelPageIndex = homeSettledLabelIndex(pagesNow, latestTopEntries, fromIndex, pageIndex, pendingExplicitJumpPage)
+            val landingIndex = homeSettledLabelIndex(pagesNow, latestTopEntries, fromIndex, pageIndex, pendingExplicitJumpPage)
+            labelPageIndex = landingIndex
+            val topResetIndex = homeTopResetTargetIndex(pagesNow, latestTopEntries, fromIndex, pageIndex, pendingExplicitJumpPage)
             if (pendingExplicitJumpPage == pageIndex) {
                 // Selector / channel / member jumps target an exact plugin:
                 // never swipe-redirect those.
@@ -415,9 +432,17 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     lastSettledPageIndex = redirect
                     coldRestoreDone = true
                     pagesNow.getOrNull(redirect)?.let { settings.saveLastHomePageKey(it.key) }
+                    if (topResetIndex != null) {
+                        topResetCounter++
+                        topResetSignal = pagesNow[topResetIndex].key to topResetCounter
+                    }
                     pager.scrollToPage(redirect)
                     return@collect
                 }
+            }
+            if (topResetIndex != null) {
+                topResetCounter++
+                topResetSignal = pagesNow[topResetIndex].key to topResetCounter
             }
             lastSettledPageIndex = pageIndex
             val settledPage = pagesNow.getOrNull(pageIndex) ?: return@collect
@@ -542,11 +567,13 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     else -> false
                 }
                 val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
+                val resetSignal = topResetSignal
                 CompositionLocalProvider(
                     LocalFeedScrolled provides report,
                     LocalHomeTopInset provides effectiveTopInset,
                     LocalHomeHeaderHeight provides headerHeightDp,
                     LocalHomeHeroVisible provides heroReport,
+                    LocalHomeTopReset provides ((resetSignal != null && resetSignal.first == page.key) to (resetSignal?.second ?: 0)),
                 ) {
                     Box(Modifier.fillMaxSize().then(if (effectiveTopInset == 0.dp) Modifier else Modifier.padding(top = effectiveTopInset))) {
                     when (val target = page.target) {

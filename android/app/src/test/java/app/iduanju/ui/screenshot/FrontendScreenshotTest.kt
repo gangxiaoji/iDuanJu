@@ -777,6 +777,145 @@ class FrontendScreenshotTest {
         }
     }
 
+    // --- group-switch top reset scene (boss 2026-12-29) ---------------------
+    // Repro for the intermittent "switch GROUP, view pinned at the category
+    // row, poster above off-screen" bug: land on page 2 fresh, scroll it
+    // past its hero, switch away, switch back. Pre-fix the landing page
+    // restores its rememberSaveable scroll (category row at top); post-fix
+    // the settle-time top reset puts the hero back at the top, matching the
+    // fresh-landing frame pixel-for-pixel in the hero region.
+
+    private fun shotDraw(view: android.view.View): Bitmap {
+        val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun shotWaitStable(view: android.view.View): Bitmap {
+        var prev: List<Int>? = null
+        var stable = 0
+        var latest: Bitmap? = null
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline && stable < 4) {
+            repeat(3) { runCatching { composeRule.mainClock.advanceTimeByFrame() } }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (view.width <= 0 || view.height <= 0) { Thread.sleep(120); continue }
+            val bmp = shotDraw(view)
+            val sig = ArrayList<Int>()
+            for (fy in 0..8) for (fx in 0..4) {
+                sig += bmp.getPixel(
+                    (bmp.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, bmp.width - 1),
+                    (bmp.height * (0.05f + fy * 0.11f)).toInt().coerceIn(0, bmp.height - 1),
+                )
+            }
+            if (sig == prev) stable++ else { stable = 0; prev = sig }
+            latest?.recycle()
+            latest = bmp
+            if (stable < 4) Thread.sleep(120)
+        }
+        // Flush frame-driven fades/animations to their steady state.
+        repeat(90) { runCatching { composeRule.mainClock.advanceTimeByFrame() } }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val settled = shotDraw(view)
+        latest?.recycle()
+        return settled
+    }
+
+    private fun shotSwipe(view: android.view.View, fromX: Float, toX: Float, atY: Float, horizontal: Boolean) {
+        val w = view.width.toFloat()
+        val h = view.height.toFloat()
+        val downT = SystemClock.uptimeMillis()
+        val startX = if (horizontal) fromX * w else w / 2f
+        val startY = if (horizontal) atY * h else h * 0.78f
+        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, startX, startY, 0))
+        val steps = if (horizontal) 24 else 12
+        for (step in 1..steps) {
+            val frac = step.toFloat() / steps
+            val x = if (horizontal) startX + (toX * w - startX) * frac else startX
+            val y = if (horizontal) startY else startY - step * h * 0.035f
+            view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, x, y, 0))
+        }
+        val endX = if (horizontal) toX * w else startX
+        val endY = if (horizontal) startY else startY - steps * h * 0.035f
+        view.dispatchTouchEvent(MotionEvent.obtain(downT, downT + (steps + 1) * 16L, MotionEvent.ACTION_UP, endX, endY, 0))
+    }
+
+    private fun shotSave(name: String, bmp: Bitmap) {
+        val outDir = File(System.getProperty("user.dir"), "build/screenshot-tests").apply { mkdirs() }
+        val out = File(outDir, "$name.png")
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        println("SCREENSHOT ${out.absolutePath} ${bmp.width}x${bmp.height} bytes=${out.length()}")
+    }
+
+    @Test
+    fun homeGroupSwitchReturnsToTopLight() {
+        seedShotData()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            IdjTheme(dark = false) {
+                CompositionLocalProvider(
+                    LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                ) {
+                    val c = IdjThemeColors
+                    Column(Modifier.fillMaxSize().background(c.bg)) {
+                        Row(
+                            Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("10:07", color = c.text, fontSize = 12.sp)
+                            Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                        }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                        }
+                    }
+                }
+            }
+        }
+        val view = composeView()
+        assertNotNull("no laid-out compose host view", view)
+        val host = view!!
+        // 1) Switch to the next page/entry and let it land fresh at its top.
+        shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+        val freshTop = shotWaitStable(host)
+        shotSave("home-group-switch-fresh-top", freshTop)
+        // 2) Scroll this page past its hero (category row / shelves visible).
+        shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
+        shotWaitStable(host).recycle()
+        shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
+        val scrolled = shotWaitStable(host)
+        shotSave("home-group-switch-scrolled", scrolled)
+        scrolled.recycle()
+        // 3) Switch away and back: the settle must reset this page to top.
+        shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
+        shotWaitStable(host).recycle()
+        shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+        val relanded = shotWaitStable(host)
+        shotSave("home-group-switch-top", relanded)
+        // Hero region of the relanded page must match the fresh top frame:
+        // pre-fix it showed the category row with shelf cards instead.
+        var diffSum = 0L
+        var points = 0
+        for (fy in 0..5) {
+            for (fx in 0..4) {
+                val x = (freshTop.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, freshTop.width - 1)
+                val y = (freshTop.height * (0.16f + fy * 0.07f)).toInt().coerceIn(0, freshTop.height - 1)
+                val a = freshTop.getPixel(x, y)
+                val b = relanded.getPixel(x, y)
+                diffSum += kotlin.math.abs(AndroidColor.red(a) - AndroidColor.red(b)) +
+                    kotlin.math.abs(AndroidColor.green(a) - AndroidColor.green(b)) +
+                    kotlin.math.abs(AndroidColor.blue(a) - AndroidColor.blue(b))
+                points++
+            }
+        }
+        val avgDiff = diffSum.toDouble() / (points * 3)
+        println("GROUP_SWITCH_TOP avgHeroDiff=$avgDiff")
+        relanded.recycle()
+        freshTop.recycle()
+        assertTrue("group switch back must land at top (avg hero diff $avgDiff)", avgDiff < 40.0)
+    }
+
     // Mid-scroll homepage (boss T452/T453): one swipe stops between the
     // poster state and the pinned state; judged against design A and the
     // boss's scrolled screenshot for any hard boundary line.

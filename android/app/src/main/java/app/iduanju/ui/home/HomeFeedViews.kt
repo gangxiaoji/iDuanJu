@@ -198,6 +198,31 @@ internal fun Modifier.categoryRowOwnsHorizontalDrag(state: LazyListState): Modif
     }
 }
 
+/**
+ * Group-switch top reset (boss 2026-12-29, intermittent category-row pin):
+ * when the pager settles on a new top entry, HomeScreen marks this page as
+ * the reset target and the feed jumps to item 0 — after settle, whatever
+ * its rememberSaveable state restored. Without this, a landing page last
+ * left scrolled past its hero reopens pinned at the category row (poster
+ * above, off-screen), while one left at the top opens normally; the
+ * cold-cache top spacer additionally shifts the restored anchor by one
+ * item while content loads. The applied counter is saveable, so merely
+ * recomposing the same visit (returning from detail) does not re-reset,
+ * while each later group switch bumps the counter and resets again.
+ */
+@Composable
+internal fun LaunchedTopResetOnGroupSwitch(scrollToTop: suspend () -> Unit) {
+    val (isResetTarget, resetCounter) = LocalHomeTopReset.current
+    var appliedReset by rememberSaveable { mutableIntStateOf(0) }
+    val latestScrollToTop by rememberUpdatedState(scrollToTop)
+    LaunchedEffect(isResetTarget, resetCounter) {
+        if (isResetTarget && resetCounter > appliedReset) {
+            appliedReset = resetCounter
+            latestScrollToTop()
+        }
+    }
+}
+
 @Composable
 internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val subs = remember(source) { source.subs() }
@@ -206,6 +231,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val boards = remember(tab) { (tab as? HomeTab.Hongguo)?.g?.let { g -> g.subs.map { BoardSpec.Hongguo(g, it) } } ?: emptyList() }
     val list = rememberSaveable(tab.subLabel, saver = LazyListState.Saver) { LazyListState() }
     ReportScrolled(list)
+    LaunchedTopResetOnGroupSwitch { list.scrollToItem(0, 0) }
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
 
@@ -317,6 +343,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     }
     val list = rememberSaveable("pl:${p.id}:${active.id}", saver = LazyListState.Saver) { LazyListState() }
     ReportScrolled(list)
+    LaunchedTopResetOnGroupSwitch { list.scrollToItem(0, 0) }
 
     val subTabsRowState = rememberLazyListState()
     val subTabs: @Composable (Modifier) -> Unit = { m ->
@@ -431,6 +458,7 @@ private fun PluginSingleBoardPage(
     var error by remember(boardId) { mutableStateOf<String?>(null) }
     val grid = rememberSaveable(boardId, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
+    LaunchedTopResetOnGroupSwitch { grid.scrollToItem(0, 0) }
     DisposableEffect(boardId, grid) {
         onDispose {
             bucket.firstIndex = grid.firstVisibleItemIndex
