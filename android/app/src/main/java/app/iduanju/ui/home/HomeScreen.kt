@@ -302,11 +302,16 @@ internal val LocalHomeHeaderLight = staticCompositionLocalOf { false }
 internal fun ReportScrolled(scrolled: () -> Boolean) {
     val report = LocalFeedScrolled.current
     val latest by rememberUpdatedState(scrolled)
+    // Report once on entry so a landing page's header state follows its
+    // restored position immediately, without waiting for a scroll change
+    // to wake the snapshotFlow below.
+    SideEffect { report(latest()) }
     LaunchedEffect(report) { snapshotFlow { latest() }.collect { report(it) } }
 }
 
 @Composable
-internal fun ReportScrolled(list: LazyListState) = ReportScrolled { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 12 }
+internal fun ReportScrolled(list: LazyListState) =
+    ReportScrolled { homeListScrolledPastTop(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
 
 /** Space the floating tab bar (beside the tablet rail: only the system bar) covers at the bottom of a root page. */
 @Composable

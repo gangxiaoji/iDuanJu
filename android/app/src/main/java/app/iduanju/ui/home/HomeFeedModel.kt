@@ -387,6 +387,20 @@ internal fun homeNearTopResidual(firstIndex: Int, firstOffset: Int, secondItemMa
     }
 
 /**
+ * Whether a spacer-topped home list (FeedPage / PluginEditorialPage: item 0
+ * is the always-emitted top spacer, 0dp once the hero is warm; item 1 is
+ * the hero) has scrolled past the very top, for the pinned-header report.
+ * At the exact top the lazy list may report item 1 / offset 0 (the 0dp
+ * spacer has no extent), which renders at the very top but must NOT count
+ * as scrolled — counting it pinned the light melt band over the poster on
+ * a new group's first landing frame until a light slide re-reported
+ * (boss 2026-12-29 A2520739/A2520740). Item 1 with a real offset, and any
+ * deeper item, still count as scrolled so the header pins normally.
+ */
+internal fun homeListScrolledPastTop(firstIndex: Int, firstOffset: Int): Boolean =
+    if (firstIndex <= 1) firstOffset > 12 else true
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.
