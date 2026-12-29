@@ -850,6 +850,31 @@ class FrontendScreenshotTest {
     @Test
     fun homeGroupSwitchPreservesEachPositionLight() {
         seedShotData()
+        // Second scrollable plugin page as group B. Without it the next pager
+        // page is the (empty, unscrolled) channels page and the round trip
+        // proves nothing — the first top-reset scene had exactly that flaw.
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             IdjTheme(dark = false) {
