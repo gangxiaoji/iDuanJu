@@ -325,8 +325,40 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     // snapshot reads already-loaded stores synchronously; the restore effect
     // below covers pages that only appear later. A saved key whose page is now
     // hidden/locked/deleted is absent from pages and falls back to page 0.
-    val startPage = remember { homeInitialPageIndex(pages, settings.lastHomePageKey) }
-    val pager = rememberPagerState(initialPage = startPage) { pages.size }
+    // Entry pager (boss 2026-12-29 torn transition): one pager page per top
+    // entry. A swipe therefore slides exactly one entry and lands directly on
+    // that group's remembered plugin — the page peeking in during the drag
+    // already IS the target group's remembered page, so there is no adjacent
+    // representative page, no post-settle instant jump and no split frame.
+    // The flat [pages] list stays for the selector / channel sheet lookups.
+    val pagerEntries by remember {
+        derivedStateOf { homePagerEntries(topEntries, settings.unlockedFolderIds, pages.firstOrNull()) }
+    }
+    // Session plugin choice per folder entry token. Seeded once from the
+    // cold-restore key so a restored folder opens on the exact plugin last
+    // settled on; afterwards selector / member-strip picks update it here
+    // (and the folder's persisted lastActiveKey, as before).
+    val entrySelections = remember {
+        mutableStateMapOf<String, String>().apply {
+            val lastKey = settings.lastHomePageKey
+                ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
+            if (lastKey.isNotBlank()) {
+                val owner = topEntries.filterIsInstance<HomeTopEntry.Folder>()
+                    .firstOrNull { e -> e.members.any { it.key == lastKey } }
+                if (owner != null) put(owner.token, lastKey)
+            }
+        }
+    }
+    fun selectedPageFor(entry: HomeTopEntry): HomePageRef =
+        homeEntrySelectedPage(entry, entrySelections[entry.token])
+            ?: (entry as? HomeTopEntry.Folder)?.members?.firstOrNull()
+            ?: pages.first()
+    val startEntry = remember {
+        val lastKey = settings.lastHomePageKey
+            ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
+        homeEntryIndexForPageKey(pagerEntries, lastKey) ?: 0
+    }
+    val pager = rememberPagerState(initialPage = startEntry) { pagerEntries.size }
     var editingFolder by remember { mutableStateOf<app.iduanju.data.HomeFolder?>(null) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var createFolderSeedKey by remember { mutableStateOf<String?>(null) }
@@ -336,92 +368,103 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     LaunchedEffect(homeToast) {
         if (homeToast != null) { delay(2200); homeToast = null }
     }
-    var pendingExplicitJumpPage by remember { mutableIntStateOf(-1) }
-    LaunchedEffect(pages.size) {
-        if (pages.isNotEmpty() && pager.currentPage >= pages.size) {
-            pendingExplicitJumpPage = pages.lastIndex
-            pager.scrollToPage(pages.lastIndex)
+    var pendingExplicitJumpEntry by remember { mutableIntStateOf(-1) }
+    val scope = rememberCoroutineScope()
+    var tabScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // Top-bar plugin name follows the settled entry only (boss 1.0.98
+    // verdict): it holds the previous name during a swipe and switches once
+    // at settle. Same-entry plugin picks switch it immediately (no pager move).
+    var labelEntryIndex by remember { mutableIntStateOf(pager.currentPage) }
+    // Jump straight to the entry owning [key], rendering [key] inside it:
+    // same-entry picks only swap the inner plugin; cross-entry jumps move
+    // the pager in one step (animate when adjacent, instant when far — a
+    // far animate would sweep every entry in between).
+    fun jumpToPageKey(key: String) {
+        val entryIdx = homeEntryIndexForPageKey(pagerEntries, key) ?: return
+        val entry = pagerEntries[entryIdx]
+        if (entry is HomeTopEntry.Folder && entrySelections[entry.token] != key) entrySelections[entry.token] = key
+        val owner = homeFolderEntryForPageKey(topEntries, key)?.folder
+            ?: settings.homeFolders.firstOrNull { key in it.sourceKeys }
+        if (owner != null) settings.setFolderLastActive(owner.id, key)
+        if (entryIdx == pager.currentPage) {
+            labelEntryIndex = entryIdx
+            return
+        }
+        pendingExplicitJumpEntry = entryIdx
+        tabScrollJob?.cancel()
+        tabScrollJob = scope.launch {
+            if (kotlin.math.abs(entryIdx - pager.currentPage) <= 1) {
+                pager.animateScrollToPage(entryIdx)
+            } else {
+                pager.scrollToPage(entryIdx)
+            }
         }
     }
-    LaunchedEffect(HomeJump.label, pages.size) {
+    LaunchedEffect(pagerEntries.size) {
+        if (pagerEntries.isNotEmpty() && pager.currentPage >= pagerEntries.size) {
+            pendingExplicitJumpEntry = pagerEntries.lastIndex
+            pager.scrollToPage(pagerEntries.lastIndex)
+        }
+    }
+    LaunchedEffect(HomeJump.label, pagerEntries.size) {
         val label = HomeJump.label ?: return@LaunchedEffect
-        val i = pages.indexOfFirst { it.label == label }
-        if (i >= 0) {
-            val picked = pages[i]
+        val picked = pages.firstOrNull { it.label == label }
+        if (picked != null) {
             val owner = homeFolderEntryForPageKey(topEntries, picked.key)?.folder
                 ?: settings.homeFolders.firstOrNull { picked.key in it.sourceKeys }
             if (owner != null) settings.setFolderLastActive(owner.id, picked.key)
-            pendingExplicitJumpPage = i
-            pager.scrollToPage(i); HomeJump.label = null
+            jumpToPageKey(picked.key)
+            HomeJump.label = null
         }
     }
-    var coldRestoreDone by remember { mutableStateOf(startPage > 0) }
-    LaunchedEffect(pages.size) {
-        if (coldRestoreDone || pages.isEmpty()) return@LaunchedEffect
-        if (HomeJump.label != null || pendingExplicitJumpPage != -1) { coldRestoreDone = true; return@LaunchedEffect }
-        val target = homeInitialPageIndex(pages, settings.lastHomePageKey)
+    var coldRestoreDone by remember { mutableStateOf(startEntry > 0) }
+    LaunchedEffect(pagerEntries.size) {
+        if (coldRestoreDone || pagerEntries.isEmpty()) return@LaunchedEffect
+        if (HomeJump.label != null || pendingExplicitJumpEntry != -1) { coldRestoreDone = true; return@LaunchedEffect }
+        val lastKey = settings.lastHomePageKey
+            ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
+        val target = homeEntryIndexForPageKey(pagerEntries, lastKey) ?: 0
+        // Restore the exact plugin last settled on inside its folder.
+        (pagerEntries.getOrNull(target) as? HomeTopEntry.Folder)?.let { f ->
+            if (f.members.any { it.key == lastKey } && entrySelections[f.token] != lastKey) entrySelections[f.token] = lastKey
+        }
         if (pager.currentPage == target) {
             // Already on the restore target (initialPage path, or the saved page is
-            // the first visible one). Keep waiting only while pages may still grow
-            // and reveal the saved page; a no-op scroll would be wrong here.
+            // the first visible one). Keep waiting only while entries may still grow
+            // and reveal the saved entry; a no-op scroll would be wrong here.
             if (target > 0) coldRestoreDone = true
             return@LaunchedEffect
         }
         coldRestoreDone = true
-        pendingExplicitJumpPage = target
+        pendingExplicitJumpEntry = target
         pager.scrollToPage(target)
     }
-    val scope = rememberCoroutineScope()
-    var tabScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val jumpToPage: (Int) -> Unit = { target ->
-        val clamped = target.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-        pendingExplicitJumpPage = clamped
-        tabScrollJob?.cancel()
-        tabScrollJob = scope.launch {
-            // Direct jump across >1 tab prevents sweeping intermediate plugin tabs and cancelled-animation snap-backs.
-            if (kotlin.math.abs(clamped - pager.currentPage) <= 1) {
-                pager.animateScrollToPage(clamped)
-            } else {
-                pager.scrollToPage(clamped)
-            }
+    val scrolled = remember { mutableStateMapOf<String, Boolean>() }
+    val current by remember {
+        derivedStateOf {
+            val e = pagerEntries.getOrNull(pager.currentPage.coerceIn(0, (pagerEntries.size - 1).coerceAtLeast(0)))
+            e?.let { selectedPageFor(it) } ?: pages.first()
         }
     }
-    val scrolled = remember { mutableStateMapOf<String, Boolean>() }
-    val current by remember { derivedStateOf { pages[pager.currentPage.coerceIn(0, pages.size - 1)] } }
-    // Folder memory (lastActiveKey) updates only when the pager settles, never on the
-    // transient page a cross-group swipe lands on: crossing into another folder redirects
-    // to that folder's remembered source, and the transient landing must not overwrite it.
-    // Explicit jumps pre-set the picked source before jumping, so they never redirect.
-    val latestPages by rememberUpdatedState(pages)
+    // Folder memory (lastActiveKey) updates when the pager settles on an entry
+    // (and immediately on explicit picks, which pre-set it). Dragging across an
+    // entry without settling never writes memory.
+    val latestPagerEntries by rememberUpdatedState(pagerEntries)
     val latestTopEntries by rememberUpdatedState(topEntries)
     var lastSettledPageIndex by remember { mutableIntStateOf(pager.currentPage) }
-    // Top-bar plugin name follows the settled landing page only (boss
-    // 1.0.98 verdict): it holds the previous name during a swipe and
-    // switches once at settle, never flashing the transient edge plugin.
-    var labelPageIndex by remember { mutableIntStateOf(pager.currentPage) }
+    // Settle = one entry step. No redirect anymore: the landed entry already
+    // renders its remembered plugin (selectedPageFor), so the settle only
+    // records folder memory / cold-restore key and flips the top-bar label.
     LaunchedEffect(pager) {
         snapshotFlow { pager.currentPage to pager.isScrollInProgress }.collect { (pageIndex, scrolling) ->
             if (scrolling || pageIndex == lastSettledPageIndex) return@collect
-            val fromIndex = lastSettledPageIndex
-            val pagesNow = latestPages
-            labelPageIndex = homeSettledLabelIndex(pagesNow, latestTopEntries, fromIndex, pageIndex, pendingExplicitJumpPage)
-            if (pendingExplicitJumpPage == pageIndex) {
-                // Selector / channel / member jumps target an exact plugin:
-                // never swipe-redirect those.
-                pendingExplicitJumpPage = -1
-            } else {
-                val redirect = homeSwipeRedirectIndex(pagesNow, latestTopEntries, fromIndex, pageIndex)
-                if (redirect != null) {
-                    lastSettledPageIndex = redirect
-                    coldRestoreDone = true
-                    pagesNow.getOrNull(redirect)?.let { settings.saveLastHomePageKey(it.key) }
-                    pager.scrollToPage(redirect)
-                    return@collect
-                }
-            }
+            labelEntryIndex = pageIndex
+            if (pendingExplicitJumpEntry == pageIndex) pendingExplicitJumpEntry = -1
             lastSettledPageIndex = pageIndex
-            val settledPage = pagesNow.getOrNull(pageIndex) ?: return@collect
-            val owner = homeFolderEntryForPageKey(latestTopEntries, settledPage.key)?.folder
+            val entry = latestPagerEntries.getOrNull(pageIndex) ?: return@collect
+            val settledPage = selectedPageFor(entry)
+            val owner = (entry as? HomeTopEntry.Folder)?.folder
+                ?: homeFolderEntryForPageKey(latestTopEntries, settledPage.key)?.folder
                 ?: settings.homeFolders.firstOrNull { settledPage.key in it.sourceKeys }
             if (owner != null) settings.setFolderLastActive(owner.id, settledPage.key)
             coldRestoreDone = true
@@ -437,7 +480,8 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     }
     val labelPage by remember {
         derivedStateOf {
-            pages.getOrNull(labelPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))) ?: current
+            val e = pagerEntries.getOrNull(labelEntryIndex.coerceIn(0, (pagerEntries.size - 1).coerceAtLeast(0)))
+            e?.let { selectedPageFor(it) } ?: current
         }
     }
     val labelFolderEntry by remember {
@@ -524,9 +568,10 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                     .nestedScroll(feedScrollConnection),
                 userScrollEnabled = !immersive,
                 beyondViewportPageCount = 0,
-                key = { pages.getOrNull(it)?.key ?: it },
+                key = { pagerEntries.getOrNull(it)?.token ?: it },
             ) { index ->
-                val page = pages.getOrElse(index) { pages.first() }
+                val entry = pagerEntries.getOrElse(index) { pagerEntries.first() }
+                val page = selectedPageFor(entry)
                 val primaryKey = pages.firstOrNull { it.kind != HomePageKind.FEATURE }?.key
                 val isPrimary = page.key == primaryKey
                 val pageFolder = settings.homeFolders.firstOrNull { page.key in it.sourceKeys }
@@ -602,7 +647,6 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             .dsPinned(pinned, haze, bottomHairline = false).onSizeChanged { headerHeightPx = it.height }.statusBarsPadding()
                             .padding(top = 6.dp),
                     ) {
-                val selectedPage = pager.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                 val hasCustomChannels = allManageable.size > 7 || allManageable.size > pages.size || settings.homeFolders.isNotEmpty()
                 var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
                 val credentialLauncher = rememberLauncherForActivityResult(
@@ -650,9 +694,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                         val targetPage = members.firstOrNull { it.key == targetKey } ?: members.firstOrNull()
                         if (targetPage != null) {
                             settings.setFolderLastActive(f.id, targetPage.key)
-                            val updated = homePages()
-                            val idx = updated.indexOfFirst { it.key == targetPage.key }
-                            if (idx >= 0) jumpToPage(idx)
+                            jumpToPageKey(targetPage.key)
                         }
                     }
                 }
@@ -698,8 +740,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                     val owner = homeFolderEntryForPageKey(topEntries, p.key)?.folder
                                         ?: settings.homeFolders.firstOrNull { p.key in it.sourceKeys }
                                     if (owner != null) settings.setFolderLastActive(owner.id, p.key)
-                                    val idx = pages.indexOfFirst { it.key == p.key }
-                                    if (idx >= 0) jumpToPage(idx)
+                                    jumpToPageKey(p.key)
                                 },
                                 onSelectFolder = selectFolderAction,
                                 onEditFolder = { editingFolder = it },
@@ -736,8 +777,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                             horizontalPadding = metrics.pagePadding,
                             onSelectMember = { m ->
                                 settings.setFolderLastActive(fe.folder.id, m.key)
-                                val idx = pages.indexOfFirst { it.key == m.key }
-                                if (idx >= 0) jumpToPage(idx)
+                                jumpToPageKey(m.key)
                             },
                             onManageFolder = { editingFolder = fe.folder },
                             onRenameSource = { renamingPage = it },
@@ -814,8 +854,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                                 val owner = homeFolderEntryForPageKey(topEntries, pg.key)?.folder
                                     ?: settings.homeFolders.firstOrNull { pg.key in it.sourceKeys }
                                 if (owner != null) settings.setFolderLastActive(owner.id, pg.key)
-                                val idx = pages.indexOfFirst { it.key == pg.key }
-                                if (idx >= 0) jumpToPage(idx)
+                                jumpToPageKey(pg.key)
                             },
                             onSelectFolder = selectFolderAction,
                             onEditFolder = { editingFolder = it },
@@ -916,19 +955,18 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 if (HomeChannelSheetOpen.value) ChannelSheet(
                     allItems = allManageable,
                     visibleItems = pages,
-                    currentKey = pages.getOrNull(selectedPage)?.key.orEmpty(),
+                    currentKey = current.key,
                     onDismiss = { HomeChannelSheetOpen.value = false },
                     onPickKey = { key, sub ->
                         val settings = IdjApp.instance.settings
                         if (settings.isHiddenOnHome(key)) settings.setHomeHidden(key, false)
                         HomeChannelSheetOpen.value = false
-                        val updated = homePages()
-                        val idx = updated.indexOfFirst { it.key == key }
-                        if (idx >= 0) {
+                        val picked = pages.firstOrNull { it.key == key }
+                        if (picked != null) {
                             val owner = settings.homeFolders.firstOrNull { key in it.sourceKeys }
                             if (owner != null) settings.setFolderLastActive(owner.id, key)
-                            if (sub != null) HomeSubSel.map[updated[idx].label] = sub
-                            jumpToPage(idx)
+                            if (sub != null) HomeSubSel.map[picked.label] = sub
+                            jumpToPageKey(key)
                         }
                     },
                 )

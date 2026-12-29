@@ -962,6 +962,165 @@ class FrontendScreenshotTest {
             dBFirstBScrolled > dBBackBScrolled + 10.0)
     }
 
+    // Direct group landing (boss 2026-12-29 torn transition, A2510744):
+    // swiping into a folder must land straight on that folder's remembered
+    // plugin — the first member must never appear as a transit page. The
+    // folder's remembered plugin is shotplugin2; dissolving the folder at
+    // the end puts the first member (shotplugin) on screen so the pixel
+    // diff can prove the landing was NOT the first member.
+    @Test
+    fun homeGroupSwipeLandsDirectlyOnRememberedPluginLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "直达测试组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                IdjTheme(dark = false) {
+                    CompositionLocalProvider(
+                        LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    ) {
+                        val c = IdjThemeColors
+                        Column(Modifier.fillMaxSize().background(c.bg)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("10:07", color = c.text, fontSize = 12.sp)
+                                Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val view = composeView()
+            assertNotNull("no laid-out compose host view", view)
+            val host = view!!
+            fun avgDiff(a: Bitmap, b: Bitmap): Double {
+                var diffSum = 0L
+                var points = 0
+                for (fy in 0..8) for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.08f + fy * 0.10f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+                return diffSum.toDouble() / (points * 3)
+            }
+            // 1) First composition lands on the folder entry: must already be
+            //    the remembered plugin (shotplugin2), at its top.
+            val landed = shotWaitStable(host)
+            shotSave("home-group-direct-landed", landed)
+            // 2) Swipe away and back: still the remembered plugin, still top.
+            shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
+            val back = shotWaitStable(host)
+            shotSave("home-group-direct-back", back)
+            val dBackLanded = avgDiff(back, landed)
+            back.recycle()
+            // 3) Dissolve the folder: entry 0 becomes the first member
+            //    standalone (shotplugin). Its page must differ clearly from
+            //    the remembered-plugin landing, proving no first-member
+            //    transit page was involved.
+            ia.settings.dissolveFolder(folder.id)
+            val firstMember = shotWaitStable(host)
+            shotSave("home-group-direct-first-member", firstMember)
+            val dLandedFirst = avgDiff(landed, firstMember)
+            landed.recycle()
+            firstMember.recycle()
+            println("GROUP_DIRECT_LANDING back~landed=$dBackLanded landed~firstMember=$dLandedFirst")
+            assertTrue("swipe back must land directly on the remembered plugin again ($dBackLanded)", dBackLanded < 40.0)
+            assertTrue("landing must be the remembered plugin, not the first member ($dLandedFirst)", dLandedFirst > dBackLanded + 10.0)
+        } finally {
+            runCatching { ia.settings.dissolveFolder(folder.id) }
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
+    // Mid-drag frame inside a folder entry (boss 2026-12-29 torn transition):
+    // held past halfway leaving the folder, the visible pages are the
+    // remembered plugin (shotplugin2, left) and the next entry — never the
+    // folder's first member. Visual evidence saved for review.
+    @Test
+    fun homeGroupDragInsideFolderShowsRememberedPluginLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "直达拖动组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            capture("home-group-drag-remembered-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, groupDragFraction = 0.55f) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            ia.settings.dissolveFolder(folder.id)
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
     @Test
     fun homeColdHeroSeedKeepsAnchorLight() {
         seedShotData()

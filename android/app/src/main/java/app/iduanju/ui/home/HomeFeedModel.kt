@@ -316,6 +316,57 @@ internal fun homeEntryLandingIndex(pages: List<HomePageRef>, entry: HomeTopEntry
     }
 
 /**
+ * Pager pages are top entries (groups / standalone sources), one page per
+ * entry, so a cross-group swipe lands directly on that entry's page — whose
+ * inner content is the entry's remembered plugin — instead of first settling
+ * on the physically adjacent plugin page and then instant-jumping (the
+ * torn half-and-half frame the boss reported 2026-12-29). Locked folders
+ * stay out of the pager until unlocked, exactly as their members stay out
+ * of the flat page list; [fallbackPage] covers the all-locked corner.
+ */
+internal fun homePagerEntries(
+    entries: List<HomeTopEntry>,
+    unlockedFolderIds: Set<String>,
+    fallbackPage: HomePageRef? = null,
+): List<HomeTopEntry> {
+    val visible = entries.filter {
+        it !is HomeTopEntry.Folder || !it.folder.locked || it.folder.id in unlockedFolderIds
+    }
+    if (visible.isNotEmpty()) return visible
+    return fallbackPage?.let { listOf(HomeTopEntry.Source(it)) } ?: entries
+}
+
+/** Pager index of the entry that owns [pageKey] (a folder member or the standalone source itself). */
+internal fun homeEntryIndexForPageKey(entries: List<HomeTopEntry>, pageKey: String): Int? =
+    entries.indexOfFirst { e ->
+        when (e) {
+            is HomeTopEntry.Source -> e.page.key == pageKey
+            is HomeTopEntry.Folder -> e.members.any { it.key == pageKey }
+        }
+    }.takeIf { it >= 0 }
+
+/**
+ * The plugin page an entry renders: the session [selectedKey] when it is
+ * still a member, else the folder's persisted remembered source, else the
+ * first member. Standalone sources always render their own page.
+ */
+internal fun homeEntrySelectedPage(entry: HomeTopEntry, selectedKey: String?): HomePageRef? =
+    when (entry) {
+        is HomeTopEntry.Source -> entry.page
+        is HomeTopEntry.Folder -> {
+            val members = entry.members
+            if (members.isEmpty()) null else {
+                val chosen = selectedKey?.takeIf { k -> members.any { it.key == k } }
+                    ?: entry.folder.lastActiveKey
+                        ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+                        ?.takeIf { k -> members.any { it.key == k } }
+                    ?: members.first().key
+                members.firstOrNull { it.key == chosen } ?: members.first()
+            }
+        }
+    }
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.
