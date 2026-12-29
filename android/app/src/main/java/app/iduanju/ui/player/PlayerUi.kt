@@ -111,7 +111,7 @@ internal fun danmakuGeometry(
     val maxTop = maxOf(height * 0.25f, laneH)
     val laneTop = requestedLaneTopDp.coerceIn(0f, maxTop).coerceAtMost((height - laneH).coerceAtLeast(0f))
     val availableH = (height - laneTop).coerceAtLeast(0f)
-    val subtitleGuard = if (avoidSubtitle) maxOf(height * 0.18f, minOf(72f, height * 0.30f)) else 0f
+    val subtitleGuard = if (avoidSubtitle) maxOf(height * 0.25f, minOf(72f, height * 0.30f)) else 0f
     val baseBottom = minOf(bottomLimitDp, height * 0.08f)
     val bottomReserve = if (avoidSubtitle) maxOf(subtitleGuard, baseBottom) else baseBottom
     val usableH = (availableH - bottomReserve).coerceAtLeast(laneH)

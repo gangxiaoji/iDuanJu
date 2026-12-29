@@ -422,6 +422,8 @@ private fun DanmakuLayer(session: PlayerSession, ui: PlayerUi, dims: PlayerDimen
         previewActive = preview,
         externalUrl = session.danmakuUrl,
         externalLan = session.stream?.lan ?: true,
+        externalHeaders = session.danmakuHeaders,
+        inlineItems = session.danmakuItems,
         playing = session.playing,
     ) { android.util.Log.i("IDJ", "danmaku: $it") }
 }
