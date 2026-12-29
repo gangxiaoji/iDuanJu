@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okio.Buffer
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
@@ -507,8 +508,8 @@ class VideoDownloadEngineTest {
         val audioBody = fakeMp4("AUDIO-DATA")
         val srv = server(object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/video.m4s" -> MockResponse().setResponseCode(200).setBody(videoBody.inputStream(), videoBody.size.toLong())
-                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(audioBody.inputStream(), audioBody.size.toLong())
+                "/video.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(videoBody))
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
                 else -> MockResponse().setResponseCode(404)
             }
         })
@@ -548,8 +549,8 @@ class VideoDownloadEngineTest {
         val audioBody = fakeMp4("AUDIO-DATA")
         val srv = server(object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/video-backup.m4s" -> MockResponse().setResponseCode(200).setBody(videoBody.inputStream(), videoBody.size.toLong())
-                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(audioBody.inputStream(), audioBody.size.toLong())
+                "/video-backup.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(videoBody))
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
                 else -> MockResponse().setResponseCode(404)
             }
         })
@@ -582,12 +583,12 @@ class VideoDownloadEngineTest {
                     if (range != null) {
                         MockResponse().setResponseCode(206)
                             .setHeader("Content-Range", "bytes $range-${videoBody.lastIndex}/${videoBody.size}")
-                            .setBody(body.inputStream(), body.size.toLong())
+                            .setBody(Buffer().write(body))
                     } else {
-                        MockResponse().setResponseCode(200).setBody(body.inputStream(), body.size.toLong())
+                        MockResponse().setResponseCode(200).setBody(Buffer().write(body))
                     }
                 }
-                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(audioBody.inputStream(), audioBody.size.toLong())
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
                 else -> MockResponse().setResponseCode(404)
             }
         })
