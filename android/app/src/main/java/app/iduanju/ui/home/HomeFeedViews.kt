@@ -252,7 +252,10 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
         }
     }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = rootBottomInset() + 16.dp)) {
-            if (!heroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(headerH)) }
+            // Always emit the spacer (0dp once the hero is cached) so saved scroll
+            // indices keep the same meaning cold vs warm; removing it when content
+            // arrived shifted the restored anchor by one item (hero <-> category row).
+            item("topspacer", "topspacer") { Spacer(Modifier.height(if (heroVisible) 0.dp else headerH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (subs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (watching.isNotEmpty()) item("watching", "watching") {
@@ -383,7 +386,9 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
     }, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = rootBottomInset() + 16.dp)) {
-            if (!edHeroVisible) item("topspacer", "topspacer") { Spacer(Modifier.height(edHeaderH)) }
+            // Always emit the spacer (0dp once warm): see FeedPage — a spacer that
+            // disappears on content arrival shifts restored scroll indices by one.
+            item("topspacer", "topspacer") { Spacer(Modifier.height(if (edHeroVisible) 0.dp else edHeaderH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (tabs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (watching.isNotEmpty()) item("watching", "watching") {
