@@ -376,6 +376,9 @@ internal fun homeEntrySelectedPage(entry: HomeTopEntry, selectedKey: String?): H
  * item 0 / offset 0; deeper remembered positions are untouched. A negative
  * [secondItemMaxOffsetPx] restricts this to item 0 (poster grids).
  */
+internal fun homeNormalizedRestoreIndex(firstIndex: Int, firstOffset: Int, secondItemMaxOffsetPx: Int): Pair<Int, Int> =
+    if (homeNearTopResidual(firstIndex, firstOffset, secondItemMaxOffsetPx)) 0 to 0 else firstIndex to firstOffset
+
 internal fun homeNearTopResidual(firstIndex: Int, firstOffset: Int, secondItemMaxOffsetPx: Int): Boolean =
     when {
         firstIndex == 0 -> firstOffset > 0

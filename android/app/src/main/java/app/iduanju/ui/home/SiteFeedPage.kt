@@ -115,10 +115,10 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     var error by remember(key, activeCat) { mutableStateOf<String?>(null) }
     var verify by remember(key, activeCat) { mutableStateOf<app.iduanju.core.util.VerificationRequiredException?>(null) }
     // One scroll position per category; the chip row keeps its own across them.
-    val grid = rememberSaveable(key, activeCat, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
+    val gridInit = homeNormalizedRestoreIndex(bucket.firstIndex, bucket.firstOffset, -1)
+    val grid = rememberSaveable(key, activeCat, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
     val chips = rememberLazyListState()
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
-    SnapHomeNearTopResidualGrid(grid)
 
     DisposableEffect(key, activeCat, grid) {
         onDispose {

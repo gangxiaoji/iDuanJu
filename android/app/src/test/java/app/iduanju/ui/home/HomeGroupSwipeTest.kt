@@ -307,4 +307,17 @@ class HomeGroupSwipeTest {
         assertFalse(homeNearTopResidual(1, 0, -1))
         assertFalse(homeNearTopResidual(2, 0, 48))
     }
+
+    @Test
+    fun normalizedRestoreCollapsesResidualToTrueTop() {
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 1, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(1, 48, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(1, 0, 48))
+        assertEquals(1 to 49, homeNormalizedRestoreIndex(1, 49, 48))
+        assertEquals(2 to 0, homeNormalizedRestoreIndex(2, 0, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 0, 48))
+        // Grid mode: only item 0 with an offset collapses.
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 12, -1))
+        assertEquals(1 to 0, homeNormalizedRestoreIndex(1, 0, -1))
+    }
 }
