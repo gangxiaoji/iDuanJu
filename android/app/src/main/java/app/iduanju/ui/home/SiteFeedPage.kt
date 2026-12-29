@@ -118,7 +118,6 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     val grid = rememberSaveable(key, activeCat, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
     val chips = rememberLazyListState()
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
-    LaunchedTopResetOnGroupSwitch { grid.scrollToItem(0, 0) }
 
     DisposableEffect(key, activeCat, grid) {
         onDispose {

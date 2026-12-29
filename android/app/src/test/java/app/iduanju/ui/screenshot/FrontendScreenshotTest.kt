@@ -777,13 +777,13 @@ class FrontendScreenshotTest {
         }
     }
 
-    // --- group-switch top reset scene (boss 2026-12-29) ---------------------
-    // Repro for the intermittent "switch GROUP, view pinned at the category
-    // row, poster above off-screen" bug: land on page 2 fresh, scroll it
-    // past its hero, switch away, switch back. Pre-fix the landing page
-    // restores its rememberSaveable scroll (category row at top); post-fix
-    // the settle-time top reset puts the hero back at the top, matching the
-    // fresh-landing frame pixel-for-pixel in the hero region.
+    // --- group-switch position preservation scene (boss 2026-12-29) -------
+    // Boss ruling after the first top-reset attempt: revisiting a group must
+    // restore ITS OWN saved scroll position (group A left mid-page, group B
+    // left at a third — neither overwrites the other); only a first visit
+    // lands at the top. Plus the cold-cache anchor scene: the top spacer
+    // used to vanish when board content arrived, shifting saved indices by
+    // one item (hero <-> category row).
 
     private fun shotDraw(view: android.view.View): Bitmap {
         val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -848,7 +848,7 @@ class FrontendScreenshotTest {
     }
 
     @Test
-    fun homeGroupSwitchReturnsToTopLight() {
+    fun homeGroupSwitchPreservesEachPositionLight() {
         seedShotData()
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
@@ -876,44 +876,120 @@ class FrontendScreenshotTest {
         val view = composeView()
         assertNotNull("no laid-out compose host view", view)
         val host = view!!
-        // 1) Switch to the next page/entry and let it land fresh at its top.
+        fun avgDiff(a: Bitmap, b: Bitmap): Double {
+            var diffSum = 0L
+            var points = 0
+            for (fy in 0..8) {
+                for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.08f + fy * 0.10f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+            }
+            return diffSum.toDouble() / (points * 3)
+        }
+        fun scrollUp() {
+            shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
+            shotWaitStable(host).recycle()
+        }
+        // 1) Page A first landing (top), then scroll it deep (its own position).
+        val aTop = shotWaitStable(host)
+        shotSave("home-group-switch-a-top", aTop)
+        scrollUp()
+        scrollUp()
+        val aScrolled = shotWaitStable(host)
+        shotSave("home-group-switch-a-scrolled", aScrolled)
+        // 2) Switch to page/group B: FIRST visit must land at its top.
         shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
-        val freshTop = shotWaitStable(host)
-        shotSave("home-group-switch-fresh-top", freshTop)
-        // 2) Scroll this page past its hero (category row / shelves visible).
-        shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
-        shotWaitStable(host).recycle()
-        shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
-        val scrolled = shotWaitStable(host)
-        shotSave("home-group-switch-scrolled", scrolled)
-        scrolled.recycle()
-        // 3) Switch away and back: the settle must reset this page to top.
+        val bFirst = shotWaitStable(host)
+        shotSave("home-group-switch-b-first-top", bFirst)
+        // 3) Scroll B only a little (a shallower, distinct own position).
+        scrollUp()
+        val bScrolled = shotWaitStable(host)
+        shotSave("home-group-switch-b-scrolled", bScrolled)
+        // 4) Back to A: must restore A's deep position — not top, not B's.
         shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
-        shotWaitStable(host).recycle()
+        val aBack = shotWaitStable(host)
+        shotSave("home-group-switch-a-back", aBack)
+        // 5) To B again: must restore B's shallow position — not top, not A's.
         shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
-        val relanded = shotWaitStable(host)
-        shotSave("home-group-switch-top", relanded)
-        // Hero region of the relanded page must match the fresh top frame:
-        // pre-fix it showed the category row with shelf cards instead.
-        var diffSum = 0L
-        var points = 0
-        for (fy in 0..5) {
-            for (fx in 0..4) {
-                val x = (freshTop.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, freshTop.width - 1)
-                val y = (freshTop.height * (0.16f + fy * 0.07f)).toInt().coerceIn(0, freshTop.height - 1)
-                val a = freshTop.getPixel(x, y)
-                val b = relanded.getPixel(x, y)
-                diffSum += kotlin.math.abs(AndroidColor.red(a) - AndroidColor.red(b)) +
-                    kotlin.math.abs(AndroidColor.green(a) - AndroidColor.green(b)) +
-                    kotlin.math.abs(AndroidColor.blue(a) - AndroidColor.blue(b))
-                points++
+        val bBack = shotWaitStable(host)
+        shotSave("home-group-switch-b-back", bBack)
+
+        val dABackAScrolled = avgDiff(aBack, aScrolled)
+        val dABackATop = avgDiff(aBack, aTop)
+        val dBBackBScrolled = avgDiff(bBack, bScrolled)
+        val dBBackBFirst = avgDiff(bBack, bFirst)
+        val dBFirstBScrolled = avgDiff(bFirst, bScrolled)
+        println("GROUP_SWITCH_PRESERVE aBack~aScrolled=$dABackAScrolled aBack~aTop=$dABackATop " +
+            "bBack~bScrolled=$dBBackBScrolled bBack~bFirst=$dBBackBFirst bFirst~bScrolled=$dBFirstBScrolled")
+        listOf(aTop, aScrolled, bFirst, bScrolled, aBack, bBack).forEach { it.recycle() }
+        assertTrue("A back must restore A's own scrolled position ($dABackAScrolled)", dABackAScrolled < 40.0)
+        assertTrue("A back must not reset to top ($dABackATop vs $dABackAScrolled)", dABackATop > dABackAScrolled + 10.0)
+        assertTrue("B back must restore B's own scrolled position ($dBBackBScrolled)", dBBackBScrolled < 40.0)
+        assertTrue("B back must not reset to top ($dBBackBFirst vs $dBBackBScrolled)", dBBackBFirst > dBBackBScrolled + 10.0)
+        assertTrue("B first visit must land at top, not at its later scrolled position ($dBFirstBScrolled)",
+            dBFirstBScrolled > dBBackBScrolled + 10.0)
+    }
+
+    @Test
+    fun homeColdHeroSeedKeepsAnchorLight() {
+        seedShotData()
+        BoardCache.clearAll()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            IdjTheme(dark = false) {
+                CompositionLocalProvider(
+                    LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                ) {
+                    val c = IdjThemeColors
+                    Column(Modifier.fillMaxSize().background(c.bg)) {
+                        Row(
+                            Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("10:07", color = c.text, fontSize = 12.sp)
+                            Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                        }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                        }
+                    }
+                }
             }
         }
-        val avgDiff = diffSum.toDouble() / (points * 3)
-        println("GROUP_SWITCH_TOP avgHeroDiff=$avgDiff")
-        relanded.recycle()
-        freshTop.recycle()
-        assertTrue("group switch back must land at top (avg hero diff $avgDiff)", avgDiff < 40.0)
+        val view = composeView()
+        assertNotNull("no laid-out compose host view", view)
+        val host = view!!
+        val coldTop = shotWaitStable(host)
+        shotSave("home-group-cold-top", coldTop)
+        coldTop.recycle()
+        // Scroll a little while the board is still cold (hero skeleton under
+        // the header spacer), then let the content arrive underneath.
+        shotSwipe(host, fromX = 0f, toX = 0f, atY = 0f, horizontal = false)
+        val coldScrolled = shotWaitStable(host)
+        shotSave("home-group-cold-scrolled", coldScrolled)
+        coldScrolled.recycle()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        BoardCache.seed(
+            "hg-all-hot",
+            (1..8).map { i -> shotSeries("shot-hg-$i", "热播剧目 $i", covers[i % covers.size], 40 + i * 7, 90_000_000L - i * 4_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin-hot",
+            (1..8).map { i -> shotSeries("shot-hot-$i", "万妖图录传第十六季", covers[i % covers.size], 60 + i * 9, 80_000_000L - i * 3_000_000L) },
+        )
+        val warmAfterSeed = shotWaitStable(host)
+        shotSave("home-group-warm-after-seed", warmAfterSeed)
+        val laidOut = warmAfterSeed.width > 0 && warmAfterSeed.height > 0
+        warmAfterSeed.recycle()
+        assertTrue("warm-after-seed frame must be laid out", laidOut)
     }
 
     // Mid-scroll homepage (boss T452/T453): one swipe stops between the

@@ -335,40 +335,6 @@ internal fun homeSettledLabelIndex(
     return homeSwipeRedirectIndex(pages, entries, fromIndex, toIndex) ?: toIndex
 }
 
-/**
- * Boss (2026-12-29): after switching GROUP (top entry: folder or standalone
- * source) the landing page must sit at its top — poster visible — not at
- * whatever row its saved scroll state restores. The feed lists are
- * rememberSaveable, so a page last left scrolled past its hero reliably
- * reopens at that category row; a page last left at the top (or never
- * visited) opens at the top instead. That is the intermittent split.
- * A second timing term: while a board's cache is cold, a top-spacer item
- * sits before the hero and disappears once content arrives, shifting the
- * restored index by one and pinning the view on the category row even
- * when the saved index named the hero.
- *
- * Returns the page index that must reset to top when a settle actually
- * lands on a different top entry than the previous settled page (the
- * redirect target for cross-group swipes, the picked page for explicit
- * jumps). Null for same-entry settles, bounce-backs to the start page,
- * cancelled swipes, same-page jumps and invalid indices: those keep the
- * remembered scroll position (detail return, in-group browsing).
- */
-internal fun homeTopResetTargetIndex(
-    pages: List<HomePageRef>,
-    entries: List<HomeTopEntry>,
-    fromIndex: Int,
-    toIndex: Int,
-    pendingExplicitJumpPage: Int = -1,
-): Int? {
-    if (pages.isEmpty() || fromIndex !in pages.indices || toIndex !in pages.indices) return null
-    val landing = homeSettledLabelIndex(pages, entries, fromIndex, toIndex, pendingExplicitJumpPage)
-    if (landing !in pages.indices || landing == fromIndex) return null
-    val fromEntry = homeEntryIndexForPage(entries, pages, fromIndex) ?: return null
-    val toEntry = homeEntryIndexForPage(entries, pages, landing) ?: return null
-    return landing.takeIf { toEntry != fromEntry }
-}
-
 private fun homeEntryIndexForPage(entries: List<HomeTopEntry>, pages: List<HomePageRef>, pageIndex: Int): Int? {
     val key = pages.getOrNull(pageIndex)?.key ?: return null
     return entries.indexOfFirst { e ->
