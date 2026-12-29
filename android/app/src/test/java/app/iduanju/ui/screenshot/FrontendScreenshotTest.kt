@@ -2048,19 +2048,21 @@ class FrontendScreenshotTest {
     private val shotDownloadIds = listOf(
         "shot-dl-a1", "shot-dl-a2", "shot-dl-a3", "shot-dl-b1", "shot-dl-b2",
         "shot-dl-c4", "shot-dl-w1", "shot-dl-w2",
+        "shot-dl2-e1", "shot-dl2-e2", "shot-dl2-e3",
     )
 
     private fun shotDownloadTask(
         id: String, sid: String, vid: String, ep: Int, title: String, cover: String,
         state: VideoDownloadState, kind: String = "mp4Cenc",
         downloaded: Long = 0L, total: Long = 0L, segmentsDone: Int = 0, segmentsTotal: Int = 0,
-        stamp: Long,
+        quality: String = "1080p", codec: String = "h264", error: String = "",
+        relPath: String? = null, stamp: Long,
     ) = VideoDownloadTask(
         id = id, sid = sid, vid = vid, ep = ep, epTitle = "第$ep 集", page = null, media = null,
-        title = title, cover = cover, quality = "1080p", codec = "h264", kind = kind,
+        title = title, cover = cover, quality = quality, codec = codec, kind = kind,
         state = state, downloaded = downloaded, total = total,
         segmentsDone = segmentsDone, segmentsTotal = segmentsTotal,
-        relPath = "$id.mp4", createdAt = stamp, updatedAt = stamp,
+        relPath = relPath ?: "$id.mp4", error = error, createdAt = stamp, updatedAt = stamp,
     )
 
     private fun seedShotDownloads() {
@@ -2095,6 +2097,32 @@ class FrontendScreenshotTest {
         VideoDownloadStore.upsert(
             shotDownloadTask("shot-dl-w1", "shot-dl-w", "shot-dl-w-v1", 1, "万妖图录传第十六季", earthPoster(),
                 VideoDownloadState.QUEUED, stamp = 9501L),
+        )
+    }
+
+    /** Phase-2 scenes: one drama covering a completed multi-bitrate HLS master
+     *  download, a downloading DASH dual-track task, and a live playlist that
+     *  download time rejected, so the inner page shows all three outcomes. */
+    private fun seedShotDownloadsPhase2() {
+        VideoDownloadStore.init(IdjApp.instance.applicationContext)
+        VideoDownloadStore.snapshot().map { it.id }.forEach { VideoDownloadStore.remove(it) }
+        val title = "二期下载验证剧"
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl2-e1", "shot-dl2", "shot-dl2-v1", 1, title, redPoster(),
+                VideoDownloadState.COMPLETED, kind = "hls", quality = "原画", codec = "avc1",
+                downloaded = 320L * 1024 * 1024, total = 320L * 1024 * 1024,
+                segmentsDone = 48, segmentsTotal = 48, stamp = 1001L, relPath = "shot-dl2-v1.hls"),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl2-e2", "shot-dl2", "shot-dl2-v2", 2, title, redPoster(),
+                VideoDownloadState.DOWNLOADING, kind = "dash", quality = "1080P", codec = "hevc",
+                downloaded = 250L * 1024 * 1024, total = 800L * 1024 * 1024, stamp = 1002L,
+                relPath = "shot-dl2-v2.dash"),
+        )
+        VideoDownloadStore.upsert(
+            shotDownloadTask("shot-dl2-e3", "shot-dl2", "shot-dl2-v3", 3, title, redPoster(),
+                VideoDownloadState.FAILED, kind = "hls", quality = "原画", codec = "avc1",
+                error = "直播内容不支持下载", stamp = 1003L, relPath = "shot-dl2-v3.hls"),
         )
     }
 
@@ -2163,6 +2191,23 @@ class FrontendScreenshotTest {
         try {
             val key = shotSeriesKey("shot-dl-b", "风雨清北路")
             capture("downloads-inner-dark", dark = true, bgArgb = 0xFF0A0A0C.toInt()) {
+                DownloadsScreen(
+                    onBack = {}, onOpenPlayer = { _, _, _ -> },
+                    seriesKey = key,
+                )
+            }
+        } finally {
+            clearShotDownloads()
+        }
+    }
+
+    @Test
+    fun downloadsInnerPhase2Light() {
+        seedShotData()
+        seedShotDownloadsPhase2()
+        try {
+            val key = shotSeriesKey("shot-dl2", "二期下载验证剧")
+            capture("downloads-inner-phase2-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
                 DownloadsScreen(
                     onBack = {}, onOpenPlayer = { _, _, _ -> },
                     seriesKey = key,

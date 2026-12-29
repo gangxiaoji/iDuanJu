@@ -71,6 +71,26 @@ class DashMpdTest {
         }
     }
 
+    @Test fun renderLocalTracksUsesLocalFilesAndKeepsValidation() {
+        val mpd = DashMpd.renderLocalTracks(
+            info(60.0),
+            "file:///data/user/0/app/files/downloads/ep.dash/video.mp4",
+            "file:///data/user/0/app/files/downloads/ep.dash/audio.m4a",
+        )
+        assertTrue(mpd.contains("file:///data/user/0/app/files/downloads/ep.dash/video.mp4"))
+        assertTrue(mpd.contains("file:///data/user/0/app/files/downloads/ep.dash/audio.m4a"))
+        assertFalse(mpd.contains("video.example.net"))
+        assertTrue(DashMpd.isLocalBaseUrl("video.mp4"))
+        assertFalse(DashMpd.isLocalBaseUrl("https://cdn.example.net/video.m4s"))
+        assertFalse(DashMpd.isLocalBaseUrl("../video.mp4"))
+        assertThrows(IllegalArgumentException::class.java) {
+            DashMpd.renderLocalTracks(info(60.0), "https://cdn.example.net/video.m4s", "audio.m4a")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DashMpd.renderLocalTracks(info(86_400.001), "video.mp4", "audio.m4a")
+        }
+    }
+
     private fun info(duration: Double) = DashMpdInfo(
         durationSeconds = duration,
         minBufferTimeSeconds = 2.0,

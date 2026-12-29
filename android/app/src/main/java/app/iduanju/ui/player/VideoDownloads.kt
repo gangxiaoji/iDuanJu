@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
+import app.iduanju.core.hongguo.HGDashInfo
+import app.iduanju.core.hongguo.HGDashTrack
 import app.iduanju.IdjApp
 import app.iduanju.data.DownloadParallelPrefs
 import app.iduanju.data.HomeFolderPlaybackOrigin
@@ -48,13 +50,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-/** Offline video downloads, phase 1: app-private folder, raw streams kept as-is
- *  (direct mp4 / decrypted CENC mp4 / HLS folder with a local playlist), up to the
- *  configured number of episodes at once under a dataSync foreground service
- *  (default 5; HLS segments fetch with the configured per-episode thread count,
- *  default 16 - direct/CENC episodes stay single-stream each). DASH and live are rejected at
- *  create time. Signed addresses are re-resolved per run; only episode identity
- *  (sid/vid/ep/page/media) is persisted. */
+/** Offline video downloads: app-private folder, raw streams kept as-is
+ *  (direct mp4 / decrypted CENC mp4 / HLS folder with a local playlist / DASH
+ *  dual-track folder with a local manifest), up to the configured number of
+ *  episodes at once under a dataSync foreground service (default 5; HLS
+ *  segments fetch with the configured per-episode thread count, default 16 -
+ *  direct/CENC/DASH-track episodes stay single-stream each). Phase 2 added
+ *  multi-bitrate HLS master playlists (the variant matching the player
+ *  preference is downloaded whole, separate audio renditions included) and
+ *  structured DASH dual-track. Live content is rejected at create time and
+ *  again when its playlist carries no end-of-stream. Signed addresses are
+ *  re-resolved per run; only episode identity (sid/vid/ep/page/media) and the
+ *  preferred-quality label are persisted. */
 object VideoDownloads {
     // Parallel engine (1.1.6): episode concurrency is decided by
     // DownloadParallelPrefs / the settings value, not by serialising the scope.
@@ -73,10 +80,14 @@ object VideoDownloads {
 
     fun relPathFor(vid: String, quality: String?, codec: String, kind: HGStreamKind): String {
         val stem = "${safeName(vid)}.${safePart(quality)}.${safePart(codec)}"
-        return if (kind == HGStreamKind.hls) "$stem.hls" else "$stem.mp4"
+        return when (kind) {
+            HGStreamKind.hls -> "$stem.hls"
+            HGStreamKind.dash -> "$stem.dash"
+            else -> "$stem.mp4"
+        }
     }
 
-    /** Resolve every selected episode, keep the playable non-DASH ones queued. Returns the user-facing result. */
+    /** Resolve every selected episode, keep the playable ones queued. Returns the user-facing result. */
     suspend fun enqueueEpisodes(
         ctx: Context,
         sid: String,
@@ -95,7 +106,7 @@ object VideoDownloads {
                 val r = EpisodeCache.resolve(ep).await()
                 val picked = DecoderCaps.pick(r.streams, preferQuality)
                 if (picked == null) { failed++; continue }
-                if (picked.kind == HGStreamKind.dash) { dashRejected++; continue }
+                if (picked.kind == HGStreamKind.dash && picked.dash == null) { dashRejected++; continue }
                 val existing = VideoDownloadStore.snapshot().firstOrNull {
                     it.sid == sid && it.vid == ep.vid && it.ep == ep.ep && it.state != VideoDownloadState.FAILED
                 }
@@ -115,6 +126,7 @@ object VideoDownloads {
                     kind = picked.kind.name,
                     state = VideoDownloadState.QUEUED,
                     relPath = relPathFor(ep.vid, picked.quality, picked.codec, picked.kind),
+                    preferQuality = preferQuality,
                     homeFolderId = origin?.folderId.orEmpty(),
                     homeFolderAdult = origin?.adult == true,
                 )
@@ -126,7 +138,7 @@ object VideoDownloads {
         if (added > 0) startService(ctx.applicationContext)
         val parts = ArrayList<String>()
         if (added > 0) parts += "已加入下载 $added 集"
-        if (dashRejected > 0) parts += "$dashRejected 集是 DASH 双轨格式，一期暂不支持下载"
+        if (dashRejected > 0) parts += "$dashRejected 集是 DASH 双轨但轨道信息不完整，已跳过"
         if (skipped > 0) parts += "已有 $skipped 集在下载列表里"
         if (failed > 0) parts += "$failed 集解析失败，可稍后再试"
         if (parts.isEmpty()) "没有可下载的集数" else parts.joinToString("；")
@@ -197,9 +209,12 @@ object VideoDownloads {
             .forEach { registerCompletedTask(ctx, it) }
     }
 
-    private fun playableFor(task: VideoDownloadTask, root: File): Playable? = when (task.kind) {
+    internal fun playableFor(task: VideoDownloadTask, root: File): Playable? = when (task.kind) {
         HGStreamKind.hls.name -> File(root, "index.m3u8").takeIf { it.isFile && it.length() > 0 }?.let { idx ->
             Playable(idx.absolutePath, task.quality, task.codec, false, hls = true, kind = MediaKind.Hls)
+        }
+        HGStreamKind.dash.name -> File(root, "index.mpd").takeIf { it.isFile && it.length() > 0 }?.let { idx ->
+            Playable(idx.absolutePath, task.quality, task.codec, false, kind = MediaKind.Dash)
         }
         HGStreamKind.mp4Cenc.name -> root.takeIf { it.isFile && it.length() > 0 }?.let { f ->
             Playable(f.absolutePath, task.quality, task.codec, true, kind = MediaKind.Progressive)
@@ -267,8 +282,6 @@ object VideoDownloads {
             val r = EpisodeCache.resolve(ep, force = true).await()
             val picked = DecoderCaps.pick(r.streams, cur.quality)
                 ?: throw IOException(r.err ?: "无法解析播放地址")
-            if (picked.kind == HGStreamKind.dash)
-                throw IOException("该集是 DASH 双轨格式，一期暂不支持下载")
             if (picked.kind.name != cur.kind)
                 throw IOException("片源格式已变化，请删除该任务重新下载")
             val root = File(downloadsDir(ctx), cur.relPath)
@@ -276,15 +289,31 @@ object VideoDownloads {
                 HGStreamKind.mp4Clear -> downloadDirectTask(ctx, cur, picked, report)
                 HGStreamKind.mp4Cenc -> downloadCencTask(ctx, cur, picked, report)
                 HGStreamKind.hls -> downloadHlsTask(ctx, cur, picked, report, threadsPerEpisode())
-                HGStreamKind.dash -> throw IOException("该集是 DASH 双轨格式，一期暂不支持下载")
+                HGStreamKind.dash -> downloadDashTask(ctx, cur, picked, report)
             }
-            val probe = if (cur.kind == HGStreamKind.hls.name) File(root, "index.m3u8") else root
+            val probe = when (cur.kind) {
+                HGStreamKind.hls.name -> File(root, "index.m3u8")
+                HGStreamKind.dash.name -> File(root, "index.mpd")
+                else -> root
+            }
             if (!probe.exists() || probe.length() == 0L) throw IOException("下载文件为空")
+            val dashBytes = if (cur.kind == HGStreamKind.dash.name) {
+                File(root, "video.mp4").length() + File(root, "audio.m4a").length()
+            } else 0L
+            if (cur.kind == HGStreamKind.dash.name && dashBytes == 0L) throw IOException("下载文件为空")
             val done = VideoDownloadStore.update(cur.id) {
                 it.copy(
                     state = VideoDownloadState.COMPLETED, error = "",
-                    downloaded = if (it.kind == HGStreamKind.hls.name) it.downloaded else probe.length(),
-                    total = if (it.kind == HGStreamKind.hls.name) it.total else probe.length(),
+                    downloaded = when (it.kind) {
+                        HGStreamKind.hls.name -> it.downloaded
+                        HGStreamKind.dash.name -> dashBytes
+                        else -> probe.length()
+                    },
+                    total = when (it.kind) {
+                        HGStreamKind.hls.name -> it.total
+                        HGStreamKind.dash.name -> dashBytes
+                        else -> probe.length()
+                    },
                 )
             }
             if (done != null) { registerCompletedTask(ctx, done); onTask(done) }
@@ -360,9 +389,10 @@ object VideoDownloads {
         val client = PlayerHttp.client(stream.lan, stream.url)
         val playlist = stream.hlsManifest?.takeIf { it.isNotBlank() } ?: fetchPlaylist(client, stream)
         var bytes = 0L
-        downloadHlsPlaylist(
-            client = client, playlistText = playlist, baseUrl = stream.url,
+        downloadHlsResolved(
+            client = client, firstText = playlist, firstUrl = stream.url,
             headers = stream.headers, keyBytes = decodeHex16(stream.key), outDir = outDir,
+            preferQuality = task.preferQuality ?: stream.quality,
             segmentParallelism = threadsPerEpisode,
         ) { doneSegs, totalSegs, totalBytes ->
             bytes = totalBytes
@@ -371,15 +401,26 @@ object VideoDownloads {
         if (bytes == 0L) report(task.copy(downloaded = 0L))
     }
 
-    private suspend fun fetchPlaylist(client: OkHttpClient, stream: HGStream): String =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder().url(stream.url)
-                .apply { PlayerHttp.safe(stream.headers).forEach { (k, v) -> header(k, v) } }.build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("播放列表 HTTP ${resp.code}")
-                PlayerHttp.playlist(resp)
+    private suspend fun downloadDashTask(
+        ctx: Context, task: VideoDownloadTask, stream: HGStream,
+        report: (VideoDownloadTask) -> Unit,
+    ) {
+        val dash = stream.dash ?: throw IOException("DASH 双轨信息不可用，无法下载")
+        val root = File(downloadsDir(ctx), task.relPath).apply { mkdirs() }
+        var lastSent = -1L
+        downloadDashTracks(
+            client = PlayerHttp.client(stream.lan, stream.url),
+            dash = dash, headers = stream.headers, outDir = root,
+        ) { done, total ->
+            if (done - lastSent >= 256 * 1024 || done == total) {
+                lastSent = done
+                report(task.copy(downloaded = done, total = total, segmentsDone = 0, segmentsTotal = 0))
             }
         }
+    }
+
+    private suspend fun fetchPlaylist(client: OkHttpClient, stream: HGStream): String =
+        fetchTextFile(client, stream.url, stream.headers)
 }
 
 /** Foreground service that keeps queued downloads moving after the UI is gone. */
@@ -616,23 +657,36 @@ internal suspend fun downloadBytesToFile(
     }
 }
 
-/** Why this playlist cannot be downloaded whole in phase 1, or null when it can. */
-internal fun hlsUnsupportedReason(playlist: String): String? = when {
-    "#EXT-X-STREAM-INF" in playlist -> "这是多码率主清单，一期不支持离线下载"
-    Regex("#EXT-X-MEDIA:[^\n]*TYPE=AUDIO").containsMatchIn(playlist) ->
-        "含独立音轨的清单一期不支持离线下载"
-    "#EXT-X-BYTERANGE" in playlist -> "分片使用字节范围，一期不支持离线下载"
-    !playlist.trimStart('﻿').startsWith("#EXTM3U") -> "不是有效的 HLS 播放列表"
-    else -> null
+/**
+ * Why this media playlist cannot be downloaded whole, or null when it can.
+ * Master playlists never reach here (downloadHlsResolved picks a variant
+ * first); a media playlist with no end-of-stream marker is treated as live
+ * and refused, so a live channel can never become a half-downloaded task.
+ */
+internal fun hlsUnsupportedReason(playlist: String): String? {
+    val head = playlist.trimStart('﻿')
+    return when {
+        !head.startsWith("#EXTM3U", ignoreCase = true) -> "不是有效的 HLS 播放列表"
+        hlsIsMaster(playlist) -> "这是多码率主清单，需要先选择变体"
+        Regex("""#EXT-X-KEY:[^\n]*METHOD\s*=\s*(?!NONE\b|AES-128\b)[A-Za-z0-9-]+""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(playlist) -> "加密方式不支持离线下载"
+        !playlist.contains("#EXT-X-ENDLIST", ignoreCase = true) &&
+            !Regex("""#EXT-X-PLAYLIST-TYPE:\s*VOD""", RegexOption.IGNORE_CASE).containsMatchIn(playlist) ->
+            "直播内容不支持下载"
+        else -> null
+    }
 }
+
+internal fun hlsIsMaster(playlist: String): Boolean =
+    playlist.contains("#EXT-X-STREAM-INF", ignoreCase = true)
 
 internal fun hlsSegmentLines(playlist: String): List<String> =
     playlist.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
 
-internal fun segmentLocalName(index: Int, urlLine: String): String {
+internal fun segmentLocalName(index: Int, urlLine: String, filePrefix: String = ""): String {
     val path = runCatching { URI(urlLine).path }.getOrNull().orEmpty()
     val ext = path.substringAfterLast('.', "").lowercase().takeIf { it.length in 2..4 && it.all { c -> c.isLetterOrDigit() } }
-    return "seg_%04d".format(index) + "." + (ext ?: "ts")
+    return filePrefix + "seg_%04d".format(index) + "." + (ext ?: "ts")
 }
 
 internal fun resolveMediaUrl(baseUrl: String, ref: String): String =
@@ -646,23 +700,149 @@ internal fun rewriteHlsPlaylist(
 ): String {
     var segIndex = 0
     val uriRe = Regex("""URI\s*=\s*"[^"]+"""", RegexOption.IGNORE_CASE)
+    val byteRangeAttr = Regex(""",?\s*BYTERANGE\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE)
     return playlist.lines().joinToString("\n") { line ->
         val t = line.trim()
         when {
+            // Byte-range pieces were sliced into standalone local files.
+            t.startsWith("#EXT-X-BYTERANGE", ignoreCase = true) -> ""
             t.startsWith("#EXT-X-KEY:") && keyLocalName != null ->
                 uriRe.replace(line, "URI=\"$keyLocalName\"")
             t.startsWith("#EXT-X-MAP:") && mapLocalName != null ->
-                uriRe.replace(line, "URI=\"$mapLocalName\"")
+                byteRangeAttr.replace(uriRe.replace(line, "URI=\"$mapLocalName\""), "")
             t.isNotEmpty() && !t.startsWith("#") -> localNames.getOrNull(segIndex++) ?: line
             else -> line
         }
     } + if (playlist.endsWith("\n")) "\n" else ""
 }
 
+/** One media segment of a playlist, with its optional byte range (start, length). */
+internal data class HlsSegmentRef(val uriLine: String, val byteRange: Pair<Long, Long>?)
+
+/**
+ * Segment lines paired with any preceding `#EXT-X-BYTERANGE` tag. A range
+ * without `@start` continues right after the previous range of the same URI
+ * (0 for its first range), per the HLS spec.
+ */
+internal fun hlsSegmentRefs(playlist: String): List<HlsSegmentRef> {
+    val out = ArrayList<HlsSegmentRef>()
+    val tagRe = Regex("""#EXT-X-BYTERANGE:\s*(\d+)(?:@(\d+))?""", RegexOption.IGNORE_CASE)
+    var pending: Pair<Long, Long>? = null
+    val lastEndByUri = HashMap<String, Long>()
+    for (raw in playlist.lines()) {
+        val line = raw.trim()
+        if (line.startsWith("#EXT-X-BYTERANGE", ignoreCase = true)) {
+            val m = tagRe.find(line)
+            if (m != null) {
+                val len = m.groupValues[1].toLongOrNull()
+                val start = m.groupValues.getOrNull(2)?.toLongOrNull()
+                pending = ((start ?: -1L) to (len ?: 0L))
+            }
+            continue
+        }
+        if (line.isEmpty() || line.startsWith("#")) continue
+        val range = pending?.let { (start, len) ->
+            val realStart = if (start >= 0) start else lastEndByUri[line] ?: 0L
+            realStart to len
+        }
+        if (range != null) lastEndByUri[line] = range.first + range.second
+        out += HlsSegmentRef(line, range)
+        pending = null
+    }
+    return out
+}
+
+internal suspend fun fetchTextFile(
+    client: OkHttpClient,
+    url: String,
+    headers: Map<String, String>,
+): String = withContext(Dispatchers.IO) {
+    val req = Request.Builder().url(url)
+        .apply { PlayerHttp.safe(headers).forEach { (k, v) -> header(k, v) } }.build()
+    val call = client.newCall(req)
+    currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) runCatching { call.cancel() }
+    }
+    call.execute().use { resp ->
+        if (!resp.isSuccessful) throw IOException("播放列表 HTTP ${resp.code}")
+        PlayerHttp.playlist(resp)
+    }
+}
+
+/**
+ * Downloads exactly [length] bytes starting at [start] of [url] into [outFile].
+ * honours a server's 206 answer; when the server ignores Range (200) the extra
+ * prefix is skipped and the wanted slice taken, so byte-range playlists work
+ * against either kind of origin.
+ */
+internal suspend fun downloadRangeToFile(
+    client: OkHttpClient,
+    url: String,
+    headers: Map<String, String>,
+    outFile: File,
+    start: Long,
+    length: Long,
+): Long = withContext(Dispatchers.IO) {
+    if (length <= 0) throw IOException("字节范围无效")
+    if (outFile.isFile && outFile.length() == length) return@withContext length
+    outFile.parentFile?.mkdirs()
+    val req = Request.Builder().url(url)
+        .apply {
+            safeDownloadHeaders(headers).forEach { (k, v) -> header(k, v) }
+            header("Range", "bytes=$start-${start + length - 1}")
+        }.build()
+    val call = client.newCall(req)
+    currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) runCatching { call.cancel() }
+    }
+    call.execute().use { resp ->
+        if (!resp.isSuccessful) throw IOException("下载失败 HTTP ${resp.code}")
+        val body = resp.body ?: throw IOException("下载失败：空响应")
+        val part = File(outFile.parentFile, outFile.name + ".part")
+        var written = 0L
+        val buf = ByteArray(256 * 1024)
+        body.byteStream().use { input ->
+            FileOutputStream(part).use { out ->
+                if (resp.code != 206) {
+                    var toSkip = start
+                    while (toSkip > 0) {
+                        val n = input.read(buf, 0, minOf(buf.size.toLong(), toSkip).toInt())
+                        if (n < 0) break
+                        toSkip -= n
+                    }
+                }
+                var remaining = length
+                while (remaining > 0) {
+                    currentCoroutineContext().ensureActive()
+                    val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    written += n
+                    remaining -= n
+                }
+                out.flush()
+            }
+        }
+        if (written != length) {
+            part.delete()
+            throw IOException("下载不完整（$written/$length 字节）")
+        }
+        if (!part.renameTo(outFile)) {
+            outFile.delete()
+            if (!part.renameTo(outFile)) throw IOException("保存分片失败")
+        }
+        written
+    }
+}
+
 /**
  * Downloads every segment (and the encryption key / init segment when referenced)
- * into [outDir] and writes a rewritten local `index.m3u8`. Already-complete
- * segment files are kept, so a paused task resumes by calling again.
+ * into [outDir] and writes a rewritten local playlist named [indexName].
+ * Already-complete segment files are kept, so a paused task resumes by calling
+ * again. [filePrefix] namespaces segment/init/key files when a video playlist
+ * and a separate audio playlist share one download folder (a master playlist
+ * with an audio rendition). Byte-range pieces are sliced into standalone local
+ * files, so the local playlist needs no range support.
  */
 internal suspend fun downloadHlsPlaylist(
     client: OkHttpClient,
@@ -672,31 +852,46 @@ internal suspend fun downloadHlsPlaylist(
     keyBytes: ByteArray?,
     outDir: File,
     segmentParallelism: Int = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
+    filePrefix: String = "",
+    indexName: String = "index.m3u8",
     onProgress: (segmentsDone: Int, segmentsTotal: Int, bytesDownloaded: Long) -> Unit = { _, _, _ -> },
 ) {
     hlsUnsupportedReason(playlistText)?.let { throw IOException(it) }
     outDir.mkdirs()
+    val keyFileName = filePrefix + "key.bin"
     val keyUri = Regex("""#EXT-X-KEY:[^\n]*URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
         .find(playlistText)?.groupValues?.getOrNull(1)
     var keyLocalName: String? = null
     if (keyBytes != null && keyBytes.size == 16) {
-        File(outDir, "key.bin").writeBytes(keyBytes)
-        keyLocalName = "key.bin"
+        File(outDir, keyFileName).writeBytes(keyBytes)
+        keyLocalName = keyFileName
     } else if (keyUri != null) {
-        downloadBytesToFile(client, resolveMediaUrl(baseUrl, keyUri), headers, File(outDir, "key.bin"))
-        keyLocalName = "key.bin"
+        downloadBytesToFile(client, resolveMediaUrl(baseUrl, keyUri), headers, File(outDir, keyFileName))
+        keyLocalName = keyFileName
     }
-    val mapUri = Regex("""#EXT-X-MAP:[^\n]*URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
-        .find(playlistText)?.groupValues?.getOrNull(1)
+    val mapLine = playlistText.lineSequence().firstOrNull { it.trim().startsWith("#EXT-X-MAP:", ignoreCase = true) }
+    val mapUri = mapLine?.let { line ->
+        Regex("""URI\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+    }
     var mapLocalName: String? = null
     if (mapUri != null) {
-        val name = "init." + (segmentLocalName(0, resolveMediaUrl(baseUrl, mapUri)).substringAfterLast('.'))
-        downloadBytesToFile(client, resolveMediaUrl(baseUrl, mapUri), headers, File(outDir, name))
+        val resolvedMap = resolveMediaUrl(baseUrl, mapUri)
+        val name = filePrefix + "init." + (segmentLocalName(0, resolvedMap).substringAfterLast('.'))
+        val mapRange = mapLine?.let { line ->
+            Regex("""BYTERANGE\s*=\s*"(\d+)@(\d+)"""", RegexOption.IGNORE_CASE).find(line)
+                ?.let { it.groupValues[2].toLongOrNull() to it.groupValues[1].toLongOrNull() }
+                ?.let { (s, l) -> if (s != null && l != null) s to l else null }
+        }
+        if (mapRange != null) {
+            downloadRangeToFile(client, resolvedMap, headers, File(outDir, name), mapRange.first, mapRange.second)
+        } else {
+            downloadBytesToFile(client, resolvedMap, headers, File(outDir, name))
+        }
         mapLocalName = name
     }
-    val segments = hlsSegmentLines(playlistText)
+    val segments = hlsSegmentRefs(playlistText)
     if (segments.isEmpty()) throw IOException("播放列表没有分片")
-    val localNames = segments.mapIndexed { i, line -> segmentLocalName(i, line) }
+    val localNames = segments.mapIndexed { i, ref -> segmentLocalName(i, ref.uriLine, filePrefix) }
     // Fetch segments with bounded parallelism (default 16 threads per episode).
     // Segments are independent files and the rewritten playlist keeps index
     // order, so completion order does not matter. Progress is coalesced to at
@@ -717,12 +912,15 @@ internal suspend fun downloadHlsPlaylist(
         }
     }
     coroutineScope {
-        segments.mapIndexed { i, line ->
+        segments.mapIndexed { i, ref ->
             async(Dispatchers.IO) {
                 gate.withPermit {
                     currentCoroutineContext().ensureActive()
                     val target = File(outDir, localNames[i])
-                    val n = downloadBytesToFile(client, resolveMediaUrl(baseUrl, line), headers, target)
+                    val resolved = resolveMediaUrl(baseUrl, ref.uriLine)
+                    val n = ref.byteRange?.let { (rangeStart, rangeLen) ->
+                        downloadRangeToFile(client, resolved, headers, target, rangeStart, rangeLen)
+                    } ?: downloadBytesToFile(client, resolved, headers, target)
                     val done = doneCount.incrementAndGet()
                     val bytes = totalBytes.addAndGet(n)
                     maybeReport(done, bytes)
@@ -732,5 +930,314 @@ internal suspend fun downloadHlsPlaylist(
         }.awaitAll()
     }
     onProgress(segments.size, segments.size, totalBytes.get())
-    File(outDir, "index.m3u8").writeText(rewriteHlsPlaylist(playlistText, localNames, keyLocalName, mapLocalName))
+    File(outDir, indexName).writeText(rewriteHlsPlaylist(playlistText, localNames, keyLocalName, mapLocalName))
+}
+
+// ── Multi-bitrate master playlists (phase 2) ────────────────────────────────────
+
+internal data class HlsVariant(
+    val url: String,
+    val streamInfLine: String,
+    val bandwidth: Long,
+    val width: Int,
+    val height: Int,
+    val name: String?,
+    val audioGroup: String?,
+)
+
+internal data class HlsAudioRendition(
+    val groupId: String,
+    val name: String?,
+    val uri: String?,
+    val isDefault: Boolean,
+)
+
+private fun hlsAttr(line: String, key: String): String? {
+    Regex(Regex.escape(key) + """\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+        .find(line)?.let { return it.groupValues[1] }
+    return Regex(Regex.escape(key) + """\s*=\s*([^,\s]+)""", RegexOption.IGNORE_CASE)
+        .find(line)?.groupValues?.getOrNull(1)
+}
+
+internal fun parseHlsVariants(masterText: String, baseUrl: String): List<HlsVariant> {
+    val lines = masterText.lines().map { it.trim() }
+    val out = ArrayList<HlsVariant>()
+    for (i in lines.indices) {
+        val line = lines[i]
+        if (!line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) continue
+        val uriLine = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: continue
+        val res = hlsAttr(line, "RESOLUTION")?.split("x")?.mapNotNull { it.trim().toIntOrNull() }
+        out += HlsVariant(
+            url = resolveMediaUrl(baseUrl, uriLine),
+            streamInfLine = line,
+            bandwidth = hlsAttr(line, "BANDWIDTH")?.toLongOrNull()
+                ?: hlsAttr(line, "AVERAGE-BANDWIDTH")?.toLongOrNull() ?: 0L,
+            width = res?.getOrNull(0) ?: 0,
+            height = res?.getOrNull(1) ?: 0,
+            name = hlsAttr(line, "NAME"),
+            audioGroup = hlsAttr(line, "AUDIO"),
+        )
+    }
+    return out
+}
+
+internal fun parseHlsAudioRenditions(masterText: String, baseUrl: String): List<HlsAudioRendition> {
+    val out = ArrayList<HlsAudioRendition>()
+    for (raw in masterText.lines()) {
+        val line = raw.trim()
+        if (!line.startsWith("#EXT-X-MEDIA:", ignoreCase = true)) continue
+        if (!hlsAttr(line, "TYPE").equals("AUDIO", ignoreCase = true)) continue
+        val groupId = hlsAttr(line, "GROUP-ID") ?: continue
+        out += HlsAudioRendition(
+            groupId = groupId,
+            name = hlsAttr(line, "NAME"),
+            uri = hlsAttr(line, "URI")?.let { resolveMediaUrl(baseUrl, it) },
+            isDefault = hlsAttr(line, "DEFAULT").equals("YES", ignoreCase = true),
+        )
+    }
+    return out
+}
+
+/** Target height encoded by a player-preference quality label, or null for 原画/自动/未知. */
+internal fun hlsTargetHeight(prefer: String?): Int? {
+    val p = prefer?.trim().orEmpty()
+    if (p.isEmpty()) return null
+    val u = p.uppercase()
+    return when {
+        "4320" in p || "8K" in u -> 4320
+        "2160" in p || "4K" in u -> 2160
+        "1440" in p || "2K" in u -> 1440
+        "1080" in p -> 1080
+        "720" in p -> 720
+        "480" in p -> 480
+        "360" in p -> 360
+        "240" in p -> 240
+        else -> Regex("""(\d{3,4})\s*[pP]""").find(p)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull()?.takeIf { it in 144..4320 }
+    }
+}
+
+/**
+ * Variant following the player preference: an exact NAME match first, then the
+ * variant at the preferred height (exact, else the highest at-or-below it, else
+ * the lowest above it), else the highest-bandwidth variant - the same pick the
+ * live player makes for a master playlist.
+ */
+internal fun pickHlsVariant(variants: List<HlsVariant>, preferQuality: String?): HlsVariant? {
+    if (variants.isEmpty()) return null
+    val prefer = preferQuality?.trim().orEmpty()
+    if (prefer.isNotEmpty()) variants.firstOrNull { it.name.equals(prefer, ignoreCase = true) }?.let { return it }
+    val byBandwidth = variants.maxWithOrNull(
+        compareBy<HlsVariant> { it.bandwidth }.thenBy { it.width.toLong() * it.height }
+    ) ?: return null
+    val target = hlsTargetHeight(preferQuality) ?: return byBandwidth
+    val known = variants.filter { it.height > 0 }
+    if (known.isEmpty()) return byBandwidth
+    known.filter { it.height == target }.maxByOrNull { it.bandwidth }?.let { return it }
+    known.filter { it.height < target }
+        .maxWithOrNull(compareBy<HlsVariant> { it.height }.thenBy { it.bandwidth })?.let { return it }
+    return known.filter { it.height > target }
+        .minWithOrNull(compareBy<HlsVariant> { it.height }.thenByDescending { it.bandwidth })
+        ?: byBandwidth
+}
+
+private fun rewriteAudioGroup(streamInfLine: String): String {
+    val re = Regex("""AUDIO\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE)
+    return if (re.containsMatchIn(streamInfLine)) re.replace(streamInfLine, "AUDIO=\"audio\"")
+    else streamInfLine.trimEnd(',') + ",AUDIO=\"audio\""
+}
+
+/**
+ * Downloads an HLS stream whole: a media playlist directly, or a multi-bitrate
+ * master by downloading the preferred variant (and its separate audio
+ * rendition when the master declares one) and writing a local master that
+ * references only local playlists. Live playlists are rejected by the media
+ * download's own guard. [keyBytes] only applies to a direct media playlist;
+ * variants fetched from a master carry their own key declarations.
+ */
+internal suspend fun downloadHlsResolved(
+    client: OkHttpClient,
+    firstText: String,
+    firstUrl: String,
+    headers: Map<String, String>,
+    keyBytes: ByteArray?,
+    outDir: File,
+    preferQuality: String?,
+    segmentParallelism: Int = DownloadParallelPrefs.DEFAULT_THREADS_PER_EPISODE,
+    onProgress: (segmentsDone: Int, segmentsTotal: Int, bytesDownloaded: Long) -> Unit = { _, _, _ -> },
+) {
+    outDir.mkdirs()
+    var text = firstText
+    var url = firstUrl
+    var hops = 0
+    while (hlsIsMaster(text)) {
+        if (++hops > 3) throw IOException("多码率主清单层级过深，无法下载")
+        val variants = parseHlsVariants(text, url)
+        val variant = pickHlsVariant(variants, preferQuality)
+            ?: throw IOException("主清单没有可下载的变体")
+        val rendition = variant.audioGroup?.let { group ->
+            val list = parseHlsAudioRenditions(text, url).filter { it.groupId == group && it.uri != null }
+            list.firstOrNull { it.isDefault } ?: list.firstOrNull()
+        }
+        val variantText = fetchTextFile(client, variant.url, headers)
+        if (hlsIsMaster(variantText)) {
+            text = variantText
+            url = variant.url
+            continue
+        }
+        val audioUri = rendition?.uri
+        if (audioUri == null) {
+            downloadHlsPlaylist(
+                client, variantText, variant.url, headers, null, outDir, segmentParallelism,
+                onProgress = onProgress,
+            )
+        } else {
+            var baseDone = 0
+            var baseTotal = 0
+            var baseBytes = 0L
+            var lastDone = 0
+            var lastTotal = 0
+            var lastBytes = 0L
+            val aggregate: (Int, Int, Long) -> Unit = { d, t, b ->
+                lastDone = d; lastTotal = t; lastBytes = b
+                onProgress(baseDone + d, baseTotal + t, baseBytes + b)
+            }
+            downloadHlsPlaylist(
+                client, variantText, variant.url, headers, null, outDir, segmentParallelism,
+                filePrefix = "v", indexName = "video.m3u8", onProgress = aggregate,
+            )
+            baseDone += lastDone; baseTotal += lastTotal; baseBytes += lastBytes
+            lastDone = 0; lastTotal = 0; lastBytes = 0L
+            val audioText = fetchTextFile(client, audioUri, headers)
+            if (hlsIsMaster(audioText)) throw IOException("含独立音轨的清单暂不支持下载")
+            downloadHlsPlaylist(
+                client, audioText, audioUri, headers, null, outDir, segmentParallelism,
+                filePrefix = "a", indexName = "audio.m3u8", onProgress = aggregate,
+            )
+            File(outDir, "index.m3u8").writeText(buildString {
+                append("#EXTM3U\n#EXT-X-VERSION:6\n")
+                append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"音频\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n")
+                append(rewriteAudioGroup(variant.streamInfLine)).append("\nvideo.m3u8\n")
+            })
+        }
+        return
+    }
+    downloadHlsPlaylist(
+        client, text, url, headers, keyBytes, outDir, segmentParallelism,
+        onProgress = onProgress,
+    )
+}
+
+// ── Structured DASH dual-track (phase 2) ────────────────────────────────────────
+
+private fun dashMpdInfo(dash: HGDashInfo): DashMpdInfo {
+    fun map(track: HGDashTrack) = DashMpdTrack(
+        id = track.id.toString(), url = track.url, backupUrls = track.backupUrls,
+        mimeType = track.mimeType, codecs = track.codecs, bandwidth = track.bandwidth,
+        width = track.width ?: 0, height = track.height ?: 0, frameRate = track.frameRate,
+        initializationRange = track.initializationRange, indexRange = track.indexRange,
+    )
+    return DashMpdInfo(dash.duration, dash.minBufferTime, map(dash.video), map(dash.audio))
+}
+
+/**
+ * Downloads both DASH tracks whole into [outDir] (video.mp4 + audio.m4a, each
+ * resumed from its .part file) and writes the permanent local index.mpd whose
+ * BaseURLs are those local files. No signed remote address is persisted.
+ */
+internal suspend fun downloadDashTracks(
+    client: OkHttpClient,
+    dash: HGDashInfo,
+    headers: Map<String, String>,
+    outDir: File,
+    onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+) {
+    outDir.mkdirs()
+    val videoOut = File(outDir, "video.mp4")
+    val audioOut = File(outDir, "audio.m4a")
+    var videoDone = 0L
+    var videoTotal = 0L
+    var audioDone = 0L
+    var audioTotal = 0L
+    fun reportCombined() {
+        val done = videoDone + audioDone
+        val total = (if (videoTotal > 0) videoTotal else videoDone) +
+            (if (audioTotal > 0) audioTotal else audioDone)
+        onProgress(done, total)
+    }
+    downloadTrackFile(client, dash.video, headers, videoOut) { d, t ->
+        videoDone = d; videoTotal = t; reportCombined()
+    }
+    videoDone = videoOut.length(); videoTotal = videoDone; reportCombined()
+    downloadTrackFile(client, dash.audio, headers, audioOut) { d, t ->
+        audioDone = d; audioTotal = t; reportCombined()
+    }
+    audioDone = audioOut.length(); audioTotal = audioDone
+    val mpd = try {
+        DashMpd.renderLocalTracks(dashMpdInfo(dash), videoOut.toURI().toString(), audioOut.toURI().toString())
+    } catch (e: IllegalArgumentException) {
+        throw IOException("DASH 双轨清单生成失败")
+    }
+    val tmp = File(outDir, "index.mpd.part")
+    tmp.writeText(mpd, Charsets.UTF_8)
+    val target = File(outDir, "index.mpd")
+    if (!tmp.renameTo(target)) {
+        target.delete()
+        if (!tmp.renameTo(target)) throw IOException("保存 DASH 清单失败")
+    }
+    target.setLastModified(System.currentTimeMillis())
+    reportCombined()
+}
+
+private suspend fun downloadTrackFile(
+    client: OkHttpClient,
+    track: HGDashTrack,
+    headers: Map<String, String>,
+    outFile: File,
+    onProgress: (downloaded: Long, total: Long) -> Unit,
+) {
+    if (outFile.isFile && outFile.length() > 0) {
+        onProgress(outFile.length(), outFile.length())
+        return
+    }
+    outFile.parentFile?.mkdirs()
+    val part = File(outFile.parentFile, outFile.name + ".part")
+    val candidates = (listOf(track.url) + track.backupUrls).filter { it.isNotBlank() }.distinct()
+    if (candidates.isEmpty()) throw IOException("轨道下载地址不可用")
+    var lastError: Exception? = null
+    var done = false
+    for (url in candidates) {
+        try {
+            downloadDirectFile(client, url, headers, part, onProgress)
+            validateMp4Track(part)
+            done = true
+            break
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
+            // A wrong-content part (error page saved as the track) must not be
+            // resumed into the next candidate; a network-cut part stays for resume.
+            if (e.message?.contains("不是有效的 MP4") == true) runCatching { part.delete() }
+        }
+    }
+    if (!done || !part.isFile || part.length() == 0L) {
+        throw IOException("轨道下载失败：${lastError?.message ?: "空文件"}")
+    }
+    if (!part.renameTo(outFile)) {
+        outFile.delete()
+        if (!part.renameTo(outFile)) throw IOException("保存轨道文件失败")
+    }
+    outFile.setLastModified(System.currentTimeMillis())
+}
+
+/** The first box of an MP4 track file must be a known ISOBMFF box type. */
+private fun validateMp4Track(file: File) {
+    val head = ByteArray(8)
+    val n = java.io.FileInputStream(file).use { it.read(head) }
+    if (n < 8) throw IOException("下载到的轨道不是有效的 MP4 文件")
+    val type = String(head, 4, 4, Charsets.US_ASCII)
+    if (type !in setOf("ftyp", "styp", "free", "skip", "wide", "mdat", "moov", "pdin", "mfra")) {
+        throw IOException("下载到的轨道不是有效的 MP4 文件")
+    }
 }

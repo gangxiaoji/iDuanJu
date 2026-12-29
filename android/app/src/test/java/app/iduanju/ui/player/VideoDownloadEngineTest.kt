@@ -1,5 +1,7 @@
 package app.iduanju.ui.player
 
+import app.iduanju.core.hongguo.HGDashInfo
+import app.iduanju.core.hongguo.HGDashTrack
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
 import kotlinx.coroutines.runBlocking
@@ -9,10 +11,14 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okio.Buffer
 import java.io.File
+import java.io.IOException
 import java.net.Proxy
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -133,9 +139,13 @@ class VideoDownloadEngineTest {
     }
 
     @Test fun hlsUnsupportedPlaylistsAreRejected() {
+        // Media-level guard (phase 2): a master must be resolved to a variant
+        // first, a live playlist (no end-of-stream) is refused, junk is refused.
+        // Byte-range pieces and a plain media playlist are downloadable now.
         assertTrue(hlsUnsupportedReason("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nx.m3u8\n") != null)
-        assertTrue(hlsUnsupportedReason("#EXTM3U\n#EXT-X-BYTERANGE:100@0\nseg.ts\n") != null)
-        assertTrue(hlsUnsupportedReason("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\"\nseg.ts\n") != null)
+        assertNull(hlsUnsupportedReason("#EXTM3U\n#EXT-X-BYTERANGE:100@0\nseg.ts\n#EXT-X-ENDLIST\n"))
+        assertEquals("直播内容不支持下载", hlsUnsupportedReason("#EXTM3U\n#EXTINF:10,\nseg.ts\n"))
+        assertNull(hlsUnsupportedReason("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:10,\nseg.ts\n"))
         assertTrue(hlsUnsupportedReason("not a playlist") != null)
         assertNull(hlsUnsupportedReason(hlsPlaylist))
     }
@@ -153,7 +163,7 @@ class VideoDownloadEngineTest {
             quality = null, codec = "avc", kind = "hls", state = VideoDownloadState.PAUSED,
             downloaded = 123L, total = 0L, segmentsDone = 2, segmentsTotal = 9,
             relPath = "v1.q.avc.hls", error = "", homeFolderId = "adult1", homeFolderAdult = true,
-            createdAt = 42L, updatedAt = 43L,
+            createdAt = 42L, updatedAt = 43L, preferQuality = "720P",
         )
         val restored = VideoDownloadTask.fromJson(task.toJson())
         assertEquals(task, restored)
@@ -292,5 +302,319 @@ class VideoDownloadEngineTest {
             listOf("t3"),
             pickTasksToStart(tasks, setOf("t1"), 2).map { it.id },
         )
+    }
+
+    // --- Phase 2: multi-bitrate HLS master + structured DASH dual-track -------
+    // Boss screenshot: a master playlist failed with "一期不支持离线下载".
+    // Phase 2 downloads the variant matching the player preference (with its
+    // separate audio rendition when declared), slices byte-range pieces into
+    // standalone files, downloads both DASH tracks whole behind a permanent
+    // local MPD, and keeps refusing live playlists.
+
+    private val masterPlaylist = """
+        #EXTM3U
+        #EXT-X-VERSION:6
+        #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+        720/index.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+        1080/index.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=854x480,CODECS="avc1.64001e,mp4a.40.2"
+        480/index.m3u8
+    """.trimIndent() + "\n"
+
+    private fun mediaPlaylist(prefix: String, segments: List<String>): String = buildString {
+        append("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:10\n")
+        for (seg in segments) {
+            append("#EXTINF:10,\n")
+            append(prefix).append(seg).append("\n")
+        }
+        append("#EXT-X-ENDLIST\n")
+    }
+
+    private fun masterServer(requests: CopyOnWriteArrayList<String>): MockWebServer = server(object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            val path = request.path.orEmpty()
+            requests.add(path)
+            return when (path) {
+                "/master.m3u8" -> MockResponse().setResponseCode(200).setBody(masterPlaylist)
+                "/720/index.m3u8" -> MockResponse().setResponseCode(200).setBody(mediaPlaylist("s", listOf("1.ts", "2.ts")))
+                "/720/s1.ts" -> MockResponse().setResponseCode(200).setBody("low-seg-1")
+                "/720/s2.ts" -> MockResponse().setResponseCode(200).setBody("low-seg-2")
+                "/1080/index.m3u8" -> MockResponse().setResponseCode(200).setBody(mediaPlaylist("s", listOf("1.ts")))
+                "/1080/s1.ts" -> MockResponse().setResponseCode(200).setBody("hi-seg-1")
+                "/480/index.m3u8" -> MockResponse().setResponseCode(200).setBody(mediaPlaylist("s", listOf("1.ts")))
+                "/480/s1.ts" -> MockResponse().setResponseCode(200).setBody("sd-seg-1")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+    })
+
+    @Test fun hlsVariantSelectionFollowsPlayerPreference() {
+        val variants = parseHlsVariants(masterPlaylist, "https://cdn.example.net/master.m3u8")
+        assertEquals(3, variants.size)
+        assertTrue(pickHlsVariant(variants, "720P")!!.url.endsWith("/720/index.m3u8"))
+        assertTrue(pickHlsVariant(variants, "1080p")!!.url.endsWith("/1080/index.m3u8"))
+        assertTrue(pickHlsVariant(variants, "480P")!!.url.endsWith("/480/index.m3u8"))
+        assertTrue(pickHlsVariant(variants, "4K")!!.url.endsWith("/1080/index.m3u8"))
+        assertTrue(pickHlsVariant(variants, "原画")!!.url.endsWith("/1080/index.m3u8"))
+        assertTrue(pickHlsVariant(variants, null)!!.url.endsWith("/1080/index.m3u8"))
+        assertEquals(720, hlsTargetHeight("720P"))
+        assertEquals(2160, hlsTargetHeight("4K"))
+        assertNull(hlsTargetHeight("原画"))
+        assertNull(hlsTargetHeight(null))
+    }
+
+    @Test fun hlsMasterDownloadsPreferredVariantOnly() {
+        val requests = CopyOnWriteArrayList<String>()
+        val srv = masterServer(requests)
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsResolved(client(), masterPlaylist, srv.url("/master.m3u8").toString(), emptyMap(), null, out, "720P")
+            }
+            assertEquals("low-seg-1", File(out, "seg_0000.ts").readText())
+            assertEquals("low-seg-2", File(out, "seg_0001.ts").readText())
+            val local = File(out, "index.m3u8").readText()
+            assertTrue(local.contains("seg_0000.ts"))
+            assertFalse("no remote URLs left", local.contains("http"))
+            assertTrue("other variants never fetched", requests.none { it.startsWith("/1080/") || it.startsWith("/480/") })
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun hlsMasterAutoDownloadsHighestBandwidthVariant() {
+        val srv = masterServer(CopyOnWriteArrayList())
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsResolved(client(), masterPlaylist, srv.url("/master.m3u8").toString(), emptyMap(), null, out, "原画")
+            }
+            assertEquals("hi-seg-1", File(out, "seg_0000.ts").readText())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun hlsMasterWithSeparateAudioDownloadsBothPlaylists() {
+        val master = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="国语",DEFAULT=YES,URI="audio/index.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"
+            video/index.m3u8
+        """.trimIndent() + "\n"
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/video/index.m3u8" -> MockResponse().setResponseCode(200).setBody(mediaPlaylist("v", listOf("1.ts", "2.ts")))
+                "/video/v1.ts" -> MockResponse().setResponseCode(200).setBody("video-seg-1")
+                "/video/v2.ts" -> MockResponse().setResponseCode(200).setBody("video-seg-2")
+                "/audio/index.m3u8" -> MockResponse().setResponseCode(200).setBody(mediaPlaylist("a", listOf("1.ts")))
+                "/audio/a1.ts" -> MockResponse().setResponseCode(200).setBody("audio-seg-1")
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsResolved(client(), master, srv.url("/master.m3u8").toString(), emptyMap(), null, out, "1080P")
+            }
+            assertEquals("video-seg-1", File(out, "vseg_0000.ts").readText())
+            assertEquals("video-seg-2", File(out, "vseg_0001.ts").readText())
+            assertEquals("audio-seg-1", File(out, "aseg_0000.ts").readText())
+            val localMaster = File(out, "index.m3u8").readText()
+            assertTrue(localMaster.contains("URI=\"audio.m3u8\""))
+            assertTrue(localMaster.contains("AUDIO=\"audio\""))
+            assertTrue(localMaster.contains("video.m3u8"))
+            assertFalse("local master has no remote URLs", localMaster.contains("http"))
+            assertTrue(File(out, "video.m3u8").readText().contains("vseg_0000.ts"))
+            assertTrue(File(out, "audio.m3u8").readText().contains("aseg_0000.ts"))
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun hlsLivePlaylistIsRejected() {
+        val live = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nseg1.ts\n"
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody("live-seg")
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            val err = assertThrows(IOException::class.java) {
+                runBlocking {
+                    downloadHlsResolved(client(), live, srv.url("/live.m3u8").toString(), emptyMap(), null, out, null)
+                }
+            }
+            assertEquals("直播内容不支持下载", err.message)
+            assertFalse("nothing downloaded from a live playlist", File(out, "seg_0000.ts").exists())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun hlsByterangeSegmentsAndInitAreSlicedLocally() {
+        val full = "0123456789ABCDEFGHIJ" // 20 bytes in one source file
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-TARGETDURATION:10
+            #EXT-X-MAP:URI="chunk.mp4",BYTERANGE="4@0"
+            #EXT-X-BYTERANGE:8@4
+            chunk.mp4
+            #EXT-X-BYTERANGE:8
+            chunk.mp4
+            #EXT-X-ENDLIST
+        """.trimIndent() + "\n"
+        // Server ignores Range (200 full body): the slicer must skip/take itself.
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody(full)
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "ep.hls").apply { mkdirs() }
+            runBlocking {
+                downloadHlsPlaylist(client(), playlist, srv.url("/list.m3u8").toString(), emptyMap(), null, out)
+            }
+            assertEquals("0123", File(out, "init.mp4").readText())
+            assertEquals("456789AB", File(out, "seg_0000.mp4").readText())
+            assertEquals("CDEFGHIJ", File(out, "seg_0001.mp4").readText())
+            val local = File(out, "index.m3u8").readText()
+            assertFalse("byte-range tags rewritten away", local.contains("BYTERANGE"))
+            assertTrue(local.contains("seg_0000.mp4"))
+            assertFalse(local.contains("http"))
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    private fun fakeMp4(payload: String): ByteArray {
+        val head = byteArrayOf(0, 0, 0, 24) + "ftyp".toByteArray(Charsets.US_ASCII) +
+            "isom".toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 0, 2, 0)
+        return head + payload.toByteArray(Charsets.UTF_8)
+    }
+
+    private fun dashInfo(videoUrl: String, audioUrl: String, videoBackups: List<String> = emptyList()) = HGDashInfo(
+        duration = 60.0, minBufferTime = 1.5,
+        video = HGDashTrack(
+            id = 1, url = videoUrl, backupUrls = videoBackups, mimeType = "video/mp4",
+            codecs = "avc1.640028", bandwidth = 4_000_000, width = 1920, height = 1080,
+            initializationRange = "0-999", indexRange = "1000-1999",
+        ),
+        audio = HGDashTrack(
+            id = 2, url = audioUrl, mimeType = "audio/mp4", codecs = "mp4a.40.2",
+            bandwidth = 128_000, initializationRange = "0-99", indexRange = "100-199",
+        ),
+    )
+
+    @Test fun dashDownloadsBothTracksAndWritesLocalMpd() {
+        val videoBody = fakeMp4("VIDEO-DATA")
+        val audioBody = fakeMp4("AUDIO-DATA")
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/video.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(videoBody))
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            runBlocking {
+                downloadDashTracks(
+                    client(),
+                    dashInfo(srv.url("/video.m4s").toString(), srv.url("/audio.m4s").toString()),
+                    emptyMap(), dir,
+                )
+            }
+            assertTrue(videoBody.contentEquals(File(dir, "video.mp4").readBytes()))
+            assertTrue(audioBody.contentEquals(File(dir, "audio.m4a").readBytes()))
+            val mpd = File(dir, "index.mpd").readText()
+            assertTrue(mpd.contains(File(dir, "video.mp4").toURI().toString()))
+            assertTrue(mpd.contains(File(dir, "audio.m4a").toURI().toString()))
+            assertFalse("no signed remote address in the permanent manifest", mpd.contains("video.m4s"))
+            assertTrue(mpd.contains("indexRange=\"1000-1999\""))
+            assertTrue(mpd.contains("<AdaptationSet contentType=\"video\""))
+            assertTrue(mpd.contains("<AdaptationSet contentType=\"audio\""))
+            // Completed dash tasks resolve to an offline Dash playable.
+            val task = VideoDownloadTask(
+                id = "dash1", sid = "s1", vid = "v1", ep = 1, epTitle = "第 1 集",
+                page = null, media = null, title = "测试剧", cover = "", quality = "1080P",
+                codec = "avc1.640028", kind = "dash", state = VideoDownloadState.COMPLETED,
+                relPath = "v1.dash", preferQuality = "1080P",
+            )
+            val playable = VideoDownloads.playableFor(task, dir)
+            assertEquals(MediaKind.Dash, playable?.kind)
+            assertEquals(File(dir, "index.mpd").absolutePath, playable?.uri)
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun dashTrackFallsBackToBackupUrl() {
+        val videoBody = fakeMp4("BACKUP-VIDEO")
+        val audioBody = fakeMp4("AUDIO-DATA")
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/video-backup.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(videoBody))
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            runBlocking {
+                downloadDashTracks(
+                    client(),
+                    dashInfo(
+                        srv.url("/missing-video.m4s").toString(), srv.url("/audio.m4s").toString(),
+                        videoBackups = listOf(srv.url("/video-backup.m4s").toString()),
+                    ),
+                    emptyMap(), dir,
+                )
+            }
+            assertTrue(videoBody.contentEquals(File(dir, "video.mp4").readBytes()))
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun dashTrackResumesFromPartFile() {
+        val videoBody = fakeMp4("VIDEO-DATA-CONTINUES")
+        val audioBody = fakeMp4("AUDIO-DATA")
+        var seenRange: String? = null
+        val srv = server(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/video.m4s" -> {
+                    seenRange = request.getHeader("Range")
+                    val range = request.getHeader("Range")?.removePrefix("bytes=")?.removeSuffix("-")?.toIntOrNull()
+                    val body = if (range != null) videoBody.copyOfRange(range, videoBody.size) else videoBody
+                    if (range != null) {
+                        MockResponse().setResponseCode(206)
+                            .setHeader("Content-Range", "bytes $range-${videoBody.lastIndex}/${videoBody.size}")
+                            .setBody(Buffer().write(body))
+                    } else {
+                        MockResponse().setResponseCode(200).setBody(Buffer().write(body))
+                    }
+                }
+                "/audio.m4s" -> MockResponse().setResponseCode(200).setBody(Buffer().write(audioBody))
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            File(dir, "video.mp4.part").writeBytes(videoBody.copyOfRange(0, 10))
+            runBlocking {
+                downloadDashTracks(
+                    client(),
+                    dashInfo(srv.url("/video.m4s").toString(), srv.url("/audio.m4s").toString()),
+                    emptyMap(), dir,
+                )
+            }
+            assertEquals("bytes=10-", seenRange)
+            assertTrue(videoBody.contentEquals(File(dir, "video.mp4").readBytes()))
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun storeJsonRoundTripDashTask() {
+        val task = VideoDownloadTask(
+            id = "dash9", sid = "s1", vid = "v9", ep = 2, epTitle = "第 2 集",
+            page = "line1", media = null, title = "测试剧", cover = "",
+            quality = "1080P", codec = "avc1.640028", kind = "dash", state = VideoDownloadState.PAUSED,
+            downloaded = 5L, total = 100L, relPath = "v9.1080P.avc1.dash",
+            createdAt = 7L, updatedAt = 8L, preferQuality = "720P",
+        )
+        assertEquals(task, VideoDownloadTask.fromJson(task.toJson()))
     }
 }
