@@ -91,6 +91,8 @@ import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.runtime.*
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
@@ -198,13 +200,78 @@ internal fun Modifier.categoryRowOwnsHorizontalDrag(state: LazyListState): Modif
     }
 }
 
+/**
+ * Savers that normalize a near-top residual restore (see
+ * [homeNearTopResidual]) to true item 0 / offset 0 at restore time, so the
+ * settled first frame is the poster at the very top with no pinned melt band
+ * and no scroll is issued while a pager swipe is still laying out the page
+ * (issuing scrollToItem then raced the first-layout wait and crashed under
+ * the screenshot harness). The saved format mirrors the stock
+ * LazyListState/LazyGridState savers exactly: [index, offset]. Deeper
+ * remembered positions restore untouched, preserving per-group positions.
+ */
+@Composable
+internal fun rememberHomeListSaver(): Saver<LazyListState, Any> {
+    val thresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    return remember(thresholdPx) {
+        listSaver<LazyListState, Any>(
+            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+            restore = { saved ->
+                val (idx, off) = homeNormalizedRestoreIndex(
+                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(), thresholdPx,
+                )
+                LazyListState(idx, off)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun rememberHomeGridSaver(): Saver<LazyGridState, Any> {
+    return remember {
+        listSaver<LazyGridState, Any>(
+            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+            restore = { saved ->
+                val (idx, off) = homeNormalizedRestoreIndex(
+                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(), -1,
+                )
+                LazyGridState(idx, off)
+            },
+        )
+    }
+}
+
+/**
+ * Warm-collapse follow-up only: while the page stays composed, the hero cache
+ * turning warm collapses the top spacer (headerH -> 0dp) and a resting
+ * position inside that spacer reappears as item 1 / offset 0. Snap that case
+ * to true top. The false->true transition is required so a page that merely
+ * (re)enters composition warm is left to the saver normalization above instead
+ * of issuing a scroll mid-swipe.
+ */
+@Composable
+internal fun SnapHomeNearTopResidual(list: LazyListState, heroVisible: Boolean? = null) {
+    val thresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    var wasHeroVisible by remember(list) { mutableStateOf(heroVisible) }
+    LaunchedEffect(list, heroVisible) {
+        val warmed = heroVisible == true && wasHeroVisible == false
+        wasHeroVisible = heroVisible
+        if (!warmed) return@LaunchedEffect
+        if (list.layoutInfo.totalItemsCount <= 1 || list.layoutInfo.visibleItemsInfo.isEmpty()) return@LaunchedEffect
+        if (homeNearTopResidual(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, thresholdPx)) {
+            runCatching { list.scrollToItem(0, 0) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        }
+    }
+}
+
 @Composable
 internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val subs = remember(source) { source.subs() }
     if (subs.isEmpty()) { EmptyState("「${source.label}」Android 版尚未移植", Modifier.padding(top = 80.dp)); return }
     val tab = subs.getOrNull(HomeSubSel.map[source.label] ?: 0) ?: subs.first()
     val boards = remember(tab) { (tab as? HomeTab.Hongguo)?.g?.let { g -> g.subs.map { BoardSpec.Hongguo(g, it) } } ?: emptyList() }
-    val list = rememberSaveable(tab.subLabel, saver = LazyListState.Saver) { LazyListState() }
+    val list = rememberSaveable(tab.subLabel, saver = rememberHomeListSaver()) { LazyListState() }
     ReportScrolled(list)
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
@@ -243,6 +310,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     }
     val heroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
     SideEffect { heroReport(heroVisible && topInset == 0.dp) }
+    SnapHomeNearTopResidual(list, heroVisible)
     val scope = rememberCoroutineScope()
     var refreshing by remember(tab) { mutableStateOf(false) }
     GlassPullToRefresh(refreshing, {
@@ -318,7 +386,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
         return
     }
-    val list = rememberSaveable("pl:${p.id}:${active.id}", saver = LazyListState.Saver) { LazyListState() }
+    val list = rememberSaveable("pl:${p.id}:${active.id}", saver = rememberHomeListSaver()) { LazyListState() }
     ReportScrolled(list)
 
     val subTabsRowState = rememberLazyListState()
@@ -378,6 +446,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val edHeroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
     val edHeroReport = LocalHomeHeroVisible.current
     SideEffect { edHeroReport(edHeroVisible && edTopInset == 0.dp) }
+    SnapHomeNearTopResidual(list, edHeroVisible)
 
     GlassPullToRefresh(refreshing, {
         if (!refreshing) scope.launch {
@@ -434,7 +503,8 @@ private fun PluginSingleBoardPage(
     var loading by remember(boardId) { mutableStateOf(false) }
     var refreshing by remember(boardId) { mutableStateOf(false) }
     var error by remember(boardId) { mutableStateOf<String?>(null) }
-    val grid = rememberSaveable(boardId, saver = LazyGridState.Saver) { LazyGridState(bucket.firstIndex, bucket.firstOffset) }
+    val gridInit = homeNormalizedRestoreIndex(bucket.firstIndex, bucket.firstOffset, -1)
+    val grid = rememberSaveable(boardId, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
     DisposableEffect(boardId, grid) {
         onDispose {

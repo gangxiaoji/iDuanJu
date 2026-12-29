@@ -7,6 +7,7 @@ import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.WatchProgress
 import app.iduanju.data.withHomeFolderOrigin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -230,5 +231,93 @@ class HomeGroupSwipeTest {
         assertEquals(1, homeSettledLabelIndex(pages, entries, fromIndex = 1, toIndex = 1))
         // Out-of-range settle falls back to the last settled page.
         assertEquals(4, homeSettledLabelIndex(pages, entries, fromIndex = 4, toIndex = 99))
+    }
+
+    // Entry pager (boss 2026-12-29 torn transition): the pager pages are top
+    // entries, so a swipe lands directly on the target group's page, which
+    // renders that group's remembered plugin from the first frame.
+    @Test
+    fun pagerEntriesKeepFoldersAndSourcesAndHideLockedOnes() {
+        val (_, entries) = fixture()
+        assertEquals(entries, homePagerEntries(entries, emptySet()))
+        val lockedB = (entries[1] as HomeTopEntry.Folder).copy(
+            folder = (entries[1] as HomeTopEntry.Folder).folder.copy(locked = true),
+        )
+        val withLocked = listOf(entries[0], lockedB, entries[2])
+        assertEquals(listOf(entries[0], entries[2]), homePagerEntries(withLocked, emptySet()))
+        assertEquals(withLocked, homePagerEntries(withLocked, setOf("folder-b")))
+    }
+
+    @Test
+    fun pagerEntriesFallBackWhenEveryFolderLocked() {
+        val (_, entries) = fixture()
+        val locked = entries.map {
+            if (it is HomeTopEntry.Folder) it.copy(folder = it.folder.copy(locked = true)) else it
+        }
+        val s1 = (entries[2] as HomeTopEntry.Source).page
+        assertEquals(
+            listOf(HomeTopEntry.Source(s1)),
+            homePagerEntries(locked.dropLast(1), emptySet(), s1),
+        )
+        val fallback = page("plugin:fallback")
+        assertEquals(
+            listOf(HomeTopEntry.Source(fallback)),
+            homePagerEntries(locked.dropLast(1), emptySet(), fallback),
+        )
+    }
+
+    @Test
+    fun entryIndexForPageKeyFindsOwningEntry() {
+        val (_, entries) = fixture()
+        assertEquals(0, homeEntryIndexForPageKey(entries, "plugin:a3"))
+        assertEquals(1, homeEntryIndexForPageKey(entries, "plugin:b1"))
+        assertEquals(2, homeEntryIndexForPageKey(entries, "plugin:s1"))
+        assertNull(homeEntryIndexForPageKey(entries, "plugin:missing"))
+        assertNull(homeEntryIndexForPageKey(entries, ""))
+    }
+
+    @Test
+    fun entrySelectedPagePrefersSessionThenRememberedThenFirst() {
+        val (_, entries) = fixture()
+        val a = entries[0] as HomeTopEntry.Folder
+        // Session pick (selector / member strip this run) wins.
+        assertEquals("plugin:a3", homeEntrySelectedPage(a, "plugin:a3")?.key)
+        // Stale session pick falls back to the folder's remembered source.
+        assertEquals("plugin:a2", homeEntrySelectedPage(a, "plugin:gone")?.key)
+        assertEquals("plugin:a2", homeEntrySelectedPage(a, null)?.key)
+        // Remembered source gone -> first member.
+        val stale = a.copy(folder = a.folder.copy(lastActiveKey = "plugin:gone"))
+        assertEquals("plugin:a1", homeEntrySelectedPage(stale, null)?.key)
+        val never = a.copy(folder = a.folder.copy(lastActiveKey = null))
+        assertEquals("plugin:a1", homeEntrySelectedPage(never, null)?.key)
+        // Standalone source always renders itself.
+        val s = entries[2] as HomeTopEntry.Source
+        assertEquals("plugin:s1", homeEntrySelectedPage(s, "plugin:a2")?.key)
+    }
+
+    // Near-top residual (boss 2026-12-29 A2511754): only resting positions at
+    // the very top count; a real remembered position deeper down never snaps.
+    @Test
+    fun nearTopResidualOnlyMatchesTopRestingPositions() {
+        assertTrue(homeNearTopResidual(0, 1, 48))
+        assertFalse(homeNearTopResidual(0, 0, 48))
+        assertTrue(homeNearTopResidual(1, 0, 48))
+        assertTrue(homeNearTopResidual(1, 48, 48))
+        assertFalse(homeNearTopResidual(1, 49, 48))
+        assertFalse(homeNearTopResidual(1, 0, -1))
+        assertFalse(homeNearTopResidual(2, 0, 48))
+    }
+
+    @Test
+    fun normalizedRestoreCollapsesResidualToTrueTop() {
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 1, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(1, 48, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(1, 0, 48))
+        assertEquals(1 to 49, homeNormalizedRestoreIndex(1, 49, 48))
+        assertEquals(2 to 0, homeNormalizedRestoreIndex(2, 0, 48))
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 0, 48))
+        // Grid mode: only item 0 with an offset collapses.
+        assertEquals(0 to 0, homeNormalizedRestoreIndex(0, 12, -1))
+        assertEquals(1 to 0, homeNormalizedRestoreIndex(1, 0, -1))
     }
 }

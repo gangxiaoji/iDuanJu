@@ -316,6 +316,77 @@ internal fun homeEntryLandingIndex(pages: List<HomePageRef>, entry: HomeTopEntry
     }
 
 /**
+ * Pager pages are top entries (groups / standalone sources), one page per
+ * entry, so a cross-group swipe lands directly on that entry's page — whose
+ * inner content is the entry's remembered plugin — instead of first settling
+ * on the physically adjacent plugin page and then instant-jumping (the
+ * torn half-and-half frame the boss reported 2026-12-29). Locked folders
+ * stay out of the pager until unlocked, exactly as their members stay out
+ * of the flat page list; [fallbackPage] covers the all-locked corner.
+ */
+internal fun homePagerEntries(
+    entries: List<HomeTopEntry>,
+    unlockedFolderIds: Set<String>,
+    fallbackPage: HomePageRef? = null,
+): List<HomeTopEntry> {
+    val visible = entries.filter {
+        it !is HomeTopEntry.Folder || !it.folder.locked || it.folder.id in unlockedFolderIds
+    }
+    if (visible.isNotEmpty()) return visible
+    return fallbackPage?.let { listOf(HomeTopEntry.Source(it)) } ?: entries
+}
+
+/** Pager index of the entry that owns [pageKey] (a folder member or the standalone source itself). */
+internal fun homeEntryIndexForPageKey(entries: List<HomeTopEntry>, pageKey: String): Int? =
+    entries.indexOfFirst { e ->
+        when (e) {
+            is HomeTopEntry.Source -> e.page.key == pageKey
+            is HomeTopEntry.Folder -> e.members.any { it.key == pageKey }
+        }
+    }.takeIf { it >= 0 }
+
+/**
+ * The plugin page an entry renders: the session [selectedKey] when it is
+ * still a member, else the folder's persisted remembered source, else the
+ * first member. Standalone sources always render their own page.
+ */
+internal fun homeEntrySelectedPage(entry: HomeTopEntry, selectedKey: String?): HomePageRef? =
+    when (entry) {
+        is HomeTopEntry.Source -> entry.page
+        is HomeTopEntry.Folder -> {
+            val members = entry.members
+            if (members.isEmpty()) null else {
+                val chosen = selectedKey?.takeIf { k -> members.any { it.key == k } }
+                    ?: entry.folder.lastActiveKey
+                        ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+                        ?.takeIf { k -> members.any { it.key == k } }
+                    ?: members.first().key
+                members.firstOrNull { it.key == chosen } ?: members.first()
+            }
+        }
+    }
+
+/**
+ * True when a restored/landing scroll position is a near-top residual rather
+ * than a real remembered position (boss 2026-12-29, A2511754): item 0 with any
+ * offset, or item 1 (the hero, below the always-emitted 0dp-when-warm top
+ * spacer) at zero/small offset. Such positions render at the very top but
+ * report "scrolled" (index > 0), which pins the melt header band over the
+ * poster until the user pulls down to true zero. Landing snaps these to
+ * item 0 / offset 0; deeper remembered positions are untouched. A negative
+ * [secondItemMaxOffsetPx] restricts this to item 0 (poster grids).
+ */
+internal fun homeNormalizedRestoreIndex(firstIndex: Int, firstOffset: Int, secondItemMaxOffsetPx: Int): Pair<Int, Int> =
+    if (homeNearTopResidual(firstIndex, firstOffset, secondItemMaxOffsetPx)) 0 to 0 else firstIndex to firstOffset
+
+internal fun homeNearTopResidual(firstIndex: Int, firstOffset: Int, secondItemMaxOffsetPx: Int): Boolean =
+    when {
+        firstIndex == 0 -> firstOffset > 0
+        firstIndex == 1 -> firstOffset in 0..secondItemMaxOffsetPx
+        else -> false
+    }
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.

@@ -191,6 +191,17 @@ class FrontendScreenshotTest {
     private fun earthPoster() = posterUri("earth", "#6B5638", "#33271A", "#241A10")
     private fun redPoster() = posterUri("red", "#7A2E2E", "#2A1214", "#4A1C1C")
     private fun bluePoster() = posterUri("blue", "#3E5C76", "#16222E", "#2A3F52")
+    private fun magentaPoster(): String {
+        val dir = File(IdjApp.instance.cacheDir, "shot-posters").apply { mkdirs() }
+        val file = File(dir, "magenta.png")
+        if (!file.exists()) {
+            val bmp = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(AndroidColor.parseColor("#FF00FF"))
+            FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        return Uri.fromFile(file).toString()
+    }
 
     // --- capture ------------------------------------------------------------
 
@@ -960,6 +971,288 @@ class FrontendScreenshotTest {
         assertTrue("B back must not reset to top ($dBBackBFirst vs $dBBackBScrolled)", dBBackBFirst > dBBackBScrolled + 10.0)
         assertTrue("B first visit must land at top, not at its later scrolled position ($dBFirstBScrolled)",
             dBFirstBScrolled > dBBackBScrolled + 10.0)
+    }
+
+    // Direct group landing (boss 2026-12-29 torn transition, A2510744):
+    // swiping into a folder must land straight on that folder's remembered
+    // plugin — the first member must never appear as a transit page. The
+    // folder's remembered plugin is shotplugin2; dissolving the folder at
+    // the end puts the first member (shotplugin) on screen so the pixel
+    // diff can prove the landing was NOT the first member.
+    @Test
+    fun homeGroupSwipeLandsDirectlyOnRememberedPluginLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = List(4) { magentaPoster() }
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "直达测试组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                IdjTheme(dark = false) {
+                    CompositionLocalProvider(
+                        LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    ) {
+                        val c = IdjThemeColors
+                        Column(Modifier.fillMaxSize().background(c.bg)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("10:07", color = c.text, fontSize = 12.sp)
+                                Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val view = composeView()
+            assertNotNull("no laid-out compose host view", view)
+            val host = view!!
+            fun avgDiff(a: Bitmap, b: Bitmap): Double {
+                var diffSum = 0L
+                var points = 0
+                for (fy in 0..8) for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.08f + fy * 0.10f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+                return diffSum.toDouble() / (points * 3)
+            }
+            // 1) First composition lands on the folder entry: must already be
+            //    the remembered plugin (shotplugin2), at its top.
+            val landed = shotWaitStable(host)
+            shotSave("home-group-direct-landed", landed)
+            // 2) Swipe away and back: still the remembered plugin, still top.
+            shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
+            val back = shotWaitStable(host)
+            shotSave("home-group-direct-back", back)
+            val dBackLanded = avgDiff(back, landed)
+            back.recycle()
+            // 3) Dissolve the folder: entry 0 becomes the first member
+            //    standalone (shotplugin). Its page must differ clearly from
+            //    the remembered-plugin landing, proving no first-member
+            //    transit page was involved.
+            ia.settings.clearLastHomePageKey()
+            ia.settings.dissolveFolder(folder.id)
+            val firstMember = shotWaitStable(host)
+            shotSave("home-group-direct-first-member", firstMember)
+            val dLandedFirst = avgDiff(landed, firstMember)
+            landed.recycle()
+            firstMember.recycle()
+            println("GROUP_DIRECT_LANDING back~landed=$dBackLanded landed~firstMember=$dLandedFirst")
+            assertTrue("swipe back must land directly on the remembered plugin again ($dBackLanded)", dBackLanded < 40.0)
+            assertTrue("landing must be the remembered plugin, not the first member ($dLandedFirst)", dLandedFirst > dBackLanded + 10.0)
+        } finally {
+            runCatching { ia.settings.dissolveFolder(folder.id) }
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
+    // Mid-drag frame inside a folder entry (boss 2026-12-29 torn transition):
+    // held past halfway leaving the folder, the visible pages are the
+    // remembered plugin (shotplugin2, left) and the next entry — never the
+    // folder's first member. Visual evidence saved for review.
+    @Test
+    fun homeGroupDragInsideFolderShowsRememberedPluginLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "直达拖动组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            capture("home-group-drag-remembered-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 0, groupDragFraction = 0.55f) {
+                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+            }
+        } finally {
+            ia.settings.dissolveFolder(folder.id)
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
+    // True-top landing (boss 2026-12-29, A2511754/A2511755): after landing
+    // and resting a few px into the hero, leaving and returning must settle
+    // at true item 0 / offset 0 — same first frame as the fresh landing, with
+    // no pinned melt band washing the poster top (the returned frame must
+    // match the landed frame in the top band, where the band would show).
+    @Test
+    fun homeGroupLandingTrueTopAfterTinyScrollLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", covers2[(i + 1) % covers2.size], 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        val folder = ia.settings.createFolder(
+            name = "真顶测试组",
+            sourceKeys = listOf("plugin:shotplugin", "plugin:shotplugin2"),
+        )
+        ia.settings.setFolderLastActive(folder.id, "plugin:shotplugin2")
+        ia.settings.clearLastHomePageKey()
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                IdjTheme(dark = false) {
+                    CompositionLocalProvider(
+                        LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    ) {
+                        val c = IdjThemeColors
+                        Column(Modifier.fillMaxSize().background(c.bg)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("10:07", color = c.text, fontSize = 12.sp)
+                                Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val view = composeView()
+            assertNotNull("no laid-out compose host view", view)
+            val host = view!!
+            fun avgDiff(a: Bitmap, b: Bitmap, topRowsOnly: Boolean): Double {
+                var diffSum = 0L
+                var points = 0
+                val fyRange = if (topRowsOnly) 0..2 else 0..8
+                for (fy in fyRange) for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.04f + fy * 0.05f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+                return diffSum.toDouble() / (points * 3)
+            }
+            fun tinyUp() {
+                val w = host.width.toFloat()
+                val h = host.height.toFloat()
+                val downT = SystemClock.uptimeMillis()
+                val x = w / 2f
+                val y0 = h * 0.78f
+                host.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, x, y0, 0))
+                val steps = 8
+                for (step in 1..steps) {
+                    host.dispatchTouchEvent(
+                        MotionEvent.obtain(downT, downT + step * 40L, MotionEvent.ACTION_MOVE, x, y0 - step * h * 0.005f, 0),
+                    )
+                }
+                host.dispatchTouchEvent(
+                    MotionEvent.obtain(downT, downT + (steps + 1) * 40L, MotionEvent.ACTION_UP, x, y0 - steps * h * 0.005f, 0),
+                )
+            }
+            // Fresh first landing: already true item 0 / offset 0.
+            val landed = shotWaitStable(host)
+            shotSave("home-group-top-landed", landed)
+            // Rest a few px into the hero, leave, and return.
+            tinyUp()
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.15f, toX = 0.92f, atY = 0.60f, horizontal = true)
+            val back = shotWaitStable(host)
+            shotSave("home-group-top-back", back)
+            val dTop = avgDiff(back, landed, topRowsOnly = true)
+            val dAll = avgDiff(back, landed, topRowsOnly = false)
+            back.recycle()
+            landed.recycle()
+            println("GROUP_TRUE_TOP topDiff=$dTop allDiff=$dAll")
+            assertTrue("returned landing must be true top with no pinned band (topDiff=$dTop)", dTop < 20.0)
+            assertTrue("returned landing must match fresh landing overall (allDiff=$dAll)", dAll < 40.0)
+        } finally {
+            runCatching { ia.settings.dissolveFolder(folder.id) }
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
     }
 
     @Test
