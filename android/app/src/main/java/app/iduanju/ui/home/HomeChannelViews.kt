@@ -258,7 +258,7 @@ internal fun ChannelSheetContent(
 
     LaunchedEffect(activeBuckets, scopedAllItems.size) {
         for (bk in activeBuckets) {
-            if ((grouped[bk]?.size ?: 0) > 8 && bk !in autoCollapsedBuckets) {
+            if (bk !in autoCollapsedBuckets) {
                 autoCollapsedBuckets.add(bk)
                 if (bk !in collapsedBuckets) collapsedBuckets.add(bk)
             }
