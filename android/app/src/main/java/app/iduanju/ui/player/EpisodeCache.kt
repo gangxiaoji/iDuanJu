@@ -87,6 +87,9 @@ object EpisodeCache {
     /** User-downloaded HLS playlists by vid: no TTL, they stay playable offline until
      *  the task is deleted or a playback failure forgets them for a fresh resolve. */
     private val localPlaylists = ConcurrentHashMap<String, Playable>()
+    /** Completed user downloads by vid. Permanent like [localPlaylists]: playback-failure
+     *  recovery ([forget]) must not evict these, or an offline re-watch is stranded online. */
+    private val downloaded = ConcurrentHashMap<String, Playable>()
     @Volatile private var indexed = false
     private val firstFrames = android.util.LruCache<String, android.graphics.Bitmap>(6)
     private val done = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -136,6 +139,11 @@ object EpisodeCache {
             val f = File(p.uri)
             if (f.isFile && f.length() > 0) return p
             localPlaylists.remove(vid, p)
+        }
+        downloaded[vid]?.let { p ->
+            val f = File(p.uri)
+            if (f.isFile && f.length() > 0) return p
+            downloaded.remove(vid, p)
         }
         ready[vid]?.let { hit ->
             val p = hit.value
@@ -383,6 +391,7 @@ object EpisodeCache {
      *  local files, so the short cache-MPD lifetime in [peek] must not expire them. */
     fun registerLocalDownload(vid: String, p: Playable) {
         if (p.live) return
+        downloaded[vid] = p
         if (p.hls || p.kind == MediaKind.Dash) {
             localPlaylists[vid] = p
             ready[vid] = Stamped(p)
@@ -391,7 +400,39 @@ object EpisodeCache {
             if (p.encrypted && p.uri.startsWith("/")) disk[safeName(vid)] = File(p.uri)
         }
     }
+    /** The completed-download registration for [vid], whatever the preferred-quality label:
+     *  the file the user downloaded is what plays offline. Self-evicts when the file is gone
+     *  (task deleted elsewhere, storage cleaned). No TTL: a downloaded manifest never expires. */
+    fun peekDownloaded(vid: String): Playable? {
+        val p = downloaded[vid] ?: return null
+        val f = File(p.uri)
+        if (f.isFile && f.length() > 0) return p
+        downloaded.remove(vid, p)
+        return null
+    }
+
+    /** True when [p] is the completed-download registration for [vid]. */
+    fun isDownloaded(vid: String, p: Playable): Boolean = downloaded[vid]?.uri == p.uri
+
+    /** Zero-latency player lookup for [vid]. A completed download hits even when its quality
+     *  label differs from the series preference (the label froze at download time; the
+     *  preference may have moved since, or the download took a fallback stream), while a
+     *  transient remote cache entry still has to match the preference. */
+    fun quickHit(vid: String, prefer: String?): Playable? =
+        peek(vid)?.takeIf { prefer == null || it.quality == prefer || isDownloaded(vid, it) }
+
+    /** A deleted download task leaves the lookup at once; its files go with the task. */
+    fun unregisterDownload(vid: String) {
+        downloaded.remove(vid)
+        localPlaylists.remove(vid)
+        ready.remove(vid)
+        disk.remove(safeName(vid))
+    }
+
     fun forget(ep: HGEpisode) {
+        // Deliberately NOT downloaded[ep.vid]: a completed download stays payable offline
+        // after a failed refresh. A genuinely broken local file is bounded by the caller's
+        // one-shot refresh guard (it falls through to failover/fail), not by eviction here.
         localPlaylists.remove(ep.vid)
         val prev = ready.remove(ep.vid)?.value
         if (prev != null && prev.uri.startsWith("$CENC_SCHEME://")) {
@@ -413,7 +454,7 @@ object EpisodeCache {
 
     /** Resolve + best stream + open, shared by everyone asking for the same episode. */
     fun get(ep: HGEpisode, prefer: String? = null): Deferred<Playable> = synchronized(inflight) {
-        peek(ep.vid)?.takeIf { prefer == null || it.quality == prefer }?.let { return@synchronized CompletableDeferred(it) }
+        quickHit(ep.vid, prefer)?.let { return@synchronized CompletableDeferred(it) }
         inflight[ep.vid]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) {
             val r = resolve(ep).await()
             val s = DecoderCaps.pick(r.streams, prefer) ?: throw Exception(r.err ?: "无可用流")

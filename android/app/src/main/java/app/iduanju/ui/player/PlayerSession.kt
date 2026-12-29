@@ -763,12 +763,14 @@ class PlayerSession internal constructor(
         loadJob = scope.launch {
             // Flipping through channels: only the one the user stops at is opened.
             if (live && switching) delay(220)
+            var quickWasDownloaded = false
             try {
                 if (fixture) { playFixture(); return@launch }
                 val prefer = if (channelList) null else lib.preferredQuality(seriesId)
                 val useVidCache = !tvPlayback || !multiLine // Ready/prepared entries are keyed only by video ID.
                 val quick = if (useVidCache && forced == null && !forceResolve && !forceSniff && !channelList)
-                    EpisodeCache.peek(ep.vid)?.takeIf { prefer == null || it.quality == prefer } else null
+                    EpisodeCache.quickHit(ep.vid, prefer) else null
+                quickWasDownloaded = quick != null && EpisodeCache.isDownloaded(ep.vid, quick)
                 if (quick != null) {
                     EpisodeCache.peekResolved(ep)?.let { r ->
                         streams = r.streams; danmakuUrl = r.danmaku; danmakuItems = r.danmakuItems; danmakuHeaders = r.danmakuHeaders
@@ -821,6 +823,17 @@ class PlayerSession internal constructor(
                     android.util.Log.w("IDJ", "structured DASH media load failed")
                 } else {
                     android.util.Log.w("IDJ", "Player media load failed", e)
+                }
+                // Completed-download fallback: the online resolve/open failed (offline, or the
+                // source is unreachable — surfacing that plugin/network error while the file sits
+                // on disk is the bug this guards). Play the downloaded file first: by vid, then
+                // by (series, episode) in case this entry rebuilt the vid differently. Skipped
+                // when this very load already played the downloaded file and it failed, so a
+                // corrupt file cannot loop.
+                if (!channelList && !quickWasDownloaded) {
+                    val local = EpisodeCache.peekDownloaded(ep.vid)
+                        ?: VideoDownloads.completedPlayableForEpisode(ctx, seriesId, ep.ep, ep.vid)
+                    if (local != null && runCatching { play(ep, local, startAt) }.isSuccess) return@launch
                 }
                 if (!refreshed && !channelList && (reused || app.iduanju.data.Catalog.isHongguo(seriesId))) {
                     refreshed = true

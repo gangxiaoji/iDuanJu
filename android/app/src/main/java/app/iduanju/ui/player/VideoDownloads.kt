@@ -164,7 +164,10 @@ object VideoDownloads {
         cencFiles.remove(id)?.let { runCatching { it.shutdown() } }
         val t = VideoDownloadStore.task(id)
         VideoDownloadStore.remove(id)
-        if (t != null) scope.launch { deleteFiles(ctx, t) }
+        if (t != null) {
+            EpisodeCache.unregisterDownload(t.vid)
+            scope.launch { deleteFiles(ctx, t) }
+        }
     }
 
     /** Whole-series delete: stop this series' tasks, then remove its records and files.
@@ -172,6 +175,7 @@ object VideoDownloads {
     fun deleteSeries(ctx: Context, ids: Collection<String>) {
         if (ids.isEmpty()) return
         val targets = ids.mapNotNull { VideoDownloadStore.task(it) }
+        targets.forEach { EpisodeCache.unregisterDownload(it.vid) }
         if (targets.isEmpty()) return
         targets.forEach { t ->
             jobs[t.id]?.cancel()
@@ -222,6 +226,25 @@ object VideoDownloads {
         else -> root.takeIf { it.isFile && it.length() > 0 }?.let { f ->
             Playable(f.absolutePath, task.quality, task.codec, false, kind = MediaKind.Progressive)
         }
+    }
+
+    /** The completed task for one episode of a series, preferring an exact vid match
+     *  (entries rebuilt from history/detail can carry a different vid reconstruction). */
+    internal fun pickCompletedTask(
+        tasks: List<VideoDownloadTask>, sid: String, ep: Int, vid: String,
+    ): VideoDownloadTask? {
+        val done = tasks.filter { it.sid == sid && it.ep == ep && it.state == VideoDownloadState.COMPLETED }
+        return done.firstOrNull { it.vid == vid } ?: done.firstOrNull()
+    }
+
+    /** Offline fallback by (series, episode): a completed task whose file still exists,
+     *  re-registered under its own vid so later lookups hit it directly. */
+    fun completedPlayableForEpisode(ctx: Context, sid: String, ep: Int, vid: String): Playable? {
+        VideoDownloadStore.init(ctx)
+        val task = pickCompletedTask(VideoDownloadStore.snapshot(), sid, ep, vid) ?: return null
+        val playable = playableFor(task, File(downloadsDir(ctx), task.relPath)) ?: return null
+        EpisodeCache.registerLocalDownload(task.vid, playable)
+        return playable
     }
 
     /** Current simultaneous-episode cap from settings (default 5 before/without a saved value). */
