@@ -20,7 +20,7 @@ data class VideoDownloadTask(
     val cover: String,
     val quality: String?,
     val codec: String,
-    /** HGStreamKind name: mp4Clear / mp4Cenc / hls. DASH and live never reach a task. */
+    /** HGStreamKind name: mp4Clear / mp4Cenc / hls / dash. Live never reaches a task. */
     val kind: String,
     val state: VideoDownloadState,
     val downloaded: Long = 0L,
@@ -34,6 +34,9 @@ data class VideoDownloadTask(
     val homeFolderAdult: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** Player-preferred quality label captured at enqueue time; a multi-bitrate HLS
+     *  master playlist picks its variant by this label. Null on pre-phase-2 tasks. */
+    val preferQuality: String? = null,
 ) {
     val progress: Float get() = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else 0f
 
@@ -47,6 +50,7 @@ data class VideoDownloadTask(
         put("relPath", relPath); put("error", error)
         put("homeFolderId", homeFolderId); put("homeFolderAdult", homeFolderAdult)
         put("createdAt", createdAt); put("updatedAt", updatedAt)
+        put("preferQuality", preferQuality ?: JSONObject.NULL)
     }
 
     companion object {
@@ -82,6 +86,7 @@ data class VideoDownloadTask(
                 homeFolderAdult = o.optBoolean("homeFolderAdult"),
                 createdAt = o.optLong("createdAt"),
                 updatedAt = o.optLong("updatedAt"),
+                preferQuality = o.optNullableString("preferQuality"),
             )
         }.getOrNull()?.takeIf { it.id.isNotEmpty() && it.vid.isNotEmpty() && it.relPath.isNotEmpty() }
     }

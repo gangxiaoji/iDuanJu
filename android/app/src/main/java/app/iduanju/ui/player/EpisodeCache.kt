@@ -367,10 +367,12 @@ object EpisodeCache {
 
     /** A finished user download joins the lookup: downloaded episodes play with no
      *  network and no re-resolve. Clear mp4s stay out of [disk] (that map's fallback
-     *  is built for decrypted CENC files); only encrypted ones register there. */
+     *  is built for decrypted CENC files); only encrypted ones register there.
+     *  Downloaded DASH manifests register with the playlists: they are permanent
+     *  local files, so the short cache-MPD lifetime in [peek] must not expire them. */
     fun registerLocalDownload(vid: String, p: Playable) {
         if (p.live) return
-        if (p.hls) {
+        if (p.hls || p.kind == MediaKind.Dash) {
             localPlaylists[vid] = p
             ready[vid] = Stamped(p)
         } else {

@@ -100,6 +100,7 @@ private fun formatBytes(n: Long): String = when {
 private fun kindLabel(kind: String): String = when (kind) {
     "hls" -> "HLS"
     "mp4Cenc" -> "加密流"
+    "dash" -> "DASH 双轨"
     "mp4Clear" -> "直链"
     else -> kind
 }
@@ -262,7 +263,7 @@ internal fun DownloadSettingsGroup(
     val c = IdjThemeColors
     Group(
         "下载设置",
-        footer = "同时下载集数调大后，排队中的集数会立即开始下载；调小只停止新启动，已在下载的集数不会被中断。线程数只对新开始的任务生效；HLS 按线程数并发拉取分片，直链与加密流单集仍是单流，多集之间按同时下载集数并行。",
+        footer = "同时下载集数调大后，排队中的集数会立即开始下载；调小只停止新启动，已在下载的集数不会被中断。线程数只对新开始的任务生效；HLS 按线程数并发拉取分片，直链、加密流与 DASH 双轨的轨道仍是单流下载，多集之间按同时下载集数并行。",
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -495,7 +496,7 @@ fun DownloadsScreen(
         }
         item("downloads-note") {
             Text(
-                "下载文件不占用播放缓存，清理播放缓存不会删除它们；删除单集或整部剧下载会同时删除文件，播放历史不会删除。DASH 双轨与直播内容不支持下载。",
+                "下载文件不占用播放缓存，清理播放缓存不会删除它们；删除单集或整部剧下载会同时删除文件，播放历史不会删除。多码率 HLS 与 DASH 双轨可以下载并离线播放；直播内容不支持下载。",
                 color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -806,7 +807,7 @@ internal fun DownloadEpisodeSheetContent(
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。DASH 双轨与直播不支持下载。",
+            "画质跟随播放器偏好：${preferQuality?.takeIf { it.isNotBlank() } ?: "自动"} · 保存到应用专属目录，完成后可离线播放。多码率 HLS 按偏好画质选变体下载，DASH 双轨可下载；直播不支持下载。",
             color = c.secondary, fontSize = 12.sp, lineHeight = 17.sp,
         )
         if (existingCount > 0 && onViewDownloads != null) {

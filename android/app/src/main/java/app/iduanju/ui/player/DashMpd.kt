@@ -35,13 +35,35 @@ internal object DashMpd {
     private val frameRatePattern = Regex("[0-9]{1,5}(?:\\.[0-9]{1,6})?(?:/[1-9][0-9]{0,4})?")
 
     internal fun render(info: DashMpdInfo): String {
-        require(info.durationSeconds.isFinite() && info.durationSeconds in HGDashLimits.MIN_DURATION_SECONDS..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
-        require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in HGDashLimits.MIN_MIN_BUFFER_SECONDS..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
+        validateInfo(info)
         val videoUrl = selectValidHttps(info.video)
         val audioUrl = selectValidHttps(info.audio)
         validateTrack(info.video, video = true)
         validateTrack(info.audio, video = false)
-        return buildString(1_600) {
+        return build(info, videoUrl, audioUrl)
+    }
+
+    /**
+     * Offline-download manifest: same validated static MPD, but the BaseURLs point at the
+     * downloaded local track files instead of the (signed, expiring) remote addresses.
+     * Accepts a bare local file name or a file:// URI; remote URLs are refused here so a
+     * stale signed address can never be baked into a permanent download.
+     */
+    internal fun renderLocalTracks(info: DashMpdInfo, videoUrl: String, audioUrl: String): String {
+        validateInfo(info)
+        validateTrack(info.video, video = true)
+        validateTrack(info.audio, video = false)
+        require(isLocalBaseUrl(videoUrl) && isLocalBaseUrl(audioUrl)) { "invalid local DASH base URL" }
+        return build(info, videoUrl, audioUrl)
+    }
+
+    private fun validateInfo(info: DashMpdInfo) {
+        require(info.durationSeconds.isFinite() && info.durationSeconds in HGDashLimits.MIN_DURATION_SECONDS..HGDashLimits.MAX_DURATION_SECONDS) { "invalid DASH duration" }
+        require(info.minBufferTimeSeconds.isFinite() && info.minBufferTimeSeconds in HGDashLimits.MIN_MIN_BUFFER_SECONDS..HGDashLimits.MAX_MIN_BUFFER_SECONDS) { "invalid DASH buffer time" }
+    }
+
+    private fun build(info: DashMpdInfo, videoUrl: String, audioUrl: String): String =
+        buildString(1_600) {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
             append("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"")
             append(" minBufferTime=\"PT").append(decimal(info.minBufferTimeSeconds)).append("S\"")
@@ -51,6 +73,19 @@ internal object DashMpd {
             append("</AdaptationSet><AdaptationSet contentType=\"audio\" mimeType=\"audio/mp4\" segmentAlignment=\"true\">")
             appendRepresentation(info.audio, audioUrl, video = false)
             append("</AdaptationSet></Period></MPD>")
+        }
+
+    internal fun isLocalBaseUrl(value: String): Boolean {
+        if (value.isBlank() || value.length > MAX_URL_CHARS || value.any { it.code < 0x20 || it.code == 0x7f }) return false
+        if ("/" !in value && "\\" !in value) {
+            return ".." !in value && value.matches(Regex("[A-Za-z0-9._-]+"))
+        }
+        return try {
+            val uri = URI(value)
+            uri.scheme.equals("file", true) && uri.rawUserInfo == null &&
+                (uri.host.isNullOrBlank()) && !uri.path.orEmpty().split('/').contains("..")
+        } catch (_: Exception) {
+            false
         }
     }
 
