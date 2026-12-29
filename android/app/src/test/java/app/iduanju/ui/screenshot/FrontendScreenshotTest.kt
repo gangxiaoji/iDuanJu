@@ -1255,6 +1255,149 @@ class FrontendScreenshotTest {
         }
     }
 
+    // New-group first frame (boss 2026-12-29 21:24, A2520739/A2520740):
+    // landing on a never-visited group at its top must ALREADY show the
+    // transparent-on-poster header (dark pill, no light mask band). The
+    // device showed a light opaque band + white pill on the first frame
+    // that only cleared after a light slide, with content position
+    // unchanged. Assert the landed header band against the pinned band:
+    // landed must be dark (poster under the scrim), pinned (after a real
+    // scroll) must be the light page colour, and returning to the top
+    // must restore the landed frame.
+    @Test
+    fun homeNewGroupFirstFrameTopTransparentLight() {
+        seedShotData()
+        val ia = IdjApp.instance
+        ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+        ia.plugins.plugins.add(
+            PluginStore.Installed(
+                id = "shotplugin2", name = "wabi短剧", type = "shortdrama", adult = false,
+                version = "1.0.0", enabled = true, origin = "shot",
+            ),
+        )
+        PluginEditorialCache.categories["shotplugin2"] = listOf(
+            CMSCategory("hot", "热播", true, "榜单"),
+            CMSCategory("new", "新剧", true, "榜单"),
+        )
+        PluginEditorialCache.selectedTab["shotplugin2"] = 0
+        // One solid cover for every B item: hero auto-carousel page changes
+        // then cannot move pixels between frames.
+        BoardCache.seed(
+            "pl-shotplugin2-hot",
+            (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", earthPoster(), 50 + i * 8, 70_000_000L - i * 2_000_000L) },
+        )
+        BoardCache.seed(
+            "pl-shotplugin2-new",
+            (1..8).map { i -> shotSeries("shot2-new-$i", "清北路 $i", earthPoster(), 55 + i * 6, 60_000_000L - i * 2_000_000L) },
+        )
+        ia.settings.clearLastHomePageKey()
+        try {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.setContent {
+                IdjTheme(dark = false) {
+                    CompositionLocalProvider(
+                        LocalLayoutMetrics provides LayoutMetrics(widthDp = 411, heightDp = 891, smallestWidthDp = 411),
+                    ) {
+                        val c = IdjThemeColors
+                        Column(Modifier.fillMaxSize().background(c.bg)) {
+                            Row(
+                                Modifier.fillMaxWidth().height(26.dp).padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("10:07", color = c.text, fontSize = 12.sp)
+                                Text("5G  95", color = c.secondary, fontSize = 11.sp)
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                HomeScreen(onOpenDetail = { _, _ -> }, onSearch = {}, onPlay = { _, _ -> }, onOpenManga = {}, onImmersiveChanged = {})
+                            }
+                        }
+                    }
+                }
+            }
+            val view = composeView()
+            assertNotNull("no laid-out compose host view", view)
+            val host = view!!
+            // Mean brightness of the empty header band above the search pill
+            // (between the fake status row and the pill): transparent state
+            // is the poster under the dark scrim; pinned/mask state is the
+            // light page colour drawn over it.
+            fun headerBandBrightness(bmp: Bitmap): Double {
+                var sum = 0L
+                var n = 0
+                for (fx in 1..7) {
+                    val x = (bmp.width * (0.08f + fx * 0.11f)).toInt().coerceIn(0, bmp.width - 1)
+                    val y = (bmp.height * 0.045f).toInt().coerceIn(0, bmp.height - 1)
+                    val px = bmp.getPixel(x, y)
+                    sum += AndroidColor.red(px) + AndroidColor.green(px) + AndroidColor.blue(px)
+                    n++
+                }
+                return sum.toDouble() / (n * 3)
+            }
+            fun topDiff(a: Bitmap, b: Bitmap): Double {
+                var diffSum = 0L
+                var points = 0
+                for (fy in 0..2) for (fx in 0..4) {
+                    val x = (a.width * (0.1f + fx * 0.2f)).toInt().coerceIn(0, a.width - 1)
+                    val y = (a.height * (0.04f + fy * 0.05f)).toInt().coerceIn(0, a.height - 1)
+                    val pa = a.getPixel(x, y)
+                    val pb = b.getPixel(x, y)
+                    diffSum += kotlin.math.abs(AndroidColor.red(pa) - AndroidColor.red(pb)) +
+                        kotlin.math.abs(AndroidColor.green(pa) - AndroidColor.green(pb)) +
+                        kotlin.math.abs(AndroidColor.blue(pa) - AndroidColor.blue(pb))
+                    points++
+                }
+                return diffSum.toDouble() / (points * 3)
+            }
+            fun dragVert(downward: Boolean) {
+                val w = host.width.toFloat()
+                val h = host.height.toFloat()
+                val downT = SystemClock.uptimeMillis()
+                val x = w / 2f
+                val y0 = if (downward) h * 0.30f else h * 0.78f
+                host.dispatchTouchEvent(MotionEvent.obtain(downT, downT, MotionEvent.ACTION_DOWN, x, y0, 0))
+                val steps = 24
+                for (step in 1..steps) {
+                    val y = if (downward) y0 + step * h * 0.02f else y0 - step * h * 0.035f
+                    host.dispatchTouchEvent(MotionEvent.obtain(downT, downT + step * 16L, MotionEvent.ACTION_MOVE, x, y, 0))
+                }
+                val endY = if (downward) y0 + steps * h * 0.02f else y0 - steps * h * 0.035f
+                host.dispatchTouchEvent(MotionEvent.obtain(downT, downT + (steps + 1) * 16L, MotionEvent.ACTION_UP, x, endY, 0))
+            }
+            // First visit to group B: swipe sideways and capture the landing
+            // frame WITHOUT any vertical scroll.
+            shotWaitStable(host).recycle()
+            shotSwipe(host, fromX = 0.85f, toX = 0.08f, atY = 0.60f, horizontal = true)
+            val landed = shotWaitStable(host)
+            shotSave("home-newgroup-firstframe-landed", landed)
+            val landedBand = headerBandBrightness(landed)
+            // A real scroll pins the header: the band must turn light.
+            dragVert(downward = false)
+            dragVert(downward = false)
+            val pinnedBmp = shotWaitStable(host)
+            shotSave("home-newgroup-firstframe-pinned", pinnedBmp)
+            val pinnedBand = headerBandBrightness(pinnedBmp)
+            // Pull back to the top: the frame must return to the landed one.
+            dragVert(downward = true)
+            dragVert(downward = true)
+            dragVert(downward = true)
+            val backTop = shotWaitStable(host)
+            shotSave("home-newgroup-firstframe-backtop", backTop)
+            val backBand = headerBandBrightness(backTop)
+            val dLandedBack = topDiff(landed, backTop)
+            println("NEWGROUP_FIRST_FRAME landedBand=$landedBand pinnedBand=$pinnedBand backBand=$backBand landedVsBackTop=$dLandedBack")
+            listOf(landed, pinnedBmp, backTop).forEach { it.recycle() }
+            assertTrue("first landing on a new group must already be transparent-on-poster (band=$landedBand)", landedBand < 170.0)
+            assertTrue("a real scroll must still pin the light header band (band=$pinnedBand)", pinnedBand > 200.0)
+            assertTrue("pulling back to top must restore the landed transparent frame (topDiff=$dLandedBack)", dLandedBack < 25.0)
+            assertTrue("back-at-top band must be transparent again (band=$backBand)", backBand < 170.0)
+        } finally {
+            ia.settings.clearLastHomePageKey()
+            ia.plugins.plugins.removeAll { it.id == "shotplugin2" }
+            PluginEditorialCache.invalidate("shotplugin2")
+        }
+    }
+
     @Test
     fun homeColdHeroSeedKeepsAnchorLight() {
         seedShotData()
