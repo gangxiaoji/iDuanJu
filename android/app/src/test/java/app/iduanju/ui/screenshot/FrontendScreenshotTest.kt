@@ -191,6 +191,17 @@ class FrontendScreenshotTest {
     private fun earthPoster() = posterUri("earth", "#6B5638", "#33271A", "#241A10")
     private fun redPoster() = posterUri("red", "#7A2E2E", "#2A1214", "#4A1C1C")
     private fun bluePoster() = posterUri("blue", "#3E5C76", "#16222E", "#2A3F52")
+    private fun magentaPoster(): String {
+        val dir = File(IdjApp.instance.cacheDir, "shot-posters").apply { mkdirs() }
+        val file = File(dir, "magenta.png")
+        if (!file.exists()) {
+            val bmp = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(AndroidColor.parseColor("#FF00FF"))
+            FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+        }
+        return Uri.fromFile(file).toString()
+    }
 
     // --- capture ------------------------------------------------------------
 
@@ -984,7 +995,7 @@ class FrontendScreenshotTest {
             CMSCategory("new", "新剧", true, "榜单"),
         )
         PluginEditorialCache.selectedTab["shotplugin2"] = 0
-        val covers2 = listOf(earthPoster(), pinkPoster(), bluePoster(), redPoster())
+        val covers2 = listOf(earthPoster(), magentaPoster(), bluePoster(), redPoster())
         BoardCache.seed(
             "pl-shotplugin2-hot",
             (1..8).map { i -> shotSeries("shot2-hot-$i", "夜色码头 $i", covers2[i % covers2.size], 50 + i * 8, 70_000_000L - i * 2_000_000L) },
