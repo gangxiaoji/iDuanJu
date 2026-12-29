@@ -366,7 +366,7 @@ internal fun homeTopResetTargetIndex(
     if (landing !in pages.indices || landing == fromIndex) return null
     val fromEntry = homeEntryIndexForPage(entries, pages, fromIndex) ?: return null
     val toEntry = homeEntryIndexForPage(entries, pages, landing) ?: return null
-    return landing.takeIf { it != fromEntry }
+    return landing.takeIf { toEntry != fromEntry }
 }
 
 private fun homeEntryIndexForPage(entries: List<HomeTopEntry>, pages: List<HomePageRef>, pageIndex: Int): Int? {
