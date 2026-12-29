@@ -9,7 +9,7 @@ import java.nio.file.Files
 
 /** Upstream playback compatibility: expiry units and case-insensitive stream formats. */
 class PluginVideoExpiresFormatTest {
-    private val manifest = """{"schema":1,"id":"com.example.format","name":"Format","version":"1","author":{"name":"t"},"type":"video","adult":false,"minAppVersion":"1.0","entry":"main.js","permissions":{"http":["cdn.example.com"]},"capabilities":["home","detail","play"]}"""
+    private val manifest = """{"schema":1,"id":"com.example.format","name":"Format","version":"1.0.0","author":{"name":"t"},"type":"video","adult":false,"minAppVersion":"1.0","entry":"main.js","permissions":{"http":["cdn.example.com"]},"capabilities":["home","detail","play"]}"""
     private class Engine(private val response: String) : PluginEngine {
         override fun install(hostRaw: (String, String) -> String?) {}
         override fun eval(src: String, name: String): Any? = when {
