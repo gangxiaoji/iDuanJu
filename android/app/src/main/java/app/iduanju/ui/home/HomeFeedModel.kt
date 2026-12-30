@@ -367,6 +367,37 @@ internal fun homeEntrySelectedPage(entry: HomeTopEntry, selectedKey: String?): H
     }
 
 /**
+ * Session selections seeded when HomeScreen is (re)created — returning from
+ * detail/player/downloads disposes it, so `remember` state is gone and only
+ * persisted keys survive (boss 2026-12-30, C100553-T838.M1: pick the 3rd
+ * plugin in a group, open it, come back, and home showed the 1st again).
+ * A same-entry pick updates the folder's lastActiveKey at pick time while
+ * lastHomePageKey only follows at pager settle, so seeding solely from
+ * lastHomePageKey resurrects the pre-pick plugin and overrides lastActiveKey
+ * in [homeEntrySelectedPage]. Seed every folder from its persisted
+ * lastActiveKey; the last-home key only fills a folder whose remembered
+ * source is missing or gone.
+ */
+internal fun homeEntrySeedSelections(
+    entries: List<HomeTopEntry>,
+    lastHomePageKey: String?,
+): Map<String, String> {
+    val lastKey = lastHomePageKey
+        ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+        ?.takeIf { it.isNotBlank() }
+    val out = mutableMapOf<String, String>()
+    for (entry in entries.filterIsInstance<HomeTopEntry.Folder>()) {
+        val memberKeys = entry.members.map { it.key }
+        val remembered = entry.folder.lastActiveKey
+            ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey)
+            ?.takeIf { it in memberKeys }
+        val seeded = remembered ?: lastKey?.takeIf { it in memberKeys }
+        if (seeded != null) out[entry.token] = seeded
+    }
+    return out
+}
+
+/**
  * True when a restored/landing scroll position is a near-top residual rather
  * than a real remembered position (boss 2026-12-29, A2511754): item 0 with any
  * offset, or item 1 (the hero, below the always-emitted 0dp-when-warm top
