@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -19,6 +23,11 @@ import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.hongguo.HGDashInfo
 import app.iduanju.core.hongguo.HGDashTrack
+import app.iduanju.core.huangguo.CoverCrypto
+import app.iduanju.core.plugin.PluginMedia
+import app.iduanju.core.plugin.PluginOut
+import app.iduanju.plugin.validatePluginImageUrl
+import org.json.JSONObject
 import app.iduanju.IdjApp
 import app.iduanju.data.DownloadParallelPrefs
 import app.iduanju.data.HomeFolderPlaybackOrigin
@@ -42,8 +51,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
@@ -230,8 +241,26 @@ object VideoDownloads {
         return if (f.isFile && f.length() > 0) "file://" + f.absolutePath else task.cover
     }
 
+    /** Completed task of [sid] whose local cover file exists (checked by [exists]). */
+    internal fun localCoverTask(
+        tasks: List<VideoDownloadTask>, sid: String, exists: (VideoDownloadTask) -> Boolean,
+    ): VideoDownloadTask? = tasks.firstOrNull {
+        it.sid == sid && it.state == VideoDownloadState.COMPLETED && exists(it)
+    }
+
+    /** Local cover file:// uri for any completed download of [sid], for history/continue
+     *  rows to show offline. Rows only reach the UI through the existing visibility
+     *  filtering, so a locked adult series never surfaces here. */
+    fun localCoverForSeries(ctx: Context, sid: String): String? {
+        VideoDownloadStore.init(ctx)
+        val task = localCoverTask(VideoDownloadStore.snapshot(), sid) { t ->
+            val f = coverFileFor(ctx, t); f.isFile && f.length() > 0
+        } ?: return null
+        return "file://" + coverFileFor(ctx, task).absolutePath
+    }
+
     /** Best-effort backfill for completed tasks downloaded before cover
-     *  persistence (1.1.26): point http covers whose local file already exists at
+     *  persistence (1.1.26): point remote covers whose local file already exists at
      *  the file directly, and fetch the missing ones. Never blocks whoever called
      *  it; failures keep the remote url. The guard only prevents concurrent runs:
      *  a run that fails (offline cold start) must not consume the chance forever —
@@ -253,12 +282,13 @@ object VideoDownloads {
                     }
                 // Remote cover, no local file yet: fetch it (best-effort, sequential).
                 VideoDownloadStore.snapshot()
-                    .filter { it.state == VideoDownloadState.COMPLETED && (it.cover.startsWith("http://") || it.cover.startsWith("https://")) }
+                    .filter { it.state == VideoDownloadState.COMPLETED && coverNeedsBackfill(it.cover) }
                     .forEach { t ->
                         val f = coverFileFor(appCtx, t)
                         if (f.isFile && f.length() > 0) return@forEach
                         val local = persistCoverTo(
                             PlayerHttp.client(false, t.cover), t.cover, emptyMap(), f,
+                            pluginAllowed = ::coverPluginAllowed,
                         )
                         if (local != null) {
                             VideoDownloadStore.update(t.id) { it.copy(cover = local) }
@@ -369,20 +399,118 @@ object VideoDownloads {
         return out
     }
 
+    /** A plugin that is installed and enabled may have its idjimg:// cover persisted;
+     *  anything else (missing/disabled plugin, uninitialised store) may not. */
+    private fun coverPluginAllowed(pluginId: String): Boolean =
+        runCatching { IdjApp.instance.plugins.mediaPolicy(pluginId) != null }.getOrDefault(false)
+
+    internal data class CoverTarget(
+        val url: String,
+        val headers: Map<String, String>,
+        val transform: JSONObject?,
+        val pluginId: String?,
+    )
+
+    /** Resolve a stored cover to its fetch target: idjimg:// refs are unwrapped to the
+     *  inner http(s) url (validated exactly like the plugin image fetcher) with the
+     *  ref's allowed headers overriding the caller's; plain http(s) covers pass with
+     *  the caller's headers. Anything else (file:, empty, credentialed/invalid) -> null. */
+    internal fun coverTarget(cover: String, headers: Map<String, String>): CoverTarget? {
+        val c = cover.trim()
+        if (c.isEmpty()) return null
+        if (c.startsWith(PluginMedia.scheme)) {
+            val ref = PluginMedia.parse(c) ?: return null
+            val http = ref.url.trim().toHttpUrlOrNull() ?: return null
+            runCatching { validatePluginImageUrl(http) }.getOrNull() ?: return null
+            val merged = LinkedHashMap(headers)
+            ref.headers.filterKeys { it.lowercase() in PluginOut.allowedHeaders }.forEach { (k, v) ->
+                merged.keys.firstOrNull { it.equals(k, ignoreCase = true) }?.let { merged.remove(it) }
+                merged[k] = v
+            }
+            return CoverTarget(http.toString(), merged, ref.transform, ref.plugin)
+        }
+        if (c.startsWith("http://") || c.startsWith("https://")) {
+            val http = c.toHttpUrlOrNull() ?: return null
+            runCatching { validatePluginImageUrl(http) }.getOrNull() ?: return null
+            return CoverTarget(http.toString(), headers, null, null)
+        }
+        return null
+    }
+
+    internal fun coverNeedsBackfill(cover: String): Boolean {
+        val c = cover.trim()
+        return c.startsWith("http://") || c.startsWith("https://") || c.startsWith(PluginMedia.scheme)
+    }
+
+    private fun unscrambleCoverStripes(data: ByteArray, segments: Int): ByteArray? {
+        val src = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
+        val plan = PluginMedia.stripes(src.height, segments)
+        val bmp = if (plan.isEmpty()) src else {
+            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            for ((sy, dy, h) in plan) {
+                canvas.drawBitmap(src, Rect(0, sy, src.width, sy + h), Rect(0, dy, src.width, dy + h), null)
+            }
+            src.recycle()
+            out
+        }
+        val bytes = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        if (bmp === src) src.recycle() else bmp.recycle()
+        return bytes.takeIf { it.isNotEmpty() }
+    }
+
     /** Best-effort cover persistence at completion: downloads the cover bytes next to the
      *  media file and returns a file:// uri for the task cover, or null (keep the remote
-     *  url) when there is nothing remote to save or the fetch fails. */
+     *  url) when there is nothing remote to save or the fetch fails. idjimg:// covers are
+     *  unwrapped and fetched with the cover's own headers (which win over the caller's,
+     *  e.g. stream headers), gated on the owning plugin being enabled; declared
+     *  transforms and the CoverCrypto fallback are applied exactly like the plugin image
+     *  fetcher, and HTML challenge pages are refused. */
     internal suspend fun persistCoverTo(
         client: OkHttpClient,
         cover: String,
         headers: Map<String, String>,
         outFile: File,
+        pluginAllowed: (String) -> Boolean = { true },
     ): String? {
-        val url = cover.trim()
-        if (url.isEmpty() || url.startsWith("file:") || !(url.startsWith("http://") || url.startsWith("https://"))) return null
+        val target = coverTarget(cover, headers) ?: return null
+        if (target.pluginId != null && !pluginAllowed(target.pluginId)) return null
         return try {
-            val n = downloadBytesToFile(client, url, coverFetchHeaders(headers, url), outFile)
-            if (n > 0 && outFile.isFile && outFile.length() > 0) "file://" + outFile.absolutePath else null
+            val n = downloadBytesToFile(client, target.url, coverFetchHeaders(target.headers, target.url), outFile)
+            if (n <= 0 || !outFile.isFile || outFile.length() == 0L) return null
+            val raw = outFile.readBytes()
+            val head = raw.take(64).toByteArray().toString(Charsets.UTF_8).lowercase()
+            if (head.contains("<!doctype") || head.contains("<html")) {
+                outFile.delete()
+                return null
+            }
+            var data = raw
+            val t = target.transform
+            if (t != null) {
+                when (t.optString("type")) {
+                    "aes" -> data = runCatching { PluginMedia.aes(t, raw) }.getOrDefault(raw)
+                    "xor" -> data = runCatching { PluginMedia.xor(t, raw) }.getOrDefault(raw)
+                    "stripes" -> {
+                        val unscrambled = runCatching { unscrambleCoverStripes(raw, t.optInt("segments")) }.getOrNull()
+                        if (unscrambled == null) {
+                            outFile.delete()
+                            return null
+                        }
+                        data = unscrambled
+                    }
+                }
+            }
+            val ck = CoverCrypto.kind(target.url)
+            if (ck != CoverCrypto.Kind.plain && !CoverCrypto.looksLikeImage(data)) {
+                val resolved = runCatching { CoverCrypto.decrypt(raw, ck) }.getOrNull()
+                if (resolved != null && CoverCrypto.looksLikeImage(resolved)) data = resolved
+            }
+            if (!data.contentEquals(raw)) {
+                val part = File(outFile.parentFile, outFile.name + ".part")
+                part.writeBytes(data)
+                if (!part.renameTo(outFile)) { outFile.delete(); part.renameTo(outFile) }
+            }
+            if (outFile.isFile && outFile.length() > 0) "file://" + outFile.absolutePath else null
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -470,6 +598,7 @@ object VideoDownloads {
             val localCover = persistCoverTo(
                 PlayerHttp.client(false, cur.cover), cur.cover, picked.headers,
                 File(downloadsDir(ctx), cur.relPath + ".cover.jpg"),
+                pluginAllowed = ::coverPluginAllowed,
             )
             val done = VideoDownloadStore.update(cur.id) {
                 it.copy(

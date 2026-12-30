@@ -51,6 +51,7 @@ import app.iduanju.ui.components.*
 import app.iduanju.ui.home.clearVisibleHomeHistory
 import app.iduanju.ui.home.visibleHomeHistory
 import app.iduanju.ui.home.visibleHomeProgress
+import app.iduanju.ui.player.VideoDownloads
 import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.profile.SubPage
 import app.iduanju.ui.theme.IdjThemeColors
@@ -344,11 +345,13 @@ internal fun FavoriteManageCell(
 private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (WatchProgress) -> Unit, modifier: Modifier) {
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
+    val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+        ?: p.cover.ifBlank { Catalog.peekCover(p.seriesId) }
     Box(modifier) {
         Row(
             Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)
                 .pressLongClick(0.98f, longLabel = "删除观看记录", onLongClick = { menu = true }) {
-                    Catalog.rememberPreview(p.seriesId, p.title, p.cover.ifBlank { Catalog.peekCover(p.seriesId) })
+                    Catalog.rememberPreview(p.seriesId, p.title, cover)
                     onOpen(p.seriesId)
                 }
                 .padding(horizontal = SettingsListTokens.rowHorizontalPadding, vertical = SettingsListTokens.rowVerticalPadding),
@@ -356,7 +359,7 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
         ) {
             Box(Modifier.size(64.dp, 86.dp).continuitySharedElement("poster-${p.seriesId}").clip(RoundedCornerShape(8.dp)).background(c.glass)) {
                 Icon(Icons.Outlined.Movie, null, tint = c.secondary.copy(alpha = 0.45f), modifier = Modifier.align(Alignment.Center).size(22.dp))
-                AsyncImage(p.cover.ifBlank { Catalog.peekCover(p.seriesId) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(posterImageModel(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(p.title, color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -2,6 +2,7 @@ package app.iduanju.ui.player
 
 import app.iduanju.core.hongguo.HGEpisode
 import app.iduanju.core.hongguo.HGSeriesDetail
+import app.iduanju.core.plugin.PluginMedia
 import app.iduanju.ui.components.posterImageModel
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
@@ -20,6 +21,7 @@ import org.junit.Test
 import java.io.File
 import java.net.Proxy
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Offline playback of completed downloads (1.1.24): a downloaded episode must hit
@@ -448,6 +450,139 @@ class OfflineDownloadPlaybackTest {
             assertTrue(seenUa.orEmpty().contains("Android"))
             assertEquals(srv.url("/").toString(), seenReferer)
         } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    // --- idjimg cover persistence (owner 12:30: Mengying direct covers survive offline,
+    // Xieyu Center workers-proxy covers do not; the host only persisted http(s)) ---
+
+    @Test fun coverTargetUnwrapsIdjimgAndCoverHeadersWin() {
+        val inner = "https://img.example.com/pic/cover.jpg?w=320"
+        val ref = PluginMedia.ref(
+            "com.test.xieyu", inner,
+            mapOf("Referer" to "https://base.example/", "User-Agent" to "CoverUA/1.0"),
+        )
+        val target = VideoDownloads.coverTarget(
+            ref,
+            mapOf("referer" to "https://stream.example/", "User-Agent" to "StreamUA", "Authorization" to "Bearer stream"),
+        )
+        assertNotNull(target)
+        assertEquals(inner, target!!.url)
+        assertEquals("com.test.xieyu", target.pluginId)
+        assertNull(target.transform)
+        // Cover (ref) headers win case-insensitively; caller-only headers survive.
+        assertEquals("https://base.example/", target.headers["Referer"])
+        assertEquals("CoverUA/1.0", target.headers["User-Agent"])
+        assertFalse(target.headers.containsKey("referer"))
+        assertEquals("Bearer stream", target.headers["Authorization"])
+
+        val direct = VideoDownloads.coverTarget("https://img.example.com/c.jpg", mapOf("Referer" to "https://site.example/"))
+        assertNotNull(direct)
+        assertEquals("https://img.example.com/c.jpg", direct!!.url)
+        assertNull(direct.pluginId)
+        assertEquals("https://site.example/", direct.headers["Referer"])
+    }
+
+    @Test fun coverTargetRejectsInvalidOrCredentialedCovers() {
+        assertNull(VideoDownloads.coverTarget("", emptyMap()))
+        assertNull(VideoDownloads.coverTarget("file:///data/x.jpg", emptyMap()))
+        assertNull(VideoDownloads.coverTarget("ftp://img.example.com/c.jpg", emptyMap()))
+        assertNull(VideoDownloads.coverTarget("idjimg://com.test/%not-base64", emptyMap()))
+        assertNull(VideoDownloads.coverTarget("https://user:pass@img.example.com/c.jpg", emptyMap()))
+        assertNull(VideoDownloads.coverTarget("https://user@img.example.com/c.jpg", emptyMap()))
+    }
+
+    @Test fun persistIdjimgCoverSendsCoverHeadersAndWritesBytes() {
+        var seenUa: String? = null
+        var seenReferer: String? = null
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seenUa = request.getHeader("User-Agent")
+                seenReferer = request.getHeader("Referer")
+                return if (request.path.orEmpty().startsWith("/img")) {
+                    MockResponse().setResponseCode(200).setBody("jpeg-bytes")
+                } else MockResponse().setResponseCode(404)
+            }
+        })
+        val dir = tempDir()
+        try {
+            val inner = srv.url("/img?w=320&u=https%3A%2F%2Finner.example%2Fc.jpg").toString()
+            val ref = PluginMedia.ref(
+                "com.test.xieyu", inner,
+                mapOf("Referer" to "https://base.example/", "User-Agent" to "CoverUA/1.0"),
+            )
+            val out = File(dir, "v.mp4.cover.jpg")
+            val uri = runBlocking {
+                VideoDownloads.persistCoverTo(
+                    engineClient(), ref,
+                    mapOf("User-Agent" to "StreamUA", "Referer" to "https://stream.example/"),
+                    out,
+                )
+            }
+            assertEquals("file://" + out.absolutePath, uri)
+            assertEquals("jpeg-bytes", out.readText())
+            assertEquals("CoverUA/1.0", seenUa)
+            assertEquals("https://base.example/", seenReferer)
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun persistIdjimgCoverSkipsWhenPluginNotAllowed() {
+        val hits = AtomicInteger(0)
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                hits.incrementAndGet()
+                return MockResponse().setResponseCode(200).setBody("jpeg-bytes")
+            }
+        })
+        val dir = tempDir()
+        try {
+            val ref = PluginMedia.ref("com.test.xieyu", srv.url("/img").toString(), mapOf("Referer" to "https://base.example/"))
+            val out = File(dir, "v.mp4.cover.jpg")
+            val uri = runBlocking {
+                VideoDownloads.persistCoverTo(engineClient(), ref, emptyMap(), out, pluginAllowed = { false })
+            }
+            assertNull(uri)
+            assertEquals(0, hits.get())
+            assertFalse(out.exists())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun persistCoverRefusesHtmlChallengePage() {
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setHeader("Content-Type", "text/html").setBody("<!doctype html><title>verify</title>")
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "v.mp4.cover.jpg")
+            val uri = runBlocking {
+                VideoDownloads.persistCoverTo(engineClient(), srv.url("/cover.jpg").toString(), emptyMap(), out)
+            }
+            assertNull(uri)
+            assertFalse(out.exists())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun coverNeedsBackfillAcceptsHttpAndIdjimgOnly() {
+        assertTrue(VideoDownloads.coverNeedsBackfill("https://img.example.com/c.jpg"))
+        assertTrue(VideoDownloads.coverNeedsBackfill("http://img.example.com/c.jpg"))
+        assertTrue(VideoDownloads.coverNeedsBackfill(PluginMedia.ref("com.test.xieyu", "https://img.example.com/c.jpg")))
+        assertFalse(VideoDownloads.coverNeedsBackfill("file:///data/x.cover.jpg"))
+        assertFalse(VideoDownloads.coverNeedsBackfill(""))
+        assertFalse(VideoDownloads.coverNeedsBackfill("ftp://img.example.com/c.jpg"))
+    }
+
+    @Test fun localCoverTaskPicksCompletedMatchingWithExistingFile() {
+        val sid = "plugin:com.test.xieyu:series1"
+        val downloading = task("d1", sid, "vid-d", 1, "mp4Clear", state = VideoDownloadState.DOWNLOADING)
+        val other = task("o1", "plugin:com.test.xieyu:other", "vid-o", 1, "mp4Clear")
+        val missing = task("c1", sid, "vid-c1", 1, "mp4Clear")
+        val present = task("c2", sid, "vid-c2", 2, "mp4Clear")
+        val tasks = listOf(downloading, other, missing, present)
+        assertEquals(present, VideoDownloads.localCoverTask(tasks, sid) { it.id == "c2" })
+        assertNull(VideoDownloads.localCoverTask(tasks, sid) { false })
+        assertNull(VideoDownloads.localCoverTask(tasks, "plugin:com.test.xieyu:absent") { true })
+        // A merely-downloading task never qualifies even if a stray file exists.
+        assertNull(VideoDownloads.localCoverTask(listOf(downloading), sid) { true })
     }
 
     @Test fun posterImageModelConvertsLocalFileUriToFile() {
