@@ -276,8 +276,9 @@ internal fun SnapHomeNearTopResidual(list: LazyListState, heroVisible: Boolean? 
  * The warm/settle relaunches matter because the first-layout check may run
  * against the skeleton topspacer stage — or be cancelled when a transiently
  * composed page is disposed mid-swipe — leaving a restored deep position
- * (category row) as the final landing. Each launch scrolls at most once,
- * so ordinary user scrolling afterwards is never yanked back.
+ * (category row) as the final landing. Only the first settled launch
+ * decides (see snapDecided below), so ordinary user scrolling afterwards
+ * is never yanked back by a later hero/active relaunch.
  */
 @Composable
 internal fun SnapHomeFreshEpochToTop(
@@ -289,9 +290,17 @@ internal fun SnapHomeFreshEpochToTop(
     active: Boolean = true,
     scrollTop: suspend () -> Unit,
 ) {
+    // Exactly one snap decision per fresh entry composition: the first
+    // launch that runs settled (active) with a laid-out list decides, then
+    // later heroWarm/active relaunches must not yank a page the user has
+    // since scrolled back to the top (screenshot-verified: hero flips can
+    // land after a deliberate scroll). A launch cancelled before deciding
+    // (page disposed mid-swipe) leaves this false for the next composition.
+    var snapDecided by remember(entryEpoch, freshEpochEntry) { mutableStateOf(false) }
     LaunchedEffect(entryEpoch, freshEpochEntry, heroVisible, active) {
-        if (!freshEpochEntry || !active) return@LaunchedEffect
+        if (!freshEpochEntry || !active || snapDecided) return@LaunchedEffect
         snapshotFlow { totalItems() }.first { it > 0 }
+        snapDecided = true
         val (firstIndex, firstOffset) = firstVisible()
         if (!homeFreshSnapNeedsScroll(freshEpochEntry, heroVisible, totalItems(), firstIndex, firstOffset)) return@LaunchedEffect
         runCatching { scrollTop() }
