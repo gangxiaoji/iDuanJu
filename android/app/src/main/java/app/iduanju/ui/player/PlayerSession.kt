@@ -3,8 +3,6 @@
 package app.iduanju.ui.player
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -49,7 +47,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 /** The exact persistence path used by PlayerSession.recordProgress and integration tests. */
@@ -327,6 +324,20 @@ class PlaybackClock {
 /** One selectable audio / subtitle track. */
 @Stable
 class TrackChoice(val label: String, val detail: String, val selected: Boolean, internal val group: Tracks.Group, internal val index: Int, val languageTag: String? = null, val supported: Boolean = true)
+
+internal enum class StartDetailPlan { Local, Warmed, Online }
+
+/** Which detail a playback start uses. A completed download of the starting episode
+ *  always wins immediately — no online detail wait, whatever the network reports
+ *  (killed-process offline cold start from Download Management must not spin first,
+ *  and a warmed online detail must not skip the local hit either). A warmed detail
+ *  is only the fallback when nothing is downloaded; otherwise fetch online. Manual
+ *  forced source/resolve still happens later inside load(). */
+internal fun startDetailPlan(warmed: HGSeriesDetail?, local: HGSeriesDetail?): StartDetailPlan = when {
+    local != null -> StartDetailPlan.Local
+    warmed != null -> StartDetailPlan.Warmed
+    else -> StartDetailPlan.Online
+}
 
 /**
  * Everything the one player knows, for every source: short drama, long video, TVBox VOD, TVBox live, novel video
@@ -630,20 +641,6 @@ class PlayerSession internal constructor(
         return true
     }
 
-    /** True only when the device reports an internet-capable, validated network;
-     *  unknown/exceptional states keep the online-first path. */
-    private fun hasValidatedInternet(): Boolean {
-        return try {
-            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-            val net = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(net) ?: return true
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        } catch (_: Exception) {
-            true
-        }
-    }
-
     private fun loadDetail() {
         error = null; status = "加载中…"
         loadJob?.cancel()
@@ -658,22 +655,19 @@ class PlayerSession internal constructor(
             try {
                 // 播完连刷推荐 may have warmed this drama's detail while the previous one was on its last episodes.
                 val warmed = PlayerNextDrama.takeDetail(seriesId)
-                // Offline cold start from a completed download: go straight to the local
-                // detail instead of first waiting for the online detail fetch to time out
-                // (the "加载中…" spin while the file was already on disk). When online but
-                // the starting episode is downloaded, cap that wait: a dead node/plugin
-                // must not spin until its own timeout before the local fallback may play.
-                // Manual forced source/resolve still bypasses the download hit in load().
-                val localStart = if (warmed == null) localDetailIfStartPlayable() else null
-                if (localStart != null && !hasValidatedInternet() && applyLocalCompletedDetail(localStart)) {
+                // Downloaded starting episode plays from disk immediately (see
+                // startDetailPlan): no online detail wait in any network state, so a
+                // killed-process offline cold start from Download Management never
+                // spins on a detail fetch first, and a slow/dead online detail cannot
+                // block a file that is already complete. Manual forced source/resolve
+                // still bypasses the download hit later inside load().
+                val localStart = localDetailIfStartPlayable()
+                if (startDetailPlan(warmed, localStart) == StartDetailPlan.Local && localStart != null &&
+                    applyLocalCompletedDetail(localStart)
+                ) {
                     return@launch
                 }
-                val d = warmed ?: if (localStart != null) {
-                    val online = withTimeoutOrNull(LOCAL_DETAIL_RACE_TIMEOUT_MS) { app.iduanju.data.Catalog.load(seriesId) }
-                    if (online != null) online
-                    else if (applyLocalCompletedDetail(localStart)) return@launch
-                    else app.iduanju.data.Catalog.load(seriesId)
-                } else app.iduanju.data.Catalog.load(seriesId)
+                val d = warmed ?: app.iduanju.data.Catalog.load(seriesId)
                 if (d.episodes.isEmpty() && (!tvPlayback || d.lines.none { it.episodes.isNotEmpty() })) throw IllegalStateException("empty")
                 detail = d
                 chooseStartLine(d)
@@ -1726,7 +1720,5 @@ class PlayerSession internal constructor(
         const val LIVE_FIRST_FRAME_MS = 6_000L
         const val LAST_CHANCE_MS = 17_000L
         const val MAX_AUTO_SWITCHES = 3
-        /** Cap on waiting for the online detail when the starting episode is already downloaded. */
-        const val LOCAL_DETAIL_RACE_TIMEOUT_MS = 4_000L
     }
 }

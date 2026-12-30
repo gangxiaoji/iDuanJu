@@ -1,6 +1,8 @@
 package app.iduanju.ui.player
 
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGSeriesDetail
+import app.iduanju.ui.components.posterImageModel
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadTask
 import kotlinx.coroutines.runBlocking
@@ -393,4 +395,68 @@ class OfflineDownloadPlaybackTest {
             assertFalse(out.exists())
         } finally { srv.shutdown(); dir.deleteRecursively() }
     }
+    // --- Cover retry / immediate local start (owner 12:07 killed-process offline cold start) ---
+
+    @Test fun startDetailPlanPrefersDownloadedLocalInEveryNetworkState() {
+        val local = HGSeriesDetail("s1", "下载剧")
+        val warmed = HGSeriesDetail("s1", "在线详情")
+        // Offline cold start: nothing warmed, downloaded detail exists -> Local, no online wait.
+        assertEquals(StartDetailPlan.Local, startDetailPlan(warmed = null, local = local))
+        // Warmed online detail must not skip the downloaded hit either.
+        assertEquals(StartDetailPlan.Local, startDetailPlan(warmed = warmed, local = local))
+        // Nothing downloaded: warmed wins, else fetch online.
+        assertEquals(StartDetailPlan.Warmed, startDetailPlan(warmed = warmed, local = null))
+        assertEquals(StartDetailPlan.Online, startDetailPlan(warmed = null, local = null))
+    }
+
+    @Test fun coverFetchHeadersAddsMissingUaAndRefererOnly() {
+        val bare = VideoDownloads.coverFetchHeaders(emptyMap(), "https://img.example.com/path/cover.jpg?x=1")
+        assertTrue(bare["User-Agent"].orEmpty().contains("Android"))
+        assertEquals("https://img.example.com/", bare["Referer"])
+
+        // Caller/plugin headers win (case-insensitive); nothing is overwritten.
+        val kept = VideoDownloads.coverFetchHeaders(
+            mapOf("user-agent" to "PluginUA/1.0", "REFERER" to "https://site.example/page"),
+            "https://img.example.com/cover.jpg",
+        )
+        assertEquals("PluginUA/1.0", kept["user-agent"])
+        assertEquals("https://site.example/page", kept["REFERER"])
+        assertEquals(2, kept.size)
+
+        // Non-http covers get no Referer fallback.
+        val local = VideoDownloads.coverFetchHeaders(emptyMap(), "file:///data/cover.jpg")
+        assertTrue(local.keys.none { it.equals("Referer", ignoreCase = true) })
+    }
+
+    @Test fun persistCoverSendsBrowserHeadersWhenCallerHasNone() {
+        var seenUa: String? = null
+        var seenReferer: String? = null
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seenUa = request.getHeader("User-Agent")
+                seenReferer = request.getHeader("Referer")
+                return MockResponse().setResponseCode(200).setBody("jpeg-bytes")
+            }
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "v.mp4.cover.jpg")
+            val uri = runBlocking {
+                VideoDownloads.persistCoverTo(engineClient(), srv.url("/cover.jpg").toString(), emptyMap(), out)
+            }
+            assertEquals("file://" + out.absolutePath, uri)
+            assertTrue(seenUa.orEmpty().contains("Android"))
+            assertEquals(srv.url("/").toString(), seenReferer)
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun posterImageModelConvertsLocalFileUriToFile() {
+        val model = posterImageModel("file:///data/user/0/app/downloads/v.cover.jpg")
+        assertTrue(model is File)
+        assertEquals("/data/user/0/app/downloads/v.cover.jpg", (model as File).path)
+        // Remote covers pass through unchanged for Coil.
+        assertEquals("https://img.example.com/cover.jpg", posterImageModel("https://img.example.com/cover.jpg"))
+        assertEquals("", posterImageModel(""))
+    }
+
 }
