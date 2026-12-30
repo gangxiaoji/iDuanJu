@@ -5,6 +5,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import app.iduanju.ui.components.*
+import app.iduanju.ui.player.VideoDownloads
 import dev.chrisbanes.haze.hazeSource
 
 import androidx.compose.animation.Crossfade
@@ -1223,9 +1224,10 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 .background(Brush.linearGradient(listOf(Color(0xFF232836), Color(0xFF141720))))
                 .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
-            val cover = p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+            val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+                ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
             if (cover.isNotBlank()) {
-                AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+                AsyncImage(posterImageModel(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
             } else {
                 Icon(Icons.Filled.PlayArrow, null, Modifier.align(Alignment.Center).size(30.dp), tint = Color.White.copy(0.22f))
             }
@@ -1269,9 +1271,10 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             .dsCard(18.dp).padding(start = 10.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
-                val cover = p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+                val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+                    ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
                 if (cover.isNotBlank()) {
-                    AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(posterImageModel(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
             }
             Column(Modifier.weight(1f)) {
