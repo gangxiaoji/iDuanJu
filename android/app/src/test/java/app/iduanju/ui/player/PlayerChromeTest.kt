@@ -53,13 +53,13 @@ class PlayerChromeTest {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, defaultAppOrientation(smallestScreenWidthDp = 412))
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, defaultAppOrientation(smallestScreenWidthDp = 600))
 
-        // Manual landscape must NOT use raw SENSOR_LANDSCAPE (prevents 90<->270 flapping while held upright)
+        // Landscape follows the sensor (either sideways direction, boss 2026-12-30)
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePlayerOrientation(locked = false, manual = true, lockPortraitAutoRotate = false),
         )
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePlayerOrientation(locked = false, manual = true, lockPortraitAutoRotate = true),
         )
         assertEquals(
@@ -82,7 +82,7 @@ class PlayerChromeTest {
         // always entering portrait. Known landscape content (aspect > 1, so no portrait
         // hold) with no manual override must force landscape, not sensor-follow USER.
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePlayerOrientation(locked = false, manual = null, lockPortraitAutoRotate = false, contentLandscape = true),
         )
         // Portrait content stays portrait (the caller also sets the portrait hold).
@@ -104,7 +104,7 @@ class PlayerChromeTest {
             resolvePlayerOrientation(locked = false, manual = false, lockPortraitAutoRotate = false, contentLandscape = true),
         )
         assertEquals(
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             resolvePlayerOrientation(locked = false, manual = true, lockPortraitAutoRotate = true, contentLandscape = false),
         )
         // Screen lock beats everything, content included.
