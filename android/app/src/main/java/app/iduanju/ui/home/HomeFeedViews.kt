@@ -1234,8 +1234,16 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 .background(Brush.linearGradient(listOf(Color(0xFF232836), Color(0xFF141720))))
                 .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
-            val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+            val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+            val coverContext = LocalContext.current
+            val localCover = remember(p.seriesId, coverTick) {
+                VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
+            }
+            val cover = localCover
                 ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+            LaunchedEffect(p.seriesId, cover, localCover) {
+                if (localCover == null) VideoDownloads.scheduleSeriesCoverPersist(p.seriesId, cover)
+            }
             if (cover.isNotBlank()) {
                 AsyncImage(posterImageModel(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
             } else {
@@ -1281,8 +1289,16 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             .dsCard(18.dp).padding(start = 10.dp, end = 9.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
-                val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+                val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+                val coverContext = LocalContext.current
+                val localCover = remember(p.seriesId, coverTick) {
+                    VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
+                }
+                val cover = localCover
                     ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
+                LaunchedEffect(p.seriesId, cover, localCover) {
+                    if (localCover == null) VideoDownloads.scheduleSeriesCoverPersist(p.seriesId, cover)
+                }
                 if (cover.isNotBlank()) {
                     AsyncImage(posterImageModel(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }

@@ -345,8 +345,16 @@ internal fun FavoriteManageCell(
 private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (WatchProgress) -> Unit, modifier: Modifier) {
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
-    val cover = VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+    val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+    val coverContext = LocalContext.current
+    val localCover = remember(p.seriesId, coverTick) {
+        VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
+    }
+    val cover = localCover
         ?: p.cover.ifBlank { Catalog.peekCover(p.seriesId) }
+    LaunchedEffect(p.seriesId, cover, localCover) {
+        if (localCover == null) VideoDownloads.scheduleSeriesCoverPersist(p.seriesId, cover)
+    }
     Box(modifier) {
         Row(
             Modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner)

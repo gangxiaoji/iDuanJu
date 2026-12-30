@@ -585,6 +585,77 @@ class OfflineDownloadPlaybackTest {
         assertNull(VideoDownloads.localCoverTask(listOf(downloading), sid) { true })
     }
 
+    // --- Series-level cover persistence (owner 15:23 on 1.1.36: history covers of
+    // never-downloaded items, and pre-fix downloads, still blank offline) ---
+
+    @Test fun seriesCoverFileNameIsStablePerSeriesAndDistinctAcrossThem() {
+        val a1 = VideoDownloads.seriesCoverFileName("plugin:com.idj.mengying:MjcwNzY2")
+        val a2 = VideoDownloads.seriesCoverFileName("plugin:com.idj.mengying:MjcwNzY2")
+        val b = VideoDownloads.seriesCoverFileName("plugin:com.idj.ext.xieyuzx:NzkwNTE0")
+        assertEquals(a1, a2)
+        assertFalse(a1 == b)
+        assertTrue(a1.endsWith(".cover.jpg"))
+        assertFalse(a1.contains("plugin:"))
+    }
+
+    @Test fun shouldPersistSeriesCoverOnlyForRemoteMissingNotInFlight() {
+        val ref = PluginMedia.ref("com.test.xieyu", "https://img.example.com/c.jpg")
+        assertTrue(VideoDownloads.shouldPersistSeriesCover("https://img.example.com/c.jpg", hasLocal = false, inFlight = false))
+        assertTrue(VideoDownloads.shouldPersistSeriesCover(ref, hasLocal = false, inFlight = false))
+        assertFalse(VideoDownloads.shouldPersistSeriesCover(ref, hasLocal = true, inFlight = false))
+        assertFalse(VideoDownloads.shouldPersistSeriesCover(ref, hasLocal = false, inFlight = true))
+        assertFalse(VideoDownloads.shouldPersistSeriesCover("file:///data/x.cover.jpg", hasLocal = false, inFlight = false))
+        assertFalse(VideoDownloads.shouldPersistSeriesCover("", hasLocal = false, inFlight = false))
+    }
+
+    @Test fun historyCoversNeedingPersistDedupesSkipsLocalAndHonorsLimit() {
+        val ref = PluginMedia.ref("com.test.xieyu", "https://img.example.com/c.jpg")
+        val rows = listOf(
+            "s1" to "https://img.example.com/1.jpg",
+            "s1" to "https://img.example.com/1-dup.jpg",
+            "s2" to ref,
+            "s3" to "https://img.example.com/3.jpg", // local already present
+            "s4" to "file:///data/already-local.jpg",
+            "s5" to "https://img.example.com/5.jpg",
+        )
+        val picked = VideoDownloads.historyCoversNeedingPersist(rows, hasLocal = { it == "s3" }, limit = 2)
+        assertEquals(listOf("s1" to "https://img.example.com/1.jpg", "s2" to ref), picked)
+        val all = VideoDownloads.historyCoversNeedingPersist(rows, hasLocal = { it == "s3" })
+        assertEquals(listOf("s1", "s2", "s5"), all.map { it.first })
+    }
+
+    @Test fun persistSeriesCoverFileStoresIdjimgAndServesItWithoutRefetch() {
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path.orEmpty().startsWith("/cover")) MockResponse().setResponseCode(200).setBody("jpeg-bytes")
+                else MockResponse().setResponseCode(404)
+        })
+        val dir = tempDir()
+        try {
+            val sid = "plugin:com.idj.ext.xieyuzx:NzkwNTE0"
+            val ref = PluginMedia.ref("com.idj.ext.xieyuzx", srv.url("/cover.jpg?w=320").toString())
+            val uri = runBlocking {
+                VideoDownloads.persistSeriesCoverFile(dir, sid, ref, emptyMap(), engineClient()) { true }
+            }
+            assertNotNull(uri)
+            val stored = File(dir, VideoDownloads.seriesCoverFileName(sid))
+            assertTrue(stored.isFile)
+            assertEquals("jpeg-bytes", stored.readText())
+            assertEquals("file://" + stored.absolutePath, uri)
+            // Offline afterwards: the stored file is served without any fetch.
+            srv.shutdown()
+            val again = runBlocking {
+                VideoDownloads.persistSeriesCoverFile(dir, sid, "https://127.0.0.1:1/unreachable.jpg", emptyMap(), engineClient()) { true }
+            }
+            assertEquals(uri, again)
+            // A different series owns a different file.
+            assertFalse(VideoDownloads.seriesCoverFileName("plugin:com.idj.mengying:MjcwNzY2") == stored.name)
+        } finally {
+            runCatching { srv.shutdown() }
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun posterImageModelConvertsLocalFileUriToFile() {
         val model = posterImageModel("file:///data/user/0/app/downloads/v.cover.jpg")
         assertTrue(model is File)

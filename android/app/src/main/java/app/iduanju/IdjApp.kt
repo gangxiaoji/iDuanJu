@@ -107,10 +107,15 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         // Offline-download tasks persist across restarts; finished files rejoin the
         // player's lookup so downloaded episodes play without a network round trip.
         runCatching { app.iduanju.data.VideoDownloadStore.init(this) }
-        runCatching { app.iduanju.ui.player.VideoDownloads.registerCompletedAll(this) }
         cms = app.iduanju.data.CMSStore(this)
         tvbox = app.iduanju.tvbox.TVBoxStore(this)
         plugins = app.iduanju.plugin.PluginStore(this)
+        // After PluginStore exists: cover backfill unwraps idjimg:// covers, gated on
+        // the owning plugin being enabled — running it before PluginStore was
+        // initialized made every plugin cover look disallowed and skipped it, while
+        // plain https covers (no plugin gate) still persisted.
+        runCatching { app.iduanju.ui.player.VideoDownloads.registerCompletedAll(this) }
+        runCatching { app.iduanju.ui.player.VideoDownloads.ensureNetworkCoverBackfill(this) }
         pluginAccounts = app.iduanju.plugin.PluginAccountManager(this)
         tdlib = app.iduanju.tg.TDLibService(this)
         tdlib.bootstrapAsync()
