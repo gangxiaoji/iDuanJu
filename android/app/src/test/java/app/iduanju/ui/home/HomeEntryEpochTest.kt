@@ -164,4 +164,41 @@ class HomeEntryEpochTest {
         assertTrue(homeFeedListBucketKey("红果", "全部榜单") != homeFeedListBucketKey("AI剧", "全部榜单"))
         assertTrue(homeFeedListBucketKey("红果", "全部榜单") != homeFeedListBucketKey("红果", "剧星榜"))
     }
+
+    @Test fun gridHeroPendingOnlyWhileFirstLoadInFlight() {
+        // Boss 2026-12-30 on 1.1.37: final landing is at the true top, but
+        // the page first sat at the wrong place for ~1s and then jumped.
+        // While the first load is in flight (no items yet, not loaded, or
+        // still loading) the hero structure must already be held.
+        assertTrue(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = true, loaded = false, hasErrorState = false))
+        assertTrue(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = false, loaded = false, hasErrorState = false))
+        assertTrue(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = true, loaded = true, hasErrorState = false))
+    }
+
+    @Test fun gridHeroPendingClearsOnLoadedEmptyErrorAndNoHero() {
+        // A completed load that produced no items falls back to the plain
+        // structure instead of holding a hero skeleton forever.
+        assertFalse(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = false, loaded = true, hasErrorState = false))
+        // Error / verify states show their own full-width state, not a hero.
+        assertFalse(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = true, loaded = false, hasErrorState = true))
+        assertFalse(homeGridHeroPending(heroExpected = true, itemCount = 0, loading = false, loaded = false, hasErrorState = true))
+        // Pages without an expected hero (no-hero sources, non-first tabs)
+        // never hold the hero structure.
+        assertFalse(homeGridHeroPending(heroExpected = false, itemCount = 0, loading = true, loaded = false, hasErrorState = false))
+        // Real items have arrived: the hero (or plain grid) replaces the
+        // skeleton in place, pending no longer applies.
+        assertFalse(homeGridHeroPending(heroExpected = true, itemCount = 3, loading = true, loaded = false, hasErrorState = false))
+        assertFalse(homeGridHeroPending(heroExpected = true, itemCount = 9, loading = false, loaded = true, hasErrorState = false))
+    }
+
+    @Test fun heroTopZeroWhenHeroVisibleOrPending() {
+        // 0dp top inset during the skeleton stage matches the warm state,
+        // so warming the hero no longer shifts the page up by headerH.
+        assertTrue(homeHeroTopZero(heroVisible = true, heroPending = false))
+        assertTrue(homeHeroTopZero(heroVisible = false, heroPending = true))
+        assertTrue(homeHeroTopZero(heroVisible = true, heroPending = true))
+        // Neither visible nor pending (cold plain page, failed/empty, or
+        // no-hero source): the header-height spacer stays.
+        assertFalse(homeHeroTopZero(heroVisible = false, heroPending = false))
+    }
 }

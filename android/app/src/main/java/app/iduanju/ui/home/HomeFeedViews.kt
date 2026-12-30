@@ -386,6 +386,12 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
         }
     }
     val heroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
+    // Skeleton stage already holds the final hero structure: collapsing the
+    // topspacer only once warm shifted the whole page up by headerH about a
+    // second after first entry (boss 2026-12-30 flicker on 1.1.37). A failed
+    // or empty board keeps the header-height spacer below the floating bar.
+    val heroPending = boards.firstOrNull()
+        ?.let { BoardCache.items[it.id] == null && BoardCache.failed[it.id] == null } ?: true
     SideEffect { heroReport(heroVisible && topInset == 0.dp) }
     SnapHomeNearTopResidual(list, heroVisible)
     val scope = rememberCoroutineScope()
@@ -400,7 +406,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
             // Always emit the spacer (0dp once the hero is cached) so saved scroll
             // indices keep the same meaning cold vs warm; removing it when content
             // arrived shifted the restored anchor by one item (hero <-> category row).
-            item("topspacer", "topspacer") { Spacer(Modifier.height(if (heroVisible) 0.dp else headerH)) }
+            item("topspacer", "topspacer") { Spacer(Modifier.height(if (homeHeroTopZero(heroVisible, heroPending)) 0.dp else headerH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (subs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (watching.isNotEmpty()) item("watching", "watching") {
@@ -542,6 +548,8 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val edHeaderH = LocalHomeHeaderHeight.current
     val edTopInset = LocalHomeTopInset.current
     val edHeroVisible = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
+    val edHeroPending = boards.firstOrNull()
+        ?.let { BoardCache.items[it.id] == null && BoardCache.failed[it.id] == null } ?: true
     val edHeroReport = LocalHomeHeroVisible.current
     SideEffect { edHeroReport(edHeroVisible && edTopInset == 0.dp) }
     SnapHomeNearTopResidual(list, edHeroVisible)
@@ -555,7 +563,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = rootBottomInset() + 16.dp)) {
             // Always emit the spacer (0dp once warm): see FeedPage — a spacer that
             // disappears on content arrival shifts restored scroll indices by one.
-            item("topspacer", "topspacer") { Spacer(Modifier.height(if (edHeroVisible) 0.dp else edHeaderH)) }
+            item("topspacer", "topspacer") { Spacer(Modifier.height(if (homeHeroTopZero(edHeroVisible, edHeroPending)) 0.dp else edHeaderH)) }
             item("hero", "hero") { FeedHero(boards.firstOrNull(), onOpen) }
             if (tabs.size > 1) item("tabs", "tabs") { subTabs(Modifier.padding(horizontal = metrics.pagePadding).padding(top = 14.dp, bottom = 6.dp)) }
             if (watching.isNotEmpty()) item("watching", "watching") {
@@ -703,6 +711,9 @@ private fun PluginSingleBoardPage(
     val singleTopInset = LocalHomeTopInset.current
     val singleHeaderH = LocalHomeHeaderHeight.current
     val singleHeroVisible = items.size >= HERO_PICKS
+    // Hold the hero structure during the first load (see homeGridHeroPending):
+    // hero skeleton at top with 0dp padding, tabs/continue-watching deferred.
+    val singleHeroPending = homeGridHeroPending(true, items.size, loading, bucket.loaded, error != null)
     val singleHeroReport = LocalHomeHeroVisible.current
     SideEffect { singleHeroReport(singleHeroVisible && singleTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
@@ -717,12 +728,13 @@ private fun PluginSingleBoardPage(
             GridCells.Fixed(cols), state = grid, modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = metrics.pagePadding, end = metrics.pagePadding,
-                top = if (singleHeroVisible) 0.dp else singleHeaderH,
+                top = if (homeHeroTopZero(singleHeroVisible, singleHeroPending)) 0.dp else singleHeaderH,
                 bottom = rootBottomInset() + 16.dp,
             ),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val heroVisible = singleHeroVisible
+            val heroPending = singleHeroPending
             if (heroVisible) item("hero", full, "hero") {
                 if (metrics.tier == SizeTier.Compact) {
                     Box(Modifier.fullBleedWidth(metrics.pagePadding)) {
@@ -731,9 +743,16 @@ private fun PluginSingleBoardPage(
                 } else {
                     PosterHero(board.title, items.take(HERO_PICKS), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
                 }
+            } else if (heroPending) item("hero", full, "hero") {
+                SkeletonBlock(
+                    Modifier.fillMaxWidth().height(
+                        if (metrics.tier == SizeTier.Compact) metrics.heightDp.dp * 0.52f else 248.dp,
+                    ),
+                    22.dp,
+                )
             }
-            if (tabs.size > 1) item("tabs", full, "tabs") { subTabs(Modifier.padding(top = 14.dp, bottom = 8.dp)) }
-            if (watching.isNotEmpty()) item("watching", full, "watching") {
+            if (tabs.size > 1 && !heroPending) item("tabs", full, "tabs") { subTabs(Modifier.padding(top = 14.dp, bottom = 8.dp)) }
+            if (watching.isNotEmpty() && !heroPending) item("watching", full, "watching") {
                 Box(Modifier.padding(vertical = 6.dp)) { ContinueRow(watching, onOpen) }
             }
             val dropCount = if (heroVisible) HERO_PICKS else 0
@@ -747,7 +766,9 @@ private fun PluginSingleBoardPage(
                     error != null -> item("state", full, "state") {
                         ErrorState("加载失败", note = error) { scope.launch { load() } }
                     }
-                    loading || !bucket.loaded -> items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
+                    loading || !bucket.loaded -> {
+                        if (!heroPending) items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
+                    }
                     else -> item("state", full, "state") { EmptyState("该分类暂无内容") }
                 }
             } else item("footer", full, "footer") {
