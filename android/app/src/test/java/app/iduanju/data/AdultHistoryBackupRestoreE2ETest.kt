@@ -398,7 +398,10 @@ class AdultHistoryBackupRestoreE2ETest {
         val lockedContinue = app.library.visibleContinueWatching(adultIds, adultUnlocked = false, adultFolderSourceKeys = adultSourceKeys)
         assertNull(lockedHistory.firstOrNull { it.seriesId == mappedLegacy.seriesId })
         assertNull(lockedContinue.firstOrNull { it.seriesId == mappedLegacy.seriesId })
-        assertNotNull(lockedHistory.firstOrNull { it.seriesId == explicitDifferentFolder.seriesId })
+        // Folder publish now reruns the same repair as startup: this row's SID has a unique
+        // confirmed adult owner, so it is sealed into the adult partition (hidden while locked)
+        // even though its stored folder id pointed elsewhere, matching post-restart behavior.
+        assertNull(lockedHistory.firstOrNull { it.seriesId == explicitDifferentFolder.seriesId })
         assertNotNull(lockedHistory.firstOrNull { it.seriesId == nonMatchingKnownSource.seriesId })
         assertNotNull(lockedHistory.firstOrNull { it.seriesId == unknown.seriesId })
         assertNotNull(lockedHistory.firstOrNull { it.seriesId == missingSid.seriesId })
@@ -422,7 +425,16 @@ class AdultHistoryBackupRestoreE2ETest {
             adultFolderIds = adultIds,
             adultFolderSourceKeys = adultSourceKeys,
         )
-        assertNotNull(app.library.history.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        val adultRowsAfterClear = app.library.historyForFolder(
+            folderId = folder.id,
+            folderAdult = true,
+            adultUnlocked = true,
+            adultFolderIds = adultIds,
+            adultFolderSourceKeys = adultSourceKeys,
+            folderSourceKeys = folder.sourceKeys.toSet(),
+        )
+        assertNotNull(adultRowsAfterClear.firstOrNull { it.seriesId == mappedLegacy.seriesId })
+        assertNotNull(adultRowsAfterClear.firstOrNull { it.seriesId == explicitDifferentFolder.seriesId })
         assertNull(app.library.watchHistoryMeta().deleted[mappedLegacy.seriesId])
         assertNotNull(app.library.watchHistoryMeta().deleted[unknown.seriesId])
     }
