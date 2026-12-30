@@ -421,6 +421,8 @@ internal class HomeEntryEpochTracker(initialTokens: Collection<String>) {
 
     fun epochFor(token: String): Int = epochs[token] ?: 0
 
+    fun snapshot(): Map<String, Int> = epochs.toMap()
+
     fun onTokensChanged(tokens: Collection<String>): List<Pair<String, Int>> {
         val now = tokens.toSet()
         val changed = mutableListOf<Pair<String, Int>>()
@@ -449,6 +451,26 @@ internal fun homeGridRestoreIndex(
 ): Pair<Int, Int> =
     if (bucketEpoch != currentEpoch) 0 to 0
     else homeNormalizedRestoreIndex(firstIndex, firstOffset, -1)
+
+/**
+ * List-page analogue of [homeGridRestoreIndex] (FeedPage / PluginEditorialPage):
+ * a bucket written under another epoch — the group was hidden/shown since, or
+ * this is its first showing — restores to the very top; the current epoch
+ * keeps the remembered position with the usual near-top normalization
+ * ([secondItemMaxOffsetPx] px, 48dp in composition). Without the epoch check
+ * the list saver restored the pre-hide deep position verbatim, so a group
+ * shown again landed at its category row instead of the top (boss
+ * 2026-12-30 10:45, 1.1.30 real device).
+ */
+internal fun homeListRestoreIndex(
+    bucketEpoch: Int,
+    currentEpoch: Int,
+    firstIndex: Int,
+    firstOffset: Int,
+    secondItemMaxOffsetPx: Int,
+): Pair<Int, Int> =
+    if (bucketEpoch != currentEpoch) 0 to 0
+    else homeNormalizedRestoreIndex(firstIndex, firstOffset, secondItemMaxOffsetPx)
 
 /**
  * Index whose plugin name the top bar may show after a swipe settles.

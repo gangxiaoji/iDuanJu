@@ -298,6 +298,18 @@ internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> 
 /** Scroll epoch of the current pager entry; see HomeEntryEpochTracker. */
 internal val LocalHomeEntryEpoch = staticCompositionLocalOf { 0 }
 
+/** List-page scroll buckets scoped to one HomeScreen instance (see
+ *  HomeFeedListBuckets): a process-wide cache leaked positions across
+ *  HomeScreen instances — a fresh epoch counter restarting at 0 matched a
+ *  stale bucket epoch and landed deep. */
+internal class HomeFeedListBuckets {
+    class Bucket(var firstIndex: Int = 0, var firstOffset: Int = 0, var epoch: Int = -1)
+    private val buckets = java.util.concurrent.ConcurrentHashMap<String, Bucket>()
+    fun bucket(key: String): Bucket = buckets.computeIfAbsent(key) { Bucket() }
+}
+
+internal val LocalHomeFeedListBuckets = staticCompositionLocalOf<HomeFeedListBuckets?> { null }
+
 /** True while the header sits over a poster: channel tabs switch to light foreground. */
 internal val LocalHomeHeaderLight = staticCompositionLocalOf { false }
 
@@ -365,10 +377,17 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     // gets a fresh epoch so its first entry lands at the very top instead of
     // a transient mid-page position; continuously visible groups keep theirs.
     val entryEpochTracker = remember { HomeEntryEpochTracker(pagerEntries.map { it.token }) }
-    val entryEpochs = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(pagerEntries) {
-        entryEpochTracker.onTokensChanged(pagerEntries.map { it.token })
-            .forEach { (token, epoch) -> entryEpochs[token] = epoch }
+    val listBuckets = remember { HomeFeedListBuckets() }
+    // Assigned synchronously in composition, not in a LaunchedEffect: the
+    // effect ran after the first frame, so a just-shown group's page first
+    // composed under epoch 0 and restored its pre-hide saved scroll; the
+    // fresh epoch arriving a frame later could not undo that restore on
+    // list pages. Computing here (remember keyed by the token list) gives
+    // every page its epoch on its very first composition.
+    val entryTokensNow = pagerEntries.map { it.token }
+    val entryEpochs: Map<String, Int> = remember(entryTokensNow) {
+        entryEpochTracker.onTokensChanged(entryTokensNow)
+        entryEpochTracker.snapshot()
     }
     val startEntry = remember {
         val lastKey = settings.lastHomePageKey
@@ -606,6 +625,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
                 CompositionLocalProvider(
                     LocalHomeEntryEpoch provides (entryEpochs[entry.token] ?: 0),
+                    LocalHomeFeedListBuckets provides listBuckets,
                     LocalFeedScrolled provides report,
                     LocalHomeTopInset provides effectiveTopInset,
                     LocalHomeHeaderHeight provides headerHeightDp,
