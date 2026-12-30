@@ -289,6 +289,8 @@ internal fun SnapHomeFreshEpochToTop(
     firstVisible: () -> Pair<Int, Int>,
     heroVisible: Boolean? = null,
     active: Boolean = true,
+    contentReady: Boolean = true,
+    resetKey: Any? = null,
     scrollTop: suspend () -> Unit,
 ) {
     // Exactly one snap decision per fresh entry composition: the first
@@ -297,10 +299,18 @@ internal fun SnapHomeFreshEpochToTop(
     // since scrolled back to the top (screenshot-verified: hero flips can
     // land after a deliberate scroll). A launch cancelled before deciding
     // (page disposed mid-swipe) leaves this false for the next composition.
-    var snapDecided by remember(entryEpoch, freshEpochEntry) { mutableStateOf(false) }
-    LaunchedEffect(entryEpoch, freshEpochEntry, heroVisible, active) {
+    var snapDecided by remember(entryEpoch, freshEpochEntry, resetKey) { mutableStateOf(false) }
+    LaunchedEffect(entryEpoch, freshEpochEntry, heroVisible, active, contentReady, resetKey) {
         if (!freshEpochEntry || !active || snapDecided) return@LaunchedEffect
-        snapshotFlow { totalItems() }.first { it > 0 }
+        // Grids pass contentReady=false while only skeleton rows are laid out:
+        // deciding then would consume the one shot at (0,0), after which the
+        // hero/chips rows inserted on data arrival re-anchor the lazy grid by
+        // item key and strand the fresh page on the category/continue row
+        // (boss 2026-12-30 plugin screenshots). Wait for real items, decide
+        // exactly once on the settled structure, and let [resetKey] (grid
+        // category / board / bucket) re-arm the shot for a different list
+        // shown by the same composition.
+        snapshotFlow { totalItems() > 0 && contentReady }.first { it }
         snapDecided = true
         val (firstIndex, firstOffset) = firstVisible()
         if (!homeFreshSnapNeedsScroll(freshEpochEntry, heroVisible, totalItems(), firstIndex, firstOffset)) return@LaunchedEffect
@@ -338,7 +348,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
         }
     }
     val feedHeroVisibleNow = !boards.firstOrNull()?.let { BoardCache.items[it.id] }.isNullOrEmpty()
-    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }, feedHeroVisibleNow, entryActive) { list.scrollToItem(0, 0) }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }, feedHeroVisibleNow, entryActive, resetKey = listBucketKey) { list.scrollToItem(0, 0) }
     ReportScrolled(list)
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
@@ -474,7 +484,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
     }
     val edHeroVisibleNow = (active as? PluginSubTab.Group)?.boards?.firstOrNull()?.let { !BoardCache.items[it.id].isNullOrEmpty() }
-    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }, edHeroVisibleNow, entryActive) { list.scrollToItem(0, 0) }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }, edHeroVisibleNow, entryActive, resetKey = listBucketKey) { list.scrollToItem(0, 0) }
     ReportScrolled(list)
 
     val subTabsRowState = rememberLazyListState()
@@ -612,7 +622,7 @@ private fun PluginSingleBoardPage(
             }
         }
     }
-    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }, null, entryActive) { grid.scrollToItem(0, 0) }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }, null, entryActive, contentReady = items.isNotEmpty(), resetKey = boardId) { grid.scrollToItem(0, 0) }
     val library = IdjApp.instance.library
     val adultUnlocked = HomeAdultAccess.state.unlocked
     val homeFolders = IdjApp.instance.settings.homeFolders
