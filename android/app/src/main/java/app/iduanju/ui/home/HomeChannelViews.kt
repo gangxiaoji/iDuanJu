@@ -2131,6 +2131,17 @@ internal fun HomeSourceSelectorSheetContent(
     // scroll state (screenshot tests), keeps the top.
     val density = LocalDensity.current
     var activeRowOffsetPx by remember(selectedToken, activeKey) { mutableStateOf<Int?>(null) }
+    // Window-top Y of the sheet content column and of the active member
+    // row; their difference is the row's offset inside the scroll content,
+    // stable across sheet entrance and scrolling.
+    val selectorPos = remember { floatArrayOf(Float.NaN, Float.NaN) }
+    fun recordSelectorPos(index: Int, y: Float) {
+        selectorPos[index] = y
+        if (!selectorPos[0].isNaN() && !selectorPos[1].isNaN()) {
+            val off = (selectorPos[1] - selectorPos[0]).roundToInt()
+            if (activeRowOffsetPx != off) activeRowOffsetPx = off
+        }
+    }
     var positionedFor by remember { mutableStateOf<String?>(null) }
     val positionKey = selectedToken + "|" + activeKey
     LaunchedEffect(positionKey, activeRowOffsetPx, scrollState) {
@@ -2140,7 +2151,11 @@ internal fun HomeSourceSelectorSheetContent(
         positionedFor = positionKey
         st.scrollTo(homeSelectorScrollTarget(offset, with(density) { 104.dp.toPx().roundToInt() }))
     }
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp)
+            .onGloballyPositioned { recordSelectorPos(0, it.positionInWindow().y) },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         LazyRow(
             state = chipRowState,
             modifier = Modifier.fillMaxWidth().testTag("home.selectorGroups"),
@@ -2210,8 +2225,7 @@ internal fun HomeSourceSelectorSheetContent(
                                 .then(
                                     if (on) {
                                         Modifier.onGloballyPositioned { coords ->
-                                            val y = coords.positionInParent().y.roundToInt()
-                                            if (activeRowOffsetPx != y) activeRowOffsetPx = y
+                                            recordSelectorPos(1, coords.positionInWindow().y)
                                         }
                                     } else {
                                         Modifier
