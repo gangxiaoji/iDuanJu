@@ -111,6 +111,16 @@ internal fun persistPlaybackProgress(
 internal object AutoplayIntent {
     fun shouldPlayOnResume(intent: Boolean, mediaReady: Boolean, inForeground: Boolean): Boolean =
         intent && mediaReady && inForeground
+
+    /**
+     * Whether a freshly prepared episode starts playing immediately. With
+     * background play enabled the screen being covered must not strand the
+     * next episode prepared-but-paused: auto-advance is the whole point of
+     * listening with the screen off. Without background play each load waits
+     * for the foreground resume path (shouldPlayOnResume).
+     */
+    fun shouldPlayNow(inForeground: Boolean, backgroundPlay: Boolean): Boolean =
+        inForeground || backgroundPlay
 }
 
 /**
@@ -889,7 +899,7 @@ class PlayerSession internal constructor(
         // A cached stream can resolve before the screen is RESUMED; keep the intent so
         // syncPlayingState can start playback once the screen is in the foreground.
         autoplayIntent = true
-        if (inForeground()) player.play() else player.playWhenReady = false
+        if (AutoplayIntent.shouldPlayNow(inForeground(), PlayerPrefs.getBackgroundPlay(ctx))) player.play() else player.playWhenReady = false
         watchFirstFrame()
         prefetch(ep)
         if (channelList) recordProgress(force = true)
