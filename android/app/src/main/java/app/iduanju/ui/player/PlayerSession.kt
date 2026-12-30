@@ -574,8 +574,22 @@ class PlayerSession internal constructor(
             catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 android.util.Log.w("IDJ", "Player detail load failed", e)
-                status = ""; canSwitchSource = false
-                error = (e as? app.iduanju.core.util.ProviderException)?.message?.takeIf { it.isNotBlank() } ?: "无法加载节目详情"
+                // Offline cold start (e.g. from Download Management after a restart, when
+                // no detail is cached): the detail fetch failed, but a completed download
+                // of this series may still sit on disk. Play from that instead of
+                // surfacing the plugin/network error over a playable local file.
+                val local = if (!tvPlayback) runCatching { VideoDownloads.completedDetailFor(ctx, seriesId) }.getOrNull() else null
+                if (local != null && local.episodes.isNotEmpty()) {
+                    detail = local
+                    chooseStartLine(local)
+                    val at = episodes.indexOfFirst { it.ep == startEp }.takeIf { it >= 0 }
+                        ?: lib.progressForHomeFolder(seriesId, homeFolderOrigin)?.episodeIndex?.takeIf { it in episodes.indices }
+                        ?: 0
+                    moveTo(at)
+                } else {
+                    status = ""; canSwitchSource = false
+                    error = (e as? app.iduanju.core.util.ProviderException)?.message?.takeIf { it.isNotBlank() } ?: "无法加载节目详情"
+                }
             }
         }
     }

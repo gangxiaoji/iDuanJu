@@ -312,4 +312,67 @@ class OfflineDownloadPlaybackTest {
         } finally { srv.shutdown(); dir.deleteRecursively() }
     }
 
+
+    @Test fun completedDetailBuildsFromPlayableTasksOnlySortedAndDeduped() {
+        val sid = "coldstart-sid"
+        val ep2 = task("t2", sid, "vid-2", 2, "hls").copy(cover = "file:///data/cover2.jpg", page = "pg2", media = "md2")
+        val ep1 = task("t1", sid, "vid-1", 1, "hls")
+        val ep1again = task("t1b", sid, "vid-1b", 1, "dash")
+        val downloading = task("t3", sid, "vid-3", 3, "hls", state = VideoDownloadState.DOWNLOADING)
+        val otherSeries = task("t4", "other-sid", "vid-9", 9, "hls")
+        val missing = task("t5", sid, "vid-5", 5, "mp4Clear")
+        val detail = VideoDownloads.buildCompletedDetail(
+            sid, listOf(ep2, ep1, ep1again, downloading, otherSeries, missing),
+        ) { it.id != "t5" }
+        assertNotNull(detail)
+        detail!!
+        assertEquals(sid, detail.seriesId)
+        assertEquals("测试剧", detail.title)
+        assertEquals("file:///data/cover2.jpg", detail.cover)
+        assertEquals(2, detail.totalEps)
+        assertEquals(listOf(1, 2), detail.episodes.map { it.ep })
+        assertEquals("vid-1", detail.episodes[0].vid)
+        assertEquals("vid-2", detail.episodes[1].vid)
+        assertEquals("pg2", detail.episodes[1].page)
+        assertEquals("md2", detail.episodes[1].media)
+    }
+
+    @Test fun completedDetailNullWhenNothingPlayable() {
+        val sid = "coldstart-empty"
+        val done = task("x1", sid, "vid-x", 1, "hls")
+        assertNull(VideoDownloads.buildCompletedDetail(sid, listOf(done)) { false })
+        assertNull(VideoDownloads.buildCompletedDetail(sid, emptyList()) { true })
+        assertNull(VideoDownloads.buildCompletedDetail("nope", listOf(done)) { true })
+    }
+
+    @Test fun persistCoverDownloadsBytesAndReturnsFileUri() {
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path.orEmpty().startsWith("/cover")) MockResponse().setResponseCode(200).setBody("jpeg-bytes")
+                else MockResponse().setResponseCode(404)
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "v.mp4.cover.jpg")
+            val uri = runBlocking { VideoDownloads.persistCoverTo(engineClient(), srv.url("/cover.jpg").toString(), emptyMap(), out) }
+            assertEquals("file://" + out.absolutePath, uri)
+            assertEquals("jpeg-bytes", out.readText())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
+
+    @Test fun persistCoverKeepsRemoteWhenFetchFailsOrNothingRemote() {
+        val srv = engineServer(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setResponseCode(404)
+        })
+        val dir = tempDir()
+        try {
+            val out = File(dir, "v.mp4.cover.jpg")
+            val client = engineClient()
+            assertNull(runBlocking { VideoDownloads.persistCoverTo(client, srv.url("/cover.jpg").toString(), emptyMap(), out) })
+            assertFalse(out.exists())
+            assertNull(runBlocking { VideoDownloads.persistCoverTo(client, "", emptyMap(), out) })
+            assertNull(runBlocking { VideoDownloads.persistCoverTo(client, "file:///data/x.jpg", emptyMap(), out) })
+            assertFalse(out.exists())
+        } finally { srv.shutdown(); dir.deleteRecursively() }
+    }
 }

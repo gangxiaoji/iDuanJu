@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.iduanju.core.hongguo.HGEpisode
+import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.core.hongguo.HGStream
 import app.iduanju.core.hongguo.HGStreamKind
 import app.iduanju.core.hongguo.HGDashInfo
@@ -186,6 +187,7 @@ object VideoDownloads {
     }
 
     private fun deleteFiles(ctx: Context, task: VideoDownloadTask) {
+        File(downloadsDir(ctx), task.relPath + ".cover.jpg").delete()
         val f = File(downloadsDir(ctx), task.relPath)
         if (f.isDirectory) f.deleteRecursively() else {
             f.delete()
@@ -245,6 +247,64 @@ object VideoDownloads {
         val playable = playableFor(task, File(downloadsDir(ctx), task.relPath)) ?: return null
         EpisodeCache.registerLocalDownload(task.vid, playable)
         return playable
+    }
+
+    /** Minimal offline detail synthesized from completed downloads of one series, for a
+     *  cold start whose online detail fetch failed (no cached detail after restart):
+     *  title/cover from the tasks, episode list from the tasks whose files still exist.
+     *  Included tasks are registered in EpisodeCache so the player's local hit plays
+     *  them with no network. Null when nothing playable is downloaded. */
+    fun completedDetailFor(ctx: Context, sid: String): HGSeriesDetail? {
+        VideoDownloadStore.init(ctx)
+        val dir = downloadsDir(ctx)
+        val tasks = VideoDownloadStore.snapshot()
+        val detail = buildCompletedDetail(sid, tasks) { playableFor(it, File(dir, it.relPath)) != null } ?: return null
+        tasks.filter { it.sid == sid && it.state == VideoDownloadState.COMPLETED }
+            .forEach { registerCompletedTask(ctx, it) }
+        return detail
+    }
+
+    internal fun buildCompletedDetail(
+        sid: String,
+        tasks: List<VideoDownloadTask>,
+        playable: (VideoDownloadTask) -> Boolean,
+    ): HGSeriesDetail? {
+        val done = tasks.filter { it.sid == sid && it.state == VideoDownloadState.COMPLETED && playable(it) }
+        if (done.isEmpty()) return null
+        val byEp = done.groupBy { it.ep }.mapValues { (_, group) -> group.first() }
+        val episodes = byEp.keys.sorted().map { ep ->
+            val t = byEp.getValue(ep)
+            HGEpisode(t.ep, t.vid, 0, t.epTitle, t.page, t.media)
+        }
+        val first = done.firstOrNull { it.title.isNotBlank() } ?: done.first()
+        return HGSeriesDetail(
+            seriesId = sid,
+            title = first.title.ifBlank { sid },
+            cover = done.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty(),
+            totalEps = episodes.maxOf { it.ep },
+            episodes = episodes,
+        )
+    }
+
+    /** Best-effort cover persistence at completion: downloads the cover bytes next to the
+     *  media file and returns a file:// uri for the task cover, or null (keep the remote
+     *  url) when there is nothing remote to save or the fetch fails. */
+    internal suspend fun persistCoverTo(
+        client: OkHttpClient,
+        cover: String,
+        headers: Map<String, String>,
+        outFile: File,
+    ): String? {
+        val url = cover.trim()
+        if (url.isEmpty() || url.startsWith("file:") || !(url.startsWith("http://") || url.startsWith("https://"))) return null
+        return try {
+            val n = downloadBytesToFile(client, url, headers, outFile)
+            if (n > 0 && outFile.isFile && outFile.length() > 0) "file://" + outFile.absolutePath else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Current simultaneous-episode cap from settings (default 5 before/without a saved value). */
@@ -324,9 +384,14 @@ object VideoDownloads {
                 File(root, "video.mp4").length() + File(root, "audio.m4a").length()
             } else 0L
             if (cur.kind == HGStreamKind.dash.name && dashBytes == 0L) throw IOException("下载文件为空")
+            val localCover = persistCoverTo(
+                PlayerHttp.client(false, cur.cover), cur.cover, picked.headers,
+                File(downloadsDir(ctx), cur.relPath + ".cover.jpg"),
+            )
             val done = VideoDownloadStore.update(cur.id) {
                 it.copy(
                     state = VideoDownloadState.COMPLETED, error = "",
+                    cover = localCover ?: it.cover,
                     downloaded = when (it.kind) {
                         HGStreamKind.hls.name -> it.downloaded
                         HGStreamKind.dash.name -> dashBytes
