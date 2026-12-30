@@ -1235,8 +1235,9 @@ private fun TabletContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPla
                 .pressLongClick(0.98f, label = p.title, longLabel = "删除观看记录", onLongClick = { menu = true }) { onOpen(p.seriesId) },
         ) {
             val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+            val coverContext = LocalContext.current
             val localCover = remember(p.seriesId, coverTick) {
-                VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+                VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
             }
             val cover = localCover
                 ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }
@@ -1289,8 +1290,9 @@ private fun ContinueCard(p: WatchProgress, onOpen: (String) -> Unit, onPlay: (Wa
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(52.dp, 69.dp).clip(RoundedCornerShape(8.dp)).background(c.glass)) {
                 val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+                val coverContext = LocalContext.current
                 val localCover = remember(p.seriesId, coverTick) {
-                    VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+                    VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
                 }
                 val cover = localCover
                     ?: p.cover.ifBlank { app.iduanju.data.Catalog.peekCover(p.seriesId) }

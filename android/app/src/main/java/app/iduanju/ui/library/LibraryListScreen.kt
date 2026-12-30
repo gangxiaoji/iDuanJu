@@ -346,8 +346,9 @@ private fun HistoryRow(p: WatchProgress, onOpen: (String) -> Unit, onRemove: (Wa
     val c = IdjThemeColors
     var menu by remember { mutableStateOf(false) }
     val coverTick by VideoDownloads.localCoverVersion.collectAsState()
+    val coverContext = LocalContext.current
     val localCover = remember(p.seriesId, coverTick) {
-        VideoDownloads.localCoverForSeries(LocalContext.current, p.seriesId)
+        VideoDownloads.localCoverForSeries(coverContext, p.seriesId)
     }
     val cover = localCover
         ?: p.cover.ifBlank { Catalog.peekCover(p.seriesId) }

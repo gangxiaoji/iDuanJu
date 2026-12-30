@@ -400,9 +400,12 @@ object VideoDownloads {
                             adultHomeFolderSourceKeys(ia.settings.homeFolders),
                         )
                     }.getOrDefault(emptyList())
-                    val candidates = historyCoversNeedingPersist(rows.map { it.seriesId to it.cover }) { sid ->
-                        val f = seriesCoverFile(appCtx, sid); f.isFile && f.length() > 0
-                    }
+                    val candidates = historyCoversNeedingPersist(
+                        rows.map { it.seriesId to it.cover },
+                        hasLocal = { sid ->
+                            val f = seriesCoverFile(appCtx, sid); f.isFile && f.length() > 0
+                        },
+                    )
                     for ((sid, cover) in candidates) {
                         val local = persistSeriesCover(appCtx, sid, cover)
                         if (local != null) _localCoverVersion.value += 1
