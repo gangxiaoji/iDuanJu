@@ -337,6 +337,24 @@ class OfflineDownloadPlaybackTest {
         assertEquals("md2", detail.episodes[1].media)
     }
 
+    @Test fun completedDetailPrefersLocalFileCoverOverRemoteUrl() {
+        // Pre-1.1.26 tasks store only the remote cover url; once the local
+        // .cover.jpg exists (backfill), the offline detail must use the file.
+        val sid = "coldstart-cover"
+        val ep1 = task("c1", sid, "vid-c1", 1, "hls").copy(cover = "https://img.example/1.jpg")
+        val ep2 = task("c2", sid, "vid-c2", 2, "hls").copy(cover = "https://img.example/2.jpg")
+        val detail = VideoDownloads.buildCompletedDetail(
+            sid, listOf(ep2, ep1),
+            playable = { true },
+            coverOf = { if (it.id == "c1") "file:///data/dl/vid-c1.cover.jpg" else it.cover },
+        )
+        assertNotNull(detail)
+        assertEquals("file:///data/dl/vid-c1.cover.jpg", detail!!.cover)
+        // Default resolver keeps the stored remote cover (no local file yet).
+        val remote = VideoDownloads.buildCompletedDetail(sid, listOf(ep2, ep1), playable = { true })
+        assertEquals("https://img.example/2.jpg", remote!!.cover)
+    }
+
     @Test fun completedDetailNullWhenNothingPlayable() {
         val sid = "coldstart-empty"
         val done = task("x1", sid, "vid-x", 1, "hls")

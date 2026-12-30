@@ -204,6 +204,21 @@ class DownloadGroupingTest {
         assertEquals(listOf("b2", "b1"), tasksForSeriesKey(tasks, group.key).map { it.id })
     }
 
+    @Test fun groupCoverPrefersResolvedLocalFileCover() {
+        // Newest task still carries the remote cover; an older episode already
+        // has its .cover.jpg backfilled locally — the row must show the file.
+        val tasks = listOf(
+            task("lc2", "lc", "v2", 2, VideoDownloadState.COMPLETED, title = "本地封面剧", cover = "https://img.example/new.jpg", updatedAt = 99),
+            task("lc1", "lc", "v1", 1, VideoDownloadState.COMPLETED, title = "本地封面剧", cover = "https://img.example/old.jpg", updatedAt = 1),
+        )
+        val group = groupDownloadTasks(tasks) { t ->
+            if (t.id == "lc1") "file:///data/dl/old.cover.jpg" else t.cover
+        }.single()
+        assertEquals("file:///data/dl/old.cover.jpg", group.cover)
+        // Without a local file resolver the newest non-blank remote cover wins.
+        assertEquals("https://img.example/new.jpg", groupDownloadTasks(tasks).single().cover)
+    }
+
     @Test fun pickerExistingStatesMapDownloadingCompletedAndFailed() {
         // Boss 00:10 shape: eps 1-3 already downloading must map by index so
         // the sheet can lock them; FAILED maps too but stays unlocked.

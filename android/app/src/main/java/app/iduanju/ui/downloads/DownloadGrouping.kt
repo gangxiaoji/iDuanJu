@@ -137,7 +137,10 @@ data class DownloadSeriesGroup(
  * a mixed row (some episodes done, some still downloading) stays one row in
  * the front section, and different vid/season sids of the same drama merge.
  */
-fun groupDownloadTasks(tasks: List<VideoDownloadTask>): List<DownloadSeriesGroup> {
+fun groupDownloadTasks(
+    tasks: List<VideoDownloadTask>,
+    coverOf: (VideoDownloadTask) -> String = { it.cover },
+): List<DownloadSeriesGroup> {
     val effectiveTitles = effectiveTitlesBySid(tasks)
     val bySeries = tasks.groupBy { taskSeriesKey(it, effectiveTitles) }
     val groups = bySeries.map { (key, list) ->
@@ -153,7 +156,8 @@ fun groupDownloadTasks(tasks: List<VideoDownloadTask>): List<DownloadSeriesGroup
             key = key,
             sid = newestFirst.firstOrNull()?.sid.orEmpty(),
             title = newestFirst.firstOrNull { it.title.isNotBlank() }?.title.orEmpty(),
-            cover = newestFirst.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty(),
+            cover = newestFirst.map { coverOf(it) }.firstOrNull { it.startsWith("file://") }
+                ?: newestFirst.firstOrNull { coverOf(it).isNotBlank() }?.let { coverOf(it) }.orEmpty(),
             tasks = ordered,
         )
     }
