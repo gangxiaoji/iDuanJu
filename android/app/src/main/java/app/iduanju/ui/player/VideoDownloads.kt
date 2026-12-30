@@ -320,8 +320,8 @@ object VideoDownloads {
     internal fun buildCompletedDetail(
         sid: String,
         tasks: List<VideoDownloadTask>,
-        playable: (VideoDownloadTask) -> Boolean,
         coverOf: (VideoDownloadTask) -> String = { it.cover },
+        playable: (VideoDownloadTask) -> Boolean,
     ): HGSeriesDetail? {
         val done = tasks.filter { it.sid == sid && it.state == VideoDownloadState.COMPLETED && playable(it) }
         if (done.isEmpty()) return null
