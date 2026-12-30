@@ -3,6 +3,8 @@
 package app.iduanju.ui.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 /** The exact persistence path used by PlayerSession.recordProgress and integration tests. */
@@ -608,6 +611,39 @@ class PlayerSession internal constructor(
 
     // ── detail ──────────────────────────────────────────────────────────────────────────────────────────
 
+    /** Completed-download detail whose episode list contains the starting episode,
+     *  or null when this playback must go online first (TV/live, or nothing downloaded). */
+    private fun localDetailIfStartPlayable(): HGSeriesDetail? {
+        if (tvPlayback || livePlugin) return null
+        val local = runCatching { VideoDownloads.completedDetailFor(ctx, seriesId) }.getOrNull() ?: return null
+        return local.takeIf { d -> d.episodes.any { it.ep == startEp } }
+    }
+
+    private fun applyLocalCompletedDetail(local: HGSeriesDetail): Boolean {
+        if (local.episodes.isEmpty()) return false
+        detail = local
+        chooseStartLine(local)
+        val at = episodes.indexOfFirst { it.ep == startEp }.takeIf { it >= 0 }
+            ?: lib.progressForHomeFolder(seriesId, homeFolderOrigin)?.episodeIndex?.takeIf { it in episodes.indices }
+            ?: 0
+        moveTo(at)
+        return true
+    }
+
+    /** True only when the device reports an internet-capable, validated network;
+     *  unknown/exceptional states keep the online-first path. */
+    private fun hasValidatedInternet(): Boolean {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return true
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun loadDetail() {
         error = null; status = "加载中…"
         loadJob?.cancel()
@@ -621,7 +657,23 @@ class PlayerSession internal constructor(
             }
             try {
                 // 播完连刷推荐 may have warmed this drama's detail while the previous one was on its last episodes.
-                val d = PlayerNextDrama.takeDetail(seriesId) ?: app.iduanju.data.Catalog.load(seriesId)
+                val warmed = PlayerNextDrama.takeDetail(seriesId)
+                // Offline cold start from a completed download: go straight to the local
+                // detail instead of first waiting for the online detail fetch to time out
+                // (the "加载中…" spin while the file was already on disk). When online but
+                // the starting episode is downloaded, cap that wait: a dead node/plugin
+                // must not spin until its own timeout before the local fallback may play.
+                // Manual forced source/resolve still bypasses the download hit in load().
+                val localStart = if (warmed == null) localDetailIfStartPlayable() else null
+                if (localStart != null && !hasValidatedInternet() && applyLocalCompletedDetail(localStart)) {
+                    return@launch
+                }
+                val d = warmed ?: if (localStart != null) {
+                    val online = withTimeoutOrNull(LOCAL_DETAIL_RACE_TIMEOUT_MS) { app.iduanju.data.Catalog.load(seriesId) }
+                    if (online != null) online
+                    else if (applyLocalCompletedDetail(localStart)) return@launch
+                    else app.iduanju.data.Catalog.load(seriesId)
+                } else app.iduanju.data.Catalog.load(seriesId)
                 if (d.episodes.isEmpty() && (!tvPlayback || d.lines.none { it.episodes.isNotEmpty() })) throw IllegalStateException("empty")
                 detail = d
                 chooseStartLine(d)
@@ -648,13 +700,8 @@ class PlayerSession internal constructor(
                 // of this series may still sit on disk. Play from that instead of
                 // surfacing the plugin/network error over a playable local file.
                 val local = if (!tvPlayback) runCatching { VideoDownloads.completedDetailFor(ctx, seriesId) }.getOrNull() else null
-                if (local != null && local.episodes.isNotEmpty()) {
-                    detail = local
-                    chooseStartLine(local)
-                    val at = episodes.indexOfFirst { it.ep == startEp }.takeIf { it >= 0 }
-                        ?: lib.progressForHomeFolder(seriesId, homeFolderOrigin)?.episodeIndex?.takeIf { it in episodes.indices }
-                        ?: 0
-                    moveTo(at)
+                if (local != null && applyLocalCompletedDetail(local)) {
+                    // local detail applied
                 } else {
                     status = ""; canSwitchSource = false
                     error = (e as? app.iduanju.core.util.ProviderException)?.message?.takeIf { it.isNotBlank() } ?: "无法加载节目详情"
@@ -1679,5 +1726,7 @@ class PlayerSession internal constructor(
         const val LIVE_FIRST_FRAME_MS = 6_000L
         const val LAST_CHANCE_MS = 17_000L
         const val MAX_AUTO_SWITCHES = 3
+        /** Cap on waiting for the online detail when the starting episode is already downloaded. */
+        const val LOCAL_DETAIL_RACE_TIMEOUT_MS = 4_000L
     }
 }

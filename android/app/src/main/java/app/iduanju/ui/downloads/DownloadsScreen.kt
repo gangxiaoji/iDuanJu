@@ -318,14 +318,17 @@ fun DownloadsScreen(
     val c = IdjThemeColors
     val ia = IdjApp.instance
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) { VideoDownloadStore.init(ctx) }
+    LaunchedEffect(Unit) {
+        VideoDownloadStore.init(ctx)
+        VideoDownloads.backfillCompletedCovers(ctx)
+    }
     val tasks by VideoDownloadStore.tasks.collectAsState()
     val adultUnlocked = ia.cms.adultUnlocked
     val adultFolderIds = remember(ia.settings.homeFolders) {
         ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
     }
     val visible = visibleDownloadTasks(tasks, adultUnlocked, adultFolderIds)
-    val groups = groupDownloadTasks(visible)
+    val groups = groupDownloadTasks(visible) { VideoDownloads.effectiveCover(ctx, it) }
     // Watched-episode labels (next-version Telegram feedback): mapped from the
     // same adult-filtered history the shelves use, computed during composition
     // so it stays reactive to the snapshot history list. A locked adult drama

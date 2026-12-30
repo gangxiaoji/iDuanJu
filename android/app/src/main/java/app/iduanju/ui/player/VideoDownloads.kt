@@ -48,6 +48,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -69,6 +70,7 @@ object VideoDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val cencFiles = ConcurrentHashMap<String, CencFile>()
+    private val coverBackfillStarted = AtomicBoolean(false)
 
     fun downloadsDir(ctx: Context): File = File(ctx.filesDir, "downloads").apply { mkdirs() }
 
@@ -213,6 +215,57 @@ object VideoDownloads {
         VideoDownloadStore.init(ctx)
         VideoDownloadStore.snapshot().filter { it.state == VideoDownloadState.COMPLETED }
             .forEach { registerCompletedTask(ctx, it) }
+        backfillCompletedCovers(ctx)
+    }
+
+    /** Local cover file kept beside the media file (relPath + ".cover.jpg"). */
+    fun coverFileFor(ctx: Context, task: VideoDownloadTask): File =
+        File(downloadsDir(ctx), task.relPath + ".cover.jpg")
+
+    /** Cover to display for a task: the local file when it exists on disk, even if
+     *  the stored field still holds the remote url (tasks finished before cover
+     *  persistence landed, or a backfill that wrote the file before updating). */
+    fun effectiveCover(ctx: Context, task: VideoDownloadTask): String {
+        val f = coverFileFor(ctx, task)
+        return if (f.isFile && f.length() > 0) "file://" + f.absolutePath else task.cover
+    }
+
+    /** One-shot best-effort backfill for completed tasks downloaded before cover
+     *  persistence (1.1.26): point http covers whose local file already exists at
+     *  the file directly, and fetch the missing ones when online. Never blocks
+     *  whoever called it; failures keep the remote url. */
+    fun backfillCompletedCovers(ctx: Context) {
+        if (!coverBackfillStarted.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        scope.launch {
+            try {
+                VideoDownloadStore.init(appCtx)
+                // Local file already on disk: just repoint the stored cover, no network.
+                VideoDownloadStore.snapshot()
+                    .filter { it.state == VideoDownloadState.COMPLETED }
+                    .forEach { t ->
+                        val f = coverFileFor(appCtx, t)
+                        if (f.isFile && f.length() > 0 && !t.cover.startsWith("file:")) {
+                            VideoDownloadStore.update(t.id) { it.copy(cover = "file://" + f.absolutePath) }
+                        }
+                    }
+                // Remote cover, no local file yet: fetch it (best-effort, sequential).
+                VideoDownloadStore.snapshot()
+                    .filter { it.state == VideoDownloadState.COMPLETED && (it.cover.startsWith("http://") || it.cover.startsWith("https://")) }
+                    .forEach { t ->
+                        val f = coverFileFor(appCtx, t)
+                        if (f.isFile && f.length() > 0) return@forEach
+                        val local = persistCoverTo(
+                            PlayerHttp.client(false, t.cover), t.cover, emptyMap(), f,
+                        )
+                        if (local != null) {
+                            VideoDownloadStore.update(t.id) { it.copy(cover = local) }
+                        }
+                    }
+            } catch (_: Exception) {
+                // Backfill is best-effort only; offline keeps showing the remote url attempt.
+            }
+        }
     }
 
     internal fun playableFor(task: VideoDownloadTask, root: File): Playable? = when (task.kind) {
@@ -258,7 +311,7 @@ object VideoDownloads {
         VideoDownloadStore.init(ctx)
         val dir = downloadsDir(ctx)
         val tasks = VideoDownloadStore.snapshot()
-        val detail = buildCompletedDetail(sid, tasks) { playableFor(it, File(dir, it.relPath)) != null } ?: return null
+        val detail = buildCompletedDetail(sid, tasks, playable = { playableFor(it, File(dir, it.relPath)) != null }, coverOf = { effectiveCover(ctx, it) }) ?: return null
         tasks.filter { it.sid == sid && it.state == VideoDownloadState.COMPLETED }
             .forEach { registerCompletedTask(ctx, it) }
         return detail
@@ -267,6 +320,7 @@ object VideoDownloads {
     internal fun buildCompletedDetail(
         sid: String,
         tasks: List<VideoDownloadTask>,
+        coverOf: (VideoDownloadTask) -> String = { it.cover },
         playable: (VideoDownloadTask) -> Boolean,
     ): HGSeriesDetail? {
         val done = tasks.filter { it.sid == sid && it.state == VideoDownloadState.COMPLETED && playable(it) }
@@ -280,7 +334,8 @@ object VideoDownloads {
         return HGSeriesDetail(
             seriesId = sid,
             title = first.title.ifBlank { sid },
-            cover = done.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty(),
+            cover = done.map { coverOf(it) }.firstOrNull { it.startsWith("file://") }
+                ?: done.firstOrNull { coverOf(it).isNotBlank() }?.let { coverOf(it) }.orEmpty(),
             totalEps = episodes.maxOf { it.ep },
             episodes = episodes,
         )
