@@ -70,7 +70,7 @@ object VideoDownloads {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val cencFiles = ConcurrentHashMap<String, CencFile>()
-    private val coverBackfillStarted = AtomicBoolean(false)
+    private val coverBackfillRunning = AtomicBoolean(false)
 
     fun downloadsDir(ctx: Context): File = File(ctx.filesDir, "downloads").apply { mkdirs() }
 
@@ -230,12 +230,14 @@ object VideoDownloads {
         return if (f.isFile && f.length() > 0) "file://" + f.absolutePath else task.cover
     }
 
-    /** One-shot best-effort backfill for completed tasks downloaded before cover
+    /** Best-effort backfill for completed tasks downloaded before cover
      *  persistence (1.1.26): point http covers whose local file already exists at
-     *  the file directly, and fetch the missing ones when online. Never blocks
-     *  whoever called it; failures keep the remote url. */
+     *  the file directly, and fetch the missing ones. Never blocks whoever called
+     *  it; failures keep the remote url. The guard only prevents concurrent runs:
+     *  a run that fails (offline cold start) must not consume the chance forever —
+     *  the next call (back online, entering Download Management) retries. */
     fun backfillCompletedCovers(ctx: Context) {
-        if (!coverBackfillStarted.compareAndSet(false, true)) return
+        if (!coverBackfillRunning.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
         scope.launch {
             try {
@@ -264,6 +266,8 @@ object VideoDownloads {
                     }
             } catch (_: Exception) {
                 // Backfill is best-effort only; offline keeps showing the remote url attempt.
+            } finally {
+                coverBackfillRunning.set(false)
             }
         }
     }
@@ -341,6 +345,30 @@ object VideoDownloads {
         )
     }
 
+    private const val COVER_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    /** Headers for fetching a cover image: caller/plugin headers win; only the missing
+     *  User-Agent/Referer get fallbacks. Many image CDNs reject OkHttp's bare default
+     *  UA (or a request with no Referer) even though the same cover loads fine through
+     *  the plugin's own resolved headers at download time. */
+    internal fun coverFetchHeaders(headers: Map<String, String>, cover: String): Map<String, String> {
+        val out = LinkedHashMap(headers)
+        if (out.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            out["User-Agent"] = COVER_USER_AGENT
+        }
+        if (out.keys.none { it.equals("Referer", ignoreCase = true) }) {
+            runCatching {
+                val u = java.net.URI(cover.trim())
+                val scheme = u.scheme?.lowercase()
+                if ((scheme == "http" || scheme == "https") && !u.authority.isNullOrBlank()) {
+                    out["Referer"] = "$scheme://${u.authority}/"
+                }
+            }
+        }
+        return out
+    }
+
     /** Best-effort cover persistence at completion: downloads the cover bytes next to the
      *  media file and returns a file:// uri for the task cover, or null (keep the remote
      *  url) when there is nothing remote to save or the fetch fails. */
@@ -353,7 +381,7 @@ object VideoDownloads {
         val url = cover.trim()
         if (url.isEmpty() || url.startsWith("file:") || !(url.startsWith("http://") || url.startsWith("https://"))) return null
         return try {
-            val n = downloadBytesToFile(client, url, headers, outFile)
+            val n = downloadBytesToFile(client, url, coverFetchHeaders(headers, url), outFile)
             if (n > 0 && outFile.isFile && outFile.length() > 0) "file://" + outFile.absolutePath else null
         } catch (e: CancellationException) {
             throw e

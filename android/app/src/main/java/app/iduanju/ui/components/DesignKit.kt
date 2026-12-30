@@ -1,5 +1,6 @@
 package app.iduanju.ui.components
 
+import java.io.File
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -996,11 +997,14 @@ fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier) {
 /** Poster with bottom scrim and optional bottom-left large rank numeral
  * (design B: the 热播榜 top-3 posters carry a big italic number at the
  * lower-left over the scrim, gold/silver/bronze for 1/2/3). */
+internal fun posterImageModel(url: String): Any =
+    if (url.startsWith("file://")) File(url.removePrefix("file://")) else url
+
 @Composable
 fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null) {
     val c = IdjThemeColors
     BoxWithConstraints(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
-        AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        AsyncImage(posterImageModel(url), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.46f to Color.Transparent, 1f to Color.Black.copy(0.62f))))
         if (rank != null) {
             val medal = when (rank) { 1 -> Color(0xFFF2B705); 2 -> Color(0xFFC7D1E6); 3 -> Color(0xFFDB8C52); else -> Color.White }
