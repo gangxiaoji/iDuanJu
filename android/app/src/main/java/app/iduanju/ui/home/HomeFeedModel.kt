@@ -401,6 +401,56 @@ internal fun homeListScrolledPastTop(firstIndex: Int, firstOffset: Int): Boolean
     if (firstIndex <= 1) firstOffset > 12 else true
 
 /**
+ * Per-entry scroll epochs for the home pager (boss 2026-12-30): a group that
+ * was hidden and is shown again must land at the very top on its first entry
+ * after reappearing, not wherever a transient first composition left it.
+ * Tokens present at tracker creation keep epoch 0; a token that appears
+ * later, or reappears after an absence, gets a fresh epoch. Consumers key
+ * their saved scroll state by the epoch, so a new epoch starts at the top
+ * while a continuously visible group's remembered position is untouched.
+ * Returns the assignments changed by each update.
+ */
+internal class HomeEntryEpochTracker(initialTokens: Collection<String>) {
+    private val epochs = mutableMapOf<String, Int>()
+    private var lastSeen: Set<String> = initialTokens.toSet()
+    private var counter = 0
+
+    init {
+        initialTokens.forEach { epochs[it] = 0 }
+    }
+
+    fun epochFor(token: String): Int = epochs[token] ?: 0
+
+    fun onTokensChanged(tokens: Collection<String>): List<Pair<String, Int>> {
+        val now = tokens.toSet()
+        val changed = mutableListOf<Pair<String, Int>>()
+        for (t in now) {
+            if (t !in epochs || t !in lastSeen) {
+                val e = ++counter
+                epochs[t] = e
+                changed += t to e
+            }
+        }
+        lastSeen = now
+        return changed
+    }
+}
+
+/**
+ * Grid restore with entry epochs: a bucket written under another epoch (the
+ * group was hidden/shown since, or this is its first showing) restores to
+ * the very top; the current epoch keeps the normalized remembered position.
+ */
+internal fun homeGridRestoreIndex(
+    bucketEpoch: Int,
+    currentEpoch: Int,
+    firstIndex: Int,
+    firstOffset: Int,
+): Pair<Int, Int> =
+    if (bucketEpoch != currentEpoch) 0 to 0
+    else homeNormalizedRestoreIndex(firstIndex, firstOffset, -1)
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.

@@ -52,6 +52,7 @@ private object FeedGridCache {
         var loaded: Boolean = false,
         var firstIndex: Int = 0,
         var firstOffset: Int = 0,
+        var epoch: Int = -1,
     )
     val categories = java.util.concurrent.ConcurrentHashMap<String, List<Pair<String, String>>>()
     val selectedTab = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -115,15 +116,17 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     var error by remember(key, activeCat) { mutableStateOf<String?>(null) }
     var verify by remember(key, activeCat) { mutableStateOf<app.iduanju.core.util.VerificationRequiredException?>(null) }
     // One scroll position per category; the chip row keeps its own across them.
-    val gridInit = homeNormalizedRestoreIndex(bucket.firstIndex, bucket.firstOffset, -1)
-    val grid = rememberSaveable(key, activeCat, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
+    val entryEpoch = LocalHomeEntryEpoch.current
+    val gridInit = homeGridRestoreIndex(bucket.epoch, entryEpoch, bucket.firstIndex, bucket.firstOffset)
+    val grid = rememberSaveable(key, activeCat, entryEpoch, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
     val chips = rememberLazyListState()
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
 
-    DisposableEffect(key, activeCat, grid) {
+    DisposableEffect(key, activeCat, grid, entryEpoch) {
         onDispose {
             bucket.firstIndex = grid.firstVisibleItemIndex
             bucket.firstOffset = grid.firstVisibleItemScrollOffset
+            bucket.epoch = entryEpoch
         }
     }
 
