@@ -54,8 +54,10 @@ internal fun isPlayerWindowActive(): Boolean = windowOwner != null
 
 /**
  * Pure orientation resolver for player playback:
- * - explicit manual landscape uses `SCREEN_ORIENTATION_LANDSCAPE` (not raw `SENSOR_LANDSCAPE`) so holding
- *   the phone upright or lying down never flaps 90° <-> 270°;
+ * - landscape (manual or landscape content) uses `SENSOR_LANDSCAPE` so fullscreen follows the
+ *   phone's actual sideways direction instead of fixing one side (boss 2026-12-30: the fixed
+ *   side fought the charging plug); the debounced release below hands a manual override back
+ *   to USER once the device settles sideways;
  * - portrait media stays locked to portrait unless the user explicitly enters landscape;
  * - entering fullscreen playback follows the content on phones (boss 2026-12-25): known landscape
  *   content ([contentLandscape]) forces landscape instead of falling back to sensor-follow portrait,
@@ -70,10 +72,10 @@ internal fun resolvePlayerOrientation(
     contentLandscape: Boolean = false,
 ): Int = when {
     locked -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
-    manual == true -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    manual == true -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     manual == false -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     lockPortraitAutoRotate -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-    contentLandscape -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+    contentLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     else -> ActivityInfo.SCREEN_ORIENTATION_USER
 }
 
