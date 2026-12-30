@@ -1110,7 +1110,7 @@ class PlayerSession internal constructor(
                         bufferedMs = player.bufferedPosition.coerceAtLeast(0L),
                         positionMs = player.currentPosition.coerceAtLeast(0L),
                         playWhenReady = player.playWhenReady,
-                        seekHoldActive = activeSeekTargetMs() != null,
+                        seekHoldActive = clock.activeSeekTargetMs() != null,
                     )) break
             }
             if (player.playbackState != Player.STATE_BUFFERING || !mediaReady) return@launch
