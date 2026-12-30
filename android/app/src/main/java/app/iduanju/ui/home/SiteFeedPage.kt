@@ -136,7 +136,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
             }
         }
     }
-    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }, null, entryActive) { grid.scrollToItem(0, 0) }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }, null, entryActive, contentReady = items.isNotEmpty(), resetKey = activeCat) { grid.scrollToItem(0, 0) }
 
     suspend fun more(reset: Boolean = false) {
         if (loading) return
