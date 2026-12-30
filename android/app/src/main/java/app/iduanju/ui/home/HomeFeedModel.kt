@@ -547,6 +547,34 @@ internal fun homeFreshSnapNeedsScroll(
 }
 
 /**
+ * First-entry flicker (boss 2026-12-30 on 1.1.37, main item already landing
+ * at the true top): a grid page whose hero is expected first laid out
+ * chips / continue-watching / skeleton posters under the header, then when
+ * the first real page arrived the hero item and the 0dp top padding were
+ * inserted above them, so the page sat at the wrong place for ~1s and then
+ * visibly jumped to the poster. While the first load is still in flight the
+ * page must already hold the final hero structure (hero-sized skeleton at
+ * the very top, 0dp top padding, chips/watching deferred), so real items
+ * swap in place at (0,0). A completed load with fewer items than the hero
+ * needs, or an error/verify state, falls back to the plain structure.
+ */
+internal fun homeGridHeroPending(
+    heroExpected: Boolean,
+    itemCount: Int,
+    loading: Boolean,
+    loaded: Boolean,
+    hasErrorState: Boolean,
+): Boolean = heroExpected && itemCount == 0 && !hasErrorState && (loading || !loaded)
+
+/** True when the top inset is already the immersive 0dp: either the real
+ *  hero is shown, or its skeleton placeholder occupies the hero's place
+ *  while the first load is pending. List pages collapse their topspacer on
+ *  the same condition so warming the hero no longer shifts the page up by
+ *  the header height a moment after first entry. */
+internal fun homeHeroTopZero(heroVisible: Boolean, heroPending: Boolean): Boolean =
+    heroVisible || heroPending
+
+/**
  * Saver-restore counterpart of the bucket restore rules above. The home
  * savers store the entry epoch alongside [index, offset]; a value saved
  * under another epoch (the group was hidden/shown since) restores to the

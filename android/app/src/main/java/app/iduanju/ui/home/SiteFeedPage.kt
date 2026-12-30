@@ -178,7 +178,14 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     val cols = LocalLayoutMetrics.current.posterCols
     val gridTopInset = LocalHomeTopInset.current
     val gridHeaderH = LocalHomeHeaderHeight.current
-    val gridHeroVisible = showHero && safeSel == 0 && items.size >= 5
+    val gridHeroExpected = showHero && safeSel == 0
+    val gridHeroVisible = gridHeroExpected && items.size >= 5
+    // Hold the final hero structure during the first load (see
+    // homeGridHeroPending): hero skeleton at top, 0dp top padding, and
+    // chips/continue-watching deferred until real items land.
+    val gridHeroPending = homeGridHeroPending(
+        gridHeroExpected, items.size, loading, bucket.loaded, error != null || verify != null,
+    )
     val gridHeroReport = LocalHomeHeroVisible.current
     SideEffect { gridHeroReport(gridHeroVisible && gridTopInset == 0.dp) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
@@ -189,9 +196,10 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
             modifier = Modifier.fillMaxSize(),
         ) {
             LazyVerticalGrid(GridCells.Fixed(cols), state = grid, modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (gridHeroVisible) 0.dp else gridHeaderH, bottom = rootBottomInset() + 56.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (homeHeroTopZero(gridHeroVisible, gridHeroPending)) 0.dp else gridHeaderH, bottom = rootBottomInset() + 56.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 val heroVisible = gridHeroVisible
+                val heroPending = gridHeroPending
                 val gridItems = if (heroVisible) items.drop(5) else items
                 if (heroVisible) item("hero", full, "hero") {
                     if (LocalLayoutMetrics.current.tier == app.iduanju.ui.components.SizeTier.Compact) {
@@ -201,8 +209,19 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                     } else {
                         PosterHero(cats.getOrNull(safeSel)?.second ?: "", items.take(5), onOpen, horizontalPadding = 0.dp, edgeToEdge = false)
                     }
+                } else if (heroPending) item("hero", full, "hero") {
+                    // Same height as the FeedHero skeleton / compact PosterHero
+                    // minimum, so the real hero replaces this in place.
+                    SkeletonBlock(
+                        Modifier.fillMaxWidth().height(
+                            if (LocalLayoutMetrics.current.tier == app.iduanju.ui.components.SizeTier.Compact)
+                                LocalLayoutMetrics.current.heightDp.dp * 0.52f
+                            else 248.dp,
+                        ),
+                        22.dp,
+                    )
                 }
-                if (cats.size > 1) item("chips", full, "chips") {
+                if (cats.size > 1 && !heroPending) item("chips", full, "chips") {
                     Box(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
                         CategoryChips(cats, safeSel, chips) { i ->
                             sel = i
@@ -210,7 +229,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                         }
                     }
                 }
-                if (safeSel == 0) {
+                if (safeSel == 0 && !heroPending) {
                     val library = IdjApp.instance.library
                     val adultUnlocked = HomeAdultAccess.state.unlocked
                     val homeFolders = IdjApp.instance.settings.homeFolders
@@ -235,7 +254,9 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
                     when {
                         v != null -> item("state", full, "state") { app.iduanju.huangguo.VerifyRequiredState(v) { scope.launch { more() } } }
                         error != null -> item("state", full, "state") { ErrorState("加载失败", note = error) { scope.launch { more() } } }
-                        loading || !bucket.loaded -> items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
+                        loading || !bucket.loaded -> {
+                            if (!heroPending) items(cols * 3, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton() }
+                        }
                         else -> item("state", full, "state") {
                             EmptyState("该分类暂无内容", note = "部分采集站的父分类不直接提供资源，请选择动作片、国产剧等具体分类。", icon = Icons.Rounded.VideoLibrary)
                         }
