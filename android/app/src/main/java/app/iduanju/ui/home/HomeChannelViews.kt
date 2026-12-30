@@ -17,6 +17,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -2010,6 +2011,12 @@ private fun ChannelTab(
     }
 }
 
+/** First-positioning target for the source selector sheet: put the active
+ * source [gapPx] below the scroll viewport top (about two rows of context
+ * above it) instead of always landing on the list top. Never negative. */
+internal fun homeSelectorScrollTarget(activeRowOffsetPx: Int, gapPx: Int): Int =
+    (activeRowOffsetPx - gapPx).coerceAtLeast(0)
+
 /**
  * Compact-phone source selector (boss 10:08 ruling): the horizontal channel
  * bar and folder-member strip no longer sit over the immersive poster. The
@@ -2037,7 +2044,8 @@ internal fun HomeSourceSelectorSheet(
     onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
     onToast: (String) -> Unit,
 ) {
-    GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true, liquidSheet = true) {
+    val sheetScrollState = rememberScrollState()
+    GlassBottomSheet(onDismiss, title = "选择分组与片源", doneText = "完成", scroll = true, liquidSheet = true, scrollState = sheetScrollState) {
         HomeSourceSelectorSheetContent(
             entries = entries,
             activeKey = activeKey,
@@ -2051,6 +2059,7 @@ internal fun HomeSourceSelectorSheet(
             onSearchFolder = onSearchFolder,
             onToggleFolderLock = onToggleFolderLock,
             onToast = onToast,
+            scrollState = sheetScrollState,
         )
     }
 }
@@ -2084,6 +2093,7 @@ internal fun HomeSourceSelectorSheetContent(
     onSearchFolder: (String) -> Unit,
     onToggleFolderLock: (app.iduanju.data.HomeFolder) -> Unit,
     onToast: (String) -> Unit,
+    scrollState: ScrollState? = null,
 ) {
     val c = IdjThemeColors
     val app = IdjApp.instance
@@ -2113,6 +2123,23 @@ internal fun HomeSourceSelectorSheetContent(
     val selectedEntry = entries.firstOrNull { it.token == selectedToken } ?: entries.getOrNull(initialIndex)
     val chipRowState = rememberLazyListState()
     LaunchedEffect(initialIndex) { chipRowState.scrollToItem(initialIndex.coerceAtLeast(0)) }
+    // First positioning (boss 2026-12-30 A2578852): opening the selector on
+    // a group lands on that group's currently selected source instead of
+    // the list top, so switching away from the last source needs no hunt.
+    // One-shot per (group, active source); the user's own scrolling later
+    // is never fought. No selected source in this group, or no sheet
+    // scroll state (screenshot tests), keeps the top.
+    val density = LocalDensity.current
+    var activeRowOffsetPx by remember(selectedToken, activeKey) { mutableStateOf<Int?>(null) }
+    var positionedFor by remember { mutableStateOf<String?>(null) }
+    val positionKey = selectedToken + "|" + activeKey
+    LaunchedEffect(positionKey, activeRowOffsetPx, scrollState) {
+        val st = scrollState ?: return@LaunchedEffect
+        val offset = activeRowOffsetPx ?: return@LaunchedEffect
+        if (positionedFor == positionKey) return@LaunchedEffect
+        positionedFor = positionKey
+        st.scrollTo(homeSelectorScrollTarget(offset, with(density) { 104.dp.toPx().roundToInt() }))
+    }
     Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyRow(
             state = chipRowState,
@@ -2180,6 +2207,16 @@ internal fun HomeSourceSelectorSheetContent(
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                                 .background(if (on) c.accentSoft else c.card)
+                                .then(
+                                    if (on) {
+                                        Modifier.onGloballyPositioned { coords ->
+                                            val y = coords.positionInParent().y.roundToInt()
+                                            if (activeRowOffsetPx != y) activeRowOffsetPx = y
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .pressClick(0.98f, label = m.label) { closeAnd { onSelectSource(m) } }
                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,

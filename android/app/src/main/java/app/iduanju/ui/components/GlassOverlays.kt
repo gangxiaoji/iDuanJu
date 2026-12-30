@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -243,10 +244,11 @@ fun GlassBottomSheet(
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
     leading: (@Composable () -> Unit)? = null,
     liquidSheet: Boolean = false,
+    scrollState: ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) = GlassBottomSheet(
     onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded), modifier, title, doneText, onDone,
-    scroll, maxWidth, contentPadding, leading, liquidSheet, content,
+    scroll, maxWidth, contentPadding, leading, liquidSheet, scrollState, content,
 )
 
 /** [GlassBottomSheet] with a caller-owned [SheetState] (to hide it with an animation first). */
@@ -264,10 +266,12 @@ fun GlassBottomSheet(
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp),
     leading: (@Composable () -> Unit)? = null,
     liquidSheet: Boolean = false,
+    scrollState: ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = IdjThemeColors
     val scope = rememberCoroutineScope()
+    val sheetScrollState = scrollState ?: rememberScrollState()
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
@@ -289,7 +293,7 @@ fun GlassBottomSheet(
             if (title != null) SheetHeader(title, doneText, { scope.launch { sheetState.hide() }.invokeOnCompletion { onDone() } }, leading)
             Column(
                 Modifier.fillMaxWidth().weight(1f, fill = false)
-                    .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .then(if (scroll) Modifier.verticalScroll(sheetScrollState) else Modifier)
                     .padding(contentPadding),
                 content = content,
             )
