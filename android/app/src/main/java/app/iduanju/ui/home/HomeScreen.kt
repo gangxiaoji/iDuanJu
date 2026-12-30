@@ -298,6 +298,14 @@ internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> 
 /** Scroll epoch of the current pager entry; see HomeEntryEpochTracker. */
 internal val LocalHomeEntryEpoch = staticCompositionLocalOf { 0 }
 
+/**
+ * True only while this pager page is the settled current page. Pages merely
+ * composed during a swipe (or pre-composed beside the current one) are not
+ * active: they must not mark their scroll bucket visited on dispose, and a
+ * fresh entry in one must not spend its one-shot top snap before it settles.
+ */
+internal val LocalHomeEntryActive = staticCompositionLocalOf { true }
+
 /** List-page scroll buckets scoped to one HomeScreen instance (see
  *  HomeFeedListBuckets): a process-wide cache leaked positions across
  *  HomeScreen instances — a fresh epoch counter restarting at 0 matched a
@@ -627,6 +635,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
                 CompositionLocalProvider(
                     LocalHomeEntryEpoch provides (entryEpochs[entry.token] ?: 0),
+                    LocalHomeEntryActive provides (!pager.isScrollInProgress && pager.currentPage == index),
                     LocalHomeFeedListBuckets provides listBuckets,
                     LocalFeedScrolled provides report,
                     LocalHomeTopInset provides effectiveTopInset,

@@ -517,6 +517,36 @@ internal fun homeFreshEpochEntry(bucketEpoch: Int, currentEpoch: Int): Boolean =
     bucketEpoch != currentEpoch
 
 /**
+ * Bucket/saver key for a native feed page. Includes the source label so two
+ * sources sharing a tab label (e.g. 红果/ AI剧 tabs) never reuse one
+ * LazyListState or bucket: switching to a never-loaded source inside a group
+ * must start from its own (fresh) bucket, not the previous source's position.
+ */
+internal fun homeFeedListBucketKey(sourceLabel: String, tabSubLabel: String): String =
+    "feed:$sourceLabel:$tabSubLabel"
+
+/**
+ * Whether a fresh-epoch entry still needs its one-shot snap to the very top
+ * at a recheck moment (first layout, pager settle, or hero warm flip).
+ * Item 1 at offset 0 with a warm hero is the true top (the 0dp topspacer
+ * reports no extent), so it must not trigger a redundant scroll; grids pass
+ * heroVisible = null and use the strict item-0 rule. Visited pages
+ * (freshEpochEntry = false) never snap — their positions are retained.
+ */
+internal fun homeFreshSnapNeedsScroll(
+    freshEpochEntry: Boolean,
+    heroVisible: Boolean?,
+    totalItems: Int,
+    firstIndex: Int,
+    firstOffset: Int,
+): Boolean {
+    if (!freshEpochEntry || totalItems <= 0) return false
+    if (firstIndex == 0 && firstOffset == 0) return false
+    if (heroVisible == true && firstIndex == 1 && firstOffset == 0) return false
+    return true
+}
+
+/**
  * Saver-restore counterpart of the bucket restore rules above. The home
  * savers store the entry epoch alongside [index, offset]; a value saved
  * under another epoch (the group was hidden/shown since) restores to the
