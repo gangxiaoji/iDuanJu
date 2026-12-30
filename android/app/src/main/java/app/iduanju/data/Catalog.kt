@@ -36,6 +36,13 @@ object Catalog {
                 val old = previewHints[sid]
                 previewHints[sid] = title.ifBlank { old?.first.orEmpty() } to cover.ifBlank { old?.second.orEmpty() }
             }
+            // A cover that reached here was loaded online (list/detail/search tap):
+            // persist it per series so history/continue rows can show it offline.
+            // Best-effort and deduped inside VideoDownloads; only display-gated
+            // callers reach this, so locked-adult covers are never warmed.
+            runCatching {
+                app.iduanju.ui.player.VideoDownloads.scheduleSeriesCoverPersist(sid, cover)
+            }
         }
     }
 

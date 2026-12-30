@@ -14,6 +14,8 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -34,10 +36,13 @@ import app.iduanju.data.HomeFolderPlaybackOrigin
 import app.iduanju.data.VideoDownloadState
 import app.iduanju.data.VideoDownloadStore
 import app.iduanju.data.VideoDownloadTask
+import app.iduanju.ui.home.adultHomeFolderSourceKeys
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
@@ -82,6 +87,15 @@ object VideoDownloads {
     private val jobs = ConcurrentHashMap<String, Job>()
     private val cencFiles = ConcurrentHashMap<String, CencFile>()
     private val coverBackfillRunning = AtomicBoolean(false)
+    private val coverPersistInFlight: MutableSet<String> =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val networkBackfillRegistered = AtomicBoolean(false)
+    private val _localCoverVersion = MutableStateFlow(0L)
+
+    /** Bumped whenever a series cover file lands on disk, so history/continue rows
+     *  that read [localCoverForSeries] during composition recompose and pick it up
+     *  without waiting for a navigation change. */
+    val localCoverVersion: StateFlow<Long> get() = _localCoverVersion
 
     fun downloadsDir(ctx: Context): File = File(ctx.filesDir, "downloads").apply { mkdirs() }
 
@@ -255,8 +269,82 @@ object VideoDownloads {
         VideoDownloadStore.init(ctx)
         val task = localCoverTask(VideoDownloadStore.snapshot(), sid) { t ->
             val f = coverFileFor(ctx, t); f.isFile && f.length() > 0
-        } ?: return null
-        return "file://" + coverFileFor(ctx, task).absolutePath
+        }
+        if (task != null) return "file://" + coverFileFor(ctx, task).absolutePath
+        // Series-level cover persisted from any successful online load (history /
+        // continue-watching / detail), for items that were never downloaded:
+        // offline those rows must not depend on the download registry at all.
+        val f = seriesCoverFile(ctx, sid)
+        return if (f.isFile && f.length() > 0) "file://" + f.absolutePath else null
+    }
+
+    fun coversDir(ctx: Context): File = File(ctx.filesDir, "covers").apply { mkdirs() }
+
+    internal fun seriesCoverFileName(sid: String): String = md5(sid) + ".cover.jpg"
+
+    fun seriesCoverFile(ctx: Context, sid: String): File = File(coversDir(ctx), seriesCoverFileName(sid))
+
+    internal fun shouldPersistSeriesCover(cover: String, hasLocal: Boolean, inFlight: Boolean): Boolean =
+        !hasLocal && !inFlight && coverNeedsBackfill(cover)
+
+    /** Persist [cover] as the local series cover for [sid], best-effort and deduped.
+     *  Called after any successful online cover load, so a row shown online can be
+     *  shown offline later even when the series was never downloaded. The fetch
+     *  itself is the load: offline it simply fails and a later online load retries. */
+    fun scheduleSeriesCoverPersist(sid: String, cover: String, headers: Map<String, String> = emptyMap()) {
+        if (sid.isEmpty() || !coverNeedsBackfill(cover)) return
+        val key = md5(sid) + "|" + md5(cover)
+        if (!coverPersistInFlight.add(key)) return
+        scope.launch {
+            try {
+                val ctx = IdjApp.instance.applicationContext
+                if (persistSeriesCover(ctx, sid, cover, headers) != null) {
+                    _localCoverVersion.value += 1
+                }
+            } catch (_: Exception) {
+                // Best-effort: no app instance (unit tests) or offline — retry later.
+            } finally {
+                coverPersistInFlight.remove(key)
+            }
+        }
+    }
+
+    /** Fetch-and-store the series cover now; returns the file:// uri or null.
+     *  An already-stored cover is returned without touching the network. */
+    suspend fun persistSeriesCover(
+        ctx: Context, sid: String, cover: String, headers: Map<String, String> = emptyMap(),
+    ): String? = persistSeriesCoverFile(
+        coversDir(ctx.applicationContext), sid, cover, headers,
+        PlayerHttp.client(false, cover), ::coverPluginAllowed,
+    )
+
+    internal suspend fun persistSeriesCoverFile(
+        dir: File, sid: String, cover: String, headers: Map<String, String>,
+        client: OkHttpClient, pluginAllowed: (String) -> Boolean,
+    ): String? {
+        val out = File(dir, seriesCoverFileName(sid))
+        if (out.isFile && out.length() > 0) return "file://" + out.absolutePath
+        return persistCoverTo(client, cover, headers, out, pluginAllowed)
+    }
+
+    private const val HISTORY_COVER_BACKFILL_LIMIT = 80
+
+    /** Visible-history covers still missing a local file, newest first, deduped by
+     *  series — the backfill candidate list. Callers pass only rows cleared for
+     *  display under the current adult gate, so locked-adult covers never enter. */
+    internal fun historyCoversNeedingPersist(
+        rows: List<Pair<String, String>>, hasLocal: (String) -> Boolean,
+        limit: Int = HISTORY_COVER_BACKFILL_LIMIT,
+    ): List<Pair<String, String>> {
+        val seen = HashSet<String>()
+        val out = ArrayList<Pair<String, String>>()
+        for ((sid, cover) in rows) {
+            if (out.size >= limit) break
+            if (sid.isEmpty() || !seen.add(sid)) continue
+            if (!coverNeedsBackfill(cover) || hasLocal(sid)) continue
+            out += sid to cover
+        }
+        return out
     }
 
     /** Best-effort backfill for completed tasks downloaded before cover
@@ -265,7 +353,14 @@ object VideoDownloads {
      *  it; failures keep the remote url. The guard only prevents concurrent runs:
      *  a run that fails (offline cold start) must not consume the chance forever —
      *  the next call (back online, entering Download Management) retries. */
-    fun backfillCompletedCovers(ctx: Context) {
+    fun backfillCompletedCovers(ctx: Context) = backfillAllCovers(ctx)
+
+    /** [backfillCompletedCovers] plus visible-history series covers: a watched but
+     *  never-downloaded item has no download task to carry a local cover, so its
+     *  history/continue row can only go offline once the cover is persisted per
+     *  series. Only rows cleared for display under the current adult gate are
+     *  touched, so a locked adult cover is never fetched or warmed here. */
+    fun backfillAllCovers(ctx: Context) {
         if (!coverBackfillRunning.compareAndSet(false, true)) return
         val appCtx = ctx.applicationContext
         scope.launch {
@@ -292,13 +387,49 @@ object VideoDownloads {
                         )
                         if (local != null) {
                             VideoDownloadStore.update(t.id) { it.copy(cover = local) }
+                            _localCoverVersion.value += 1
                         }
                     }
+                // History/continue series covers (visible rows only, newest first).
+                val ia = runCatching { IdjApp.instance }.getOrNull()
+                if (ia != null) {
+                    val adultFolderIds = ia.settings.homeFolders.filter { it.adult }.map { it.id }.toSet()
+                    val rows = runCatching {
+                        ia.library.visibleHistoryUnmerged(
+                            adultFolderIds, ia.cms.adultUnlocked,
+                            adultHomeFolderSourceKeys(ia.settings.homeFolders),
+                        )
+                    }.getOrDefault(emptyList())
+                    val candidates = historyCoversNeedingPersist(rows.map { it.seriesId to it.cover }) { sid ->
+                        val f = seriesCoverFile(appCtx, sid); f.isFile && f.length() > 0
+                    }
+                    for ((sid, cover) in candidates) {
+                        val local = persistSeriesCover(appCtx, sid, cover)
+                        if (local != null) _localCoverVersion.value += 1
+                    }
+                }
             } catch (_: Exception) {
                 // Backfill is best-effort only; offline keeps showing the remote url attempt.
             } finally {
                 coverBackfillRunning.set(false)
             }
+        }
+    }
+
+    /** Re-run cover backfill whenever connectivity (re)appears: an offline cold
+     *  start must not be the last chance to persist covers — coming back online
+     *  is. Registered once per process; the callback also fires for the network
+     *  that is already up at registration, which doubles as a startup retry. */
+    fun ensureNetworkCoverBackfill(ctx: Context) {
+        if (!networkBackfillRegistered.compareAndSet(false, true)) return
+        val appCtx = ctx.applicationContext
+        runCatching {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    backfillAllCovers(appCtx)
+                }
+            })
         }
     }
 
