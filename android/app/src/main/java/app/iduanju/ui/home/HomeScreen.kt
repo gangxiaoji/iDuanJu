@@ -295,6 +295,9 @@ internal val LocalHomeHeaderHeight = staticCompositionLocalOf { 0.dp }
 /** An immersive feed reports whether its big poster hero is currently at the top. */
 internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
+/** Scroll epoch of the current pager entry; see HomeEntryEpochTracker. */
+internal val LocalHomeEntryEpoch = staticCompositionLocalOf { 0 }
+
 /** True while the header sits over a poster: channel tabs switch to light foreground. */
 internal val LocalHomeHeaderLight = staticCompositionLocalOf { false }
 
@@ -358,6 +361,15 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         homeEntrySelectedPage(entry, entrySelections[entry.token])
             ?: (entry as? HomeTopEntry.Folder)?.members?.firstOrNull()
             ?: pages.first()
+    // Entry epochs (boss 2026-12-30): a group shown again after being hidden
+    // gets a fresh epoch so its first entry lands at the very top instead of
+    // a transient mid-page position; continuously visible groups keep theirs.
+    val entryEpochTracker = remember { HomeEntryEpochTracker(pagerEntries.map { it.token }) }
+    val entryEpochs = remember { mutableStateMapOf<String, Int>() }
+    LaunchedEffect(pagerEntries) {
+        entryEpochTracker.onTokensChanged(pagerEntries.map { it.token })
+            .forEach { (token, epoch) -> entryEpochs[token] = epoch }
+    }
     val startEntry = remember {
         val lastKey = settings.lastHomePageKey
             ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
@@ -593,6 +605,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 }
                 val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
                 CompositionLocalProvider(
+                    LocalHomeEntryEpoch provides (entryEpochs[entry.token] ?: 0),
                     LocalFeedScrolled provides report,
                     LocalHomeTopInset provides effectiveTopInset,
                     LocalHomeHeaderHeight provides headerHeightDp,

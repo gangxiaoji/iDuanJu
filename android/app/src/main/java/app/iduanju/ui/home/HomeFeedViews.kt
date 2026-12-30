@@ -271,7 +271,8 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     if (subs.isEmpty()) { EmptyState("「${source.label}」Android 版尚未移植", Modifier.padding(top = 80.dp)); return }
     val tab = subs.getOrNull(HomeSubSel.map[source.label] ?: 0) ?: subs.first()
     val boards = remember(tab) { (tab as? HomeTab.Hongguo)?.g?.let { g -> g.subs.map { BoardSpec.Hongguo(g, it) } } ?: emptyList() }
-    val list = rememberSaveable(tab.subLabel, saver = rememberHomeListSaver()) { LazyListState() }
+    val entryEpoch = LocalHomeEntryEpoch.current
+    val list = rememberSaveable(tab.subLabel, entryEpoch, saver = rememberHomeListSaver()) { LazyListState() }
     ReportScrolled(list)
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
@@ -386,7 +387,8 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         }
         return
     }
-    val list = rememberSaveable("pl:${p.id}:${active.id}", saver = rememberHomeListSaver()) { LazyListState() }
+    val entryEpoch = LocalHomeEntryEpoch.current
+    val list = rememberSaveable("pl:${p.id}:${active.id}", entryEpoch, saver = rememberHomeListSaver()) { LazyListState() }
     ReportScrolled(list)
 
     val subTabsRowState = rememberLazyListState()
@@ -478,6 +480,7 @@ private object PluginSingleBoardCache {
         var loaded: Boolean = false,
         var firstIndex: Int = 0,
         var firstOffset: Int = 0,
+        var epoch: Int = -1,
     )
     val buckets = java.util.concurrent.ConcurrentHashMap<String, Bucket>()
     fun bucket(boardId: String): Bucket = buckets.computeIfAbsent(boardId) { Bucket() }
@@ -503,13 +506,15 @@ private fun PluginSingleBoardPage(
     var loading by remember(boardId) { mutableStateOf(false) }
     var refreshing by remember(boardId) { mutableStateOf(false) }
     var error by remember(boardId) { mutableStateOf<String?>(null) }
-    val gridInit = homeNormalizedRestoreIndex(bucket.firstIndex, bucket.firstOffset, -1)
-    val grid = rememberSaveable(boardId, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
+    val entryEpoch = LocalHomeEntryEpoch.current
+    val gridInit = homeGridRestoreIndex(bucket.epoch, entryEpoch, bucket.firstIndex, bucket.firstOffset)
+    val grid = rememberSaveable(boardId, entryEpoch, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
-    DisposableEffect(boardId, grid) {
+    DisposableEffect(boardId, grid, entryEpoch) {
         onDispose {
             bucket.firstIndex = grid.firstVisibleItemIndex
             bucket.firstOffset = grid.firstVisibleItemScrollOffset
+            bucket.epoch = entryEpoch
         }
     }
     val library = IdjApp.instance.library
