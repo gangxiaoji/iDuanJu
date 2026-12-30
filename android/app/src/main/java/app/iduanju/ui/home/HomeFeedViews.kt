@@ -136,6 +136,7 @@ import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -211,14 +212,15 @@ internal fun Modifier.categoryRowOwnsHorizontalDrag(state: LazyListState): Modif
  * remembered positions restore untouched, preserving per-group positions.
  */
 @Composable
-internal fun rememberHomeListSaver(): Saver<LazyListState, Any> {
+internal fun rememberHomeListSaver(entryEpoch: Int): Saver<LazyListState, Any> {
     val thresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
-    return remember(thresholdPx) {
+    return remember(thresholdPx, entryEpoch) {
         listSaver<LazyListState, Any>(
-            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset, entryEpoch) },
             restore = { saved ->
-                val (idx, off) = homeNormalizedRestoreIndex(
-                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(), thresholdPx,
+                val (idx, off) = homeSaverRestoreIndex(
+                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(),
+                    (saved.getOrNull(2) as? Number)?.toInt(), entryEpoch, thresholdPx,
                 )
                 LazyListState(idx, off)
             },
@@ -227,13 +229,14 @@ internal fun rememberHomeListSaver(): Saver<LazyListState, Any> {
 }
 
 @Composable
-internal fun rememberHomeGridSaver(): Saver<LazyGridState, Any> {
-    return remember {
+internal fun rememberHomeGridSaver(entryEpoch: Int): Saver<LazyGridState, Any> {
+    return remember(entryEpoch) {
         listSaver<LazyGridState, Any>(
-            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+            save = { listOf(it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset, entryEpoch) },
             restore = { saved ->
-                val (idx, off) = homeNormalizedRestoreIndex(
-                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(), -1,
+                val (idx, off) = homeSaverRestoreIndex(
+                    (saved[0] as Number).toInt(), (saved[1] as Number).toInt(),
+                    (saved.getOrNull(2) as? Number)?.toInt(), entryEpoch, -1,
                 )
                 LazyGridState(idx, off)
             },
@@ -265,6 +268,33 @@ internal fun SnapHomeNearTopResidual(list: LazyListState, heroVisible: Boolean? 
     }
 }
 
+/**
+ * First entry under a fresh epoch (see [homeFreshEpochEntry]) must settle at
+ * the very top. The bucket init and the epoch-aware savers already restore
+ * to (0, 0) in that case; this is the safety net for any path that still
+ * resurrects the pre-hide position around them — e.g. a page the pager
+ * pre-composed under the old epoch during the click animation, whose epoch
+ * updates while it stays composed (the effect re-runs on the epoch change).
+ * Waits for a non-empty layout before scrolling so no scroll is issued into
+ * a not-yet-laid-out list, and does nothing when already at the top.
+ */
+@Composable
+internal fun SnapHomeFreshEpochToTop(
+    freshEpochEntry: Boolean,
+    entryEpoch: Int,
+    totalItems: () -> Int,
+    isAtTop: () -> Boolean,
+    scrollTop: suspend () -> Unit,
+) {
+    LaunchedEffect(entryEpoch, freshEpochEntry) {
+        if (!freshEpochEntry) return@LaunchedEffect
+        snapshotFlow { totalItems() }.first { it > 0 }
+        if (isAtTop()) return@LaunchedEffect
+        runCatching { scrollTop() }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+}
+
 @Composable
 internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: app.iduanju.data.HomeFolder? = null) {
     val subs = remember(source) { source.subs() }
@@ -276,8 +306,9 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val listBuckets = LocalHomeFeedListBuckets.current
     val listBucket = remember(listBucketKey, listBuckets) { listBuckets?.bucket(listBucketKey) ?: HomeFeedListBuckets.Bucket() }
     val listThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val freshEpochEntry = remember(listBucketKey, entryEpoch, listBuckets) { homeFreshEpochEntry(listBucket.epoch, entryEpoch) }
     val listInit = homeListRestoreIndex(listBucket.epoch, entryEpoch, listBucket.firstIndex, listBucket.firstOffset, listThresholdPx)
-    val list = rememberSaveable(tab.subLabel, entryEpoch, saver = rememberHomeListSaver()) { LazyListState(listInit.first, listInit.second) }
+    val list = rememberSaveable(tab.subLabel, entryEpoch, saver = rememberHomeListSaver(entryEpoch)) { LazyListState(listInit.first, listInit.second) }
     DisposableEffect(listBucketKey, list, entryEpoch, listBucket) {
         onDispose {
             listBucket.firstIndex = list.firstVisibleItemIndex
@@ -285,6 +316,7 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
             listBucket.epoch = entryEpoch
         }
     }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }) { list.scrollToItem(0, 0) }
     ReportScrolled(list)
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
@@ -404,8 +436,9 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
     val listBuckets = LocalHomeFeedListBuckets.current
     val listBucket = remember(listBucketKey, listBuckets) { listBuckets?.bucket(listBucketKey) ?: HomeFeedListBuckets.Bucket() }
     val listThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val freshEpochEntry = remember(listBucketKey, entryEpoch, listBuckets) { homeFreshEpochEntry(listBucket.epoch, entryEpoch) }
     val listInit = homeListRestoreIndex(listBucket.epoch, entryEpoch, listBucket.firstIndex, listBucket.firstOffset, listThresholdPx)
-    val list = rememberSaveable(listBucketKey, entryEpoch, saver = rememberHomeListSaver()) { LazyListState(listInit.first, listInit.second) }
+    val list = rememberSaveable(listBucketKey, entryEpoch, saver = rememberHomeListSaver(entryEpoch)) { LazyListState(listInit.first, listInit.second) }
     DisposableEffect(listBucketKey, list, entryEpoch, listBucket) {
         onDispose {
             listBucket.firstIndex = list.firstVisibleItemIndex
@@ -413,6 +446,7 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
             listBucket.epoch = entryEpoch
         }
     }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { list.layoutInfo.totalItemsCount }, { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }) { list.scrollToItem(0, 0) }
     ReportScrolled(list)
 
     val subTabsRowState = rememberLazyListState()
@@ -534,8 +568,9 @@ private fun PluginSingleBoardPage(
     var refreshing by remember(boardId) { mutableStateOf(false) }
     var error by remember(boardId) { mutableStateOf<String?>(null) }
     val entryEpoch = LocalHomeEntryEpoch.current
+    val freshEpochEntry = remember(boardId, entryEpoch) { homeFreshEpochEntry(bucket.epoch, entryEpoch) }
     val gridInit = homeGridRestoreIndex(bucket.epoch, entryEpoch, bucket.firstIndex, bucket.firstOffset)
-    val grid = rememberSaveable(boardId, entryEpoch, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
+    val grid = rememberSaveable(boardId, entryEpoch, saver = rememberHomeGridSaver(entryEpoch)) { LazyGridState(gridInit.first, gridInit.second) }
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
     DisposableEffect(boardId, grid, entryEpoch) {
         onDispose {
@@ -544,6 +579,7 @@ private fun PluginSingleBoardPage(
             bucket.epoch = entryEpoch
         }
     }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.scrollToItem(0, 0) }
     val library = IdjApp.instance.library
     val adultUnlocked = HomeAdultAccess.state.unlocked
     val homeFolders = IdjApp.instance.settings.homeFolders

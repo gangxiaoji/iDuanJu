@@ -78,4 +78,40 @@ class HomeEntryEpochTest {
         assertEquals(0 to 0, homeGridRestoreIndex(bucketEpoch = 0, currentEpoch = 0, firstIndex = 0, firstOffset = 120))
         assertEquals(1 to 0, homeGridRestoreIndex(bucketEpoch = 0, currentEpoch = 0, firstIndex = 1, firstOffset = 0))
     }
+    @Test fun freshEpochEntryFlagsStaleBucketOnly() {
+        // First entry after the group was hidden/shown (or never written):
+        // the bucket epoch differs and the entry must be flagged fresh.
+        assertTrue(homeFreshEpochEntry(bucketEpoch = -1, currentEpoch = 1))
+        assertTrue(homeFreshEpochEntry(bucketEpoch = 0, currentEpoch = 2))
+        // Same epoch (continuously visible, visited before): not fresh, the
+        // remembered position is kept.
+        assertEquals(false, homeFreshEpochEntry(bucketEpoch = 2, currentEpoch = 2))
+        assertEquals(false, homeFreshEpochEntry(bucketEpoch = 0, currentEpoch = 0))
+    }
+
+    @Test fun saverRestoreStaleEpochGoesToTopCurrentEpochKeepsPosition() {
+        // List saver (48dp near-top threshold): a value saved under the
+        // pre-hide epoch must not resurrect the category-row position on
+        // the first click into the just-shown group (boss 12:19, 1.1.32).
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 2, savedOffset = 0, savedEpoch = 0, currentEpoch = 1, secondItemMaxOffsetPx = 48))
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 3, savedOffset = 40, savedEpoch = 0, currentEpoch = 2, secondItemMaxOffsetPx = 48))
+        // Same epoch: position survives, near-top residual still normalizes.
+        assertEquals(3 to 40, homeSaverRestoreIndex(savedIndex = 3, savedOffset = 40, savedEpoch = 2, currentEpoch = 2, secondItemMaxOffsetPx = 48))
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 1, savedOffset = 48, savedEpoch = 2, currentEpoch = 2, secondItemMaxOffsetPx = 48))
+        assertEquals(1 to 49, homeSaverRestoreIndex(savedIndex = 1, savedOffset = 49, savedEpoch = 2, currentEpoch = 2, secondItemMaxOffsetPx = 48))
+        // Legacy two-element save (no epoch): normalized like before.
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 1, savedOffset = 10, savedEpoch = null, currentEpoch = 5, secondItemMaxOffsetPx = 48))
+        assertEquals(4 to 10, homeSaverRestoreIndex(savedIndex = 4, savedOffset = 10, savedEpoch = null, currentEpoch = 5, secondItemMaxOffsetPx = 48))
+    }
+
+    @Test fun gridSaverRestoreStaleEpochGoesToTopCurrentEpochKeepsPosition() {
+        // Grid saver (item-0-only normalization): stale epoch discards any
+        // saved index; same epoch keeps it, including item 1 at offset 0.
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 1, savedOffset = 0, savedEpoch = 0, currentEpoch = 2, secondItemMaxOffsetPx = -1))
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 7, savedOffset = 300, savedEpoch = 1, currentEpoch = 3, secondItemMaxOffsetPx = -1))
+        assertEquals(7 to 300, homeSaverRestoreIndex(savedIndex = 7, savedOffset = 300, savedEpoch = 3, currentEpoch = 3, secondItemMaxOffsetPx = -1))
+        assertEquals(1 to 0, homeSaverRestoreIndex(savedIndex = 1, savedOffset = 0, savedEpoch = 3, currentEpoch = 3, secondItemMaxOffsetPx = -1))
+        assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 0, savedOffset = 120, savedEpoch = 3, currentEpoch = 3, secondItemMaxOffsetPx = -1))
+    }
+
 }
