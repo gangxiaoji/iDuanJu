@@ -272,7 +272,18 @@ internal fun FeedPage(source: HomeSource, onOpen: (String) -> Unit, homeFolder: 
     val tab = subs.getOrNull(HomeSubSel.map[source.label] ?: 0) ?: subs.first()
     val boards = remember(tab) { (tab as? HomeTab.Hongguo)?.g?.let { g -> g.subs.map { BoardSpec.Hongguo(g, it) } } ?: emptyList() }
     val entryEpoch = LocalHomeEntryEpoch.current
-    val list = rememberSaveable(tab.subLabel, entryEpoch, saver = rememberHomeListSaver()) { LazyListState() }
+    val listBucketKey = "feed:${source.label}:${tab.subLabel}"
+    val listBucket = remember(listBucketKey) { HomeFeedListCache.bucket(listBucketKey) }
+    val listThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val listInit = homeListRestoreIndex(listBucket.epoch, entryEpoch, listBucket.firstIndex, listBucket.firstOffset, listThresholdPx)
+    val list = rememberSaveable(tab.subLabel, entryEpoch, saver = rememberHomeListSaver()) { LazyListState(listInit.first, listInit.second) }
+    DisposableEffect(listBucketKey, list, entryEpoch) {
+        onDispose {
+            listBucket.firstIndex = list.firstVisibleItemIndex
+            listBucket.firstOffset = list.firstVisibleItemScrollOffset
+            listBucket.epoch = entryEpoch
+        }
+    }
     ReportScrolled(list)
     // 修订号参与 key：同步重建了首页缓存后必须重新拉取，否则会一直停在骨架屏。
     LaunchedEffect(tab, HomeCacheRevision.value) { boards.firstOrNull()?.let { BoardCache.load(it) } }
@@ -388,7 +399,18 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
         return
     }
     val entryEpoch = LocalHomeEntryEpoch.current
-    val list = rememberSaveable("pl:${p.id}:${active.id}", entryEpoch, saver = rememberHomeListSaver()) { LazyListState() }
+    val listBucketKey = "pl:${p.id}:${active.id}"
+    val listBucket = remember(listBucketKey) { HomeFeedListCache.bucket(listBucketKey) }
+    val listThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val listInit = homeListRestoreIndex(listBucket.epoch, entryEpoch, listBucket.firstIndex, listBucket.firstOffset, listThresholdPx)
+    val list = rememberSaveable(listBucketKey, entryEpoch, saver = rememberHomeListSaver()) { LazyListState(listInit.first, listInit.second) }
+    DisposableEffect(listBucketKey, list, entryEpoch) {
+        onDispose {
+            listBucket.firstIndex = list.firstVisibleItemIndex
+            listBucket.firstOffset = list.firstVisibleItemScrollOffset
+            listBucket.epoch = entryEpoch
+        }
+    }
     ReportScrolled(list)
 
     val subTabsRowState = rememberLazyListState()
@@ -468,6 +490,17 @@ internal fun PluginEditorialPage(p: PluginStore.Installed, isPrimary: Boolean, o
             itemsIndexed(boards, key = { _, b -> b.id }, contentType = { _, _ -> "shelf" }) { n, b -> BoardShelf(b, n == 0, onOpen) }
         }
     }
+}
+
+/** Scroll buckets for the spacer-topped list pages (FeedPage /
+ *  PluginEditorialPage), mirroring PluginSingleBoardCache: an in-memory
+ *  first-visible position tagged with the entry epoch it was written under,
+ *  so a group shown again (fresh epoch) restores to the very top while a
+ *  continuously visible group's remembered position survives pager trips. */
+private object HomeFeedListCache {
+    class Bucket(var firstIndex: Int = 0, var firstOffset: Int = 0, var epoch: Int = -1)
+    val buckets = java.util.concurrent.ConcurrentHashMap<String, Bucket>()
+    fun bucket(key: String): Bucket = buckets.computeIfAbsent(key) { Bucket() }
 }
 
 private object PluginSingleBoardCache {

@@ -365,10 +365,16 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
     // gets a fresh epoch so its first entry lands at the very top instead of
     // a transient mid-page position; continuously visible groups keep theirs.
     val entryEpochTracker = remember { HomeEntryEpochTracker(pagerEntries.map { it.token }) }
-    val entryEpochs = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(pagerEntries) {
-        entryEpochTracker.onTokensChanged(pagerEntries.map { it.token })
-            .forEach { (token, epoch) -> entryEpochs[token] = epoch }
+    // Assigned synchronously in composition, not in a LaunchedEffect: the
+    // effect ran after the first frame, so a just-shown group's page first
+    // composed under epoch 0 and restored its pre-hide saved scroll; the
+    // fresh epoch arriving a frame later could not undo that restore on
+    // list pages. Computing here (remember keyed by the token list) gives
+    // every page its epoch on its very first composition.
+    val entryTokensNow = pagerEntries.map { it.token }
+    val entryEpochs: Map<String, Int> = remember(entryTokensNow) {
+        entryEpochTracker.onTokensChanged(entryTokensNow)
+        entryEpochTracker.snapshot()
     }
     val startEntry = remember {
         val lastKey = settings.lastHomePageKey

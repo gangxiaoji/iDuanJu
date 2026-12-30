@@ -48,6 +48,25 @@ class HomeEntryEpochTest {
         assertEquals(1, t.epochFor("folder:2"))
     }
 
+    @Test fun snapshotReflectsAssignmentsIncludingFreshEpochs() {
+        val t = HomeEntryEpochTracker(listOf("a"))
+        assertEquals(mapOf("a" to 0), t.snapshot())
+        t.onTokensChanged(listOf("a", "b"))
+        assertEquals(mapOf("a" to 0, "b" to 1), t.snapshot())
+    }
+
+    @Test fun listRestoreStaleEpochGoesToTopCurrentEpochKeepsPosition() {
+        // Bucket written before the group was hidden/shown (or never written):
+        // the deep pre-hide position (category row) must not come back.
+        assertEquals(0 to 0, homeListRestoreIndex(bucketEpoch = -1, currentEpoch = 1, firstIndex = 2, firstOffset = 0, secondItemMaxOffsetPx = 48))
+        assertEquals(0 to 0, homeListRestoreIndex(bucketEpoch = 0, currentEpoch = 2, firstIndex = 3, firstOffset = 40, secondItemMaxOffsetPx = 48))
+        // Same epoch: remembered deeper position survives (visited groups keep theirs).
+        assertEquals(3 to 40, homeListRestoreIndex(bucketEpoch = 2, currentEpoch = 2, firstIndex = 3, firstOffset = 40, secondItemMaxOffsetPx = 48))
+        // Same epoch near-top residual still normalizes with the list threshold.
+        assertEquals(0 to 0, homeListRestoreIndex(bucketEpoch = 0, currentEpoch = 0, firstIndex = 1, firstOffset = 48, secondItemMaxOffsetPx = 48))
+        assertEquals(1 to 49, homeListRestoreIndex(bucketEpoch = 0, currentEpoch = 0, firstIndex = 1, firstOffset = 49, secondItemMaxOffsetPx = 48))
+    }
+
     @Test fun gridRestoreStaleEpochGoesToTopCurrentEpochKeepsPosition() {
         // Bucket written before the group was hidden/shown (or never written):
         // any remembered index is discarded in favour of the very top.
