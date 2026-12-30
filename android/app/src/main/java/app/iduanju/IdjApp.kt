@@ -6,6 +6,7 @@ import app.iduanju.core.hongguo.HongguoClient
 import app.iduanju.data.LibraryStore
 import app.iduanju.data.SettingsStore
 import app.iduanju.data.ChaseStore
+import app.iduanju.ui.home.HomeAdultAccess
 
 class IdjApp : Application(), coil.ImageLoaderFactory {
     lateinit var settings: SettingsStore
@@ -91,6 +92,18 @@ class IdjApp : Application(), coil.ImageLoaderFactory {
         // Locked at startup, so adult partitions stay unloaded here; ordinary rows
         // owned by an adult folder are sealed into that partition internally.
         runCatching { library.repairMisattributedHistoryRows(settings.homeFolders, adultUnlocked = false) }
+        // Folder ownership changes mid-session must re-run the same repair right away
+        // (by current gate state), or history recorded before a source joined an adult
+        // folder stays visible until the next cold start. Locked runs never load adult
+        // partitions; ordinary rows owned by an adult folder are sealed internally.
+        settings.onHomeFoldersChanged = {
+            runCatching {
+                library.repairMisattributedHistoryRows(
+                    settings.homeFolders,
+                    adultUnlocked = HomeAdultAccess.state.unlocked,
+                )
+            }
+        }
         // Offline-download tasks persist across restarts; finished files rejoin the
         // player's lookup so downloaded episodes play without a network round trip.
         runCatching { app.iduanju.data.VideoDownloadStore.init(this) }

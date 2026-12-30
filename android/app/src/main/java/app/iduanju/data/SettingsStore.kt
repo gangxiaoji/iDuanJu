@@ -220,6 +220,21 @@ class SettingsStore(ctx: Context) {
     var unlockedFolderIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
+    /**
+     * Invoked after every ownership-changing homeFolders publication (create, edit,
+     * move, remove, dissolve, sync replace). IdjApp registers the history repair here
+     * so a source reassigned in this session is re-attributed immediately instead of
+     * only at the next cold start.
+     */
+    @Volatile
+    var onHomeFoldersChanged: (() -> Unit)? = null
+
+    private fun publishHomeFolders(next: List<HomeFolder>) {
+        homeFolders = next
+        writeFolders(next)
+        runCatching { onHomeFoldersChanged?.invoke() }
+    }
+
     fun updateShowChannelsTab(on: Boolean) { showChannelsTab = on; sp.edit().putBoolean("stv.home.showChannels", on).apply() }
     fun updateShowMangaTab(on: Boolean) { showMangaTab = on; sp.edit().putBoolean("stv.home.showManga", on).apply() }
     fun updateShowNovelTab(on: Boolean) { showNovelTab = on; sp.edit().putBoolean("stv.home.showNovel", on).apply() }
@@ -407,9 +422,8 @@ class SettingsStore(ctx: Context) {
         }
         val folder = HomeFolder(id = fid, name = cleanName, icon = icon, sourceKeys = normKeys, lastActiveKey = normKeys.firstOrNull(), locked = locked, adult = adult, confirmedSourceKeys = confirmed)
         val nextFolders = cleanedExisting + folder
-        homeFolders = nextFolders
         if (locked) unlockedFolderIds = unlockedFolderIds - fid
-        writeFolders(nextFolders)
+        publishHomeFolders(nextFolders)
         setHomeHiddenBatch(normKeys, false)
 
         val token = "folder:$fid"
@@ -475,9 +489,8 @@ class SettingsStore(ctx: Context) {
         val savedFolders = if (updated.adult) {
             confirmUniqueAdultFolderSourceKeys(next, setOf(updated.id))
         } else next
-        homeFolders = savedFolders
         if (updated.locked) unlockedFolderIds = unlockedFolderIds - updated.id
-        writeFolders(savedFolders)
+        publishHomeFolders(savedFolders)
         setHomeHiddenBatch(normKeys, false)
         return true
     }
@@ -496,8 +509,7 @@ class SettingsStore(ctx: Context) {
         // Old sync snapshots may carry an explicit empty confirmation array; migrate only unique adult-folder sources.
         val migrated = confirmUniqueAdultFolderSourceKeys(normalized)
         // 空列表也照写：同步结果里没有文件夹即表示全部删除
-        homeFolders = migrated
-        writeFolders(migrated)
+        publishHomeFolders(migrated)
     }
 
     @Synchronized
@@ -513,8 +525,7 @@ class SettingsStore(ctx: Context) {
                 if (rem.isEmpty()) null else f.copy(sourceKeys = rem, confirmedSourceKeys = f.confirmedSourceKeys.filterNot { it == norm }, lastActiveKey = f.lastActiveKey?.takeIf { it in rem } ?: rem.first())
             }
         }
-        homeFolders = next
-        writeFolders(next)
+        publishHomeFolders(next)
         setHomeHidden(norm, false)
     }
 
@@ -534,8 +545,7 @@ class SettingsStore(ctx: Context) {
         }
         if (next != homeFolders) {
             val aliveTokens = next.map { "folder:${it.id}" }.toSet()
-            homeFolders = next
-            writeFolders(next)
+            publishHomeFolders(next)
             val cleanedOrder = homeOrder.filter { !it.startsWith("folder:") || it in aliveTokens }
             if (cleanedOrder != homeOrder) {
                 homeOrder = cleanedOrder
@@ -578,9 +588,8 @@ class SettingsStore(ctx: Context) {
     fun dissolveFolder(folderId: String, foldMembers: Boolean = false) {
         val target = homeFolders.firstOrNull { it.id == folderId } ?: return
         val next = homeFolders.filterNot { it.id == folderId }
-        homeFolders = next
         unlockedFolderIds = unlockedFolderIds - folderId
-        writeFolders(next)
+        publishHomeFolders(next)
         val token = "folder:$folderId"
         val curOrder = homeOrder.toMutableList()
         val pos = curOrder.indexOf(token)

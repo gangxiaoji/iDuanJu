@@ -1788,6 +1788,124 @@ class AdultHistoryBackupRestoreE2ETest {
         )
     }
 
+    @Test
+    fun joiningNewAdultFolderHidesExistingHistoryInSameSessionWithoutRestart() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val pluginId = "in-session-join-$suffix"
+        val key = "plugin:$pluginId"
+        val sid = PluginVideo.sid(pluginId, "in-session-join-series")
+
+        // Boss 2026-12-30 report: watched first, history exists, then the plugin is
+        // added to an 18+ folder and the folder hidden. Without an app restart the
+        // history must hide in the same session (no manual repair call below).
+        app.library.record(progress(sid, "", updatedAt = 1800L).copy(homeGroupAdult = false, seconds = 33.0))
+        assertNotNull(
+            app.library.visibleContinueWatching(emptySet(), adultUnlocked = false)
+                .firstOrNull { it.seriesId == sid },
+        )
+
+        val folder = app.settings.createFolder(
+            name = "会话内加入成人组 $suffix",
+            sourceKeys = listOf(key),
+            adult = true,
+            confirmedSourceKeys = listOf(key),
+        )
+
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        assertTrue(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = false,
+                folderId = "ordinary-shelf", folderAdult = false,
+            ).none { it.seriesId == sid },
+        )
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(33.0, stored.seconds, 0.001)
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = true,
+                folderId = folder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun movingSourceIntoExistingAdultFolderHidesExistingHistoryInSameSession() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val dummyKey = "plugin:in-session-move-dummy-$suffix"
+        val folder = app.settings.createFolder(
+            name = "会话内移入成人组 $suffix",
+            sourceKeys = listOf(dummyKey),
+            adult = true,
+            confirmedSourceKeys = listOf(dummyKey),
+        )
+        val pluginId = "in-session-move-$suffix"
+        val key = "plugin:$pluginId"
+        val sid = PluginVideo.sid(pluginId, "in-session-move-series")
+        app.library.record(progress(sid, "", updatedAt = 1900L).copy(homeGroupAdult = false, seconds = 21.0))
+
+        app.settings.moveSourceToFolder(key, folder.id)
+
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(21.0, stored.seconds, 0.001)
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = true,
+                folderId = folder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
+    @Test
+    fun editingFolderToAdultHidesExistingHistoryInSameSession() {
+        val app = RuntimeEnvironment.getApplication() as IdjApp
+        val suffix = System.nanoTime().toString()
+        val dummyKey = "plugin:in-session-edit-dummy-$suffix"
+        val folder = app.settings.createFolder(
+            name = "会话内编辑成人组 $suffix",
+            sourceKeys = listOf(dummyKey),
+            adult = false,
+            confirmedSourceKeys = listOf(dummyKey),
+        )
+        val pluginId = "in-session-edit-$suffix"
+        val key = "plugin:$pluginId"
+        val sid = PluginVideo.sid(pluginId, "in-session-edit-series")
+        app.library.record(progress(sid, "", updatedAt = 2000L).copy(homeGroupAdult = false, seconds = 7.0))
+
+        val updated = folder.copy(sourceKeys = listOf(dummyKey, key), adult = true)
+        assertTrue(app.settings.updateFolder(updated))
+
+        assertTrue(app.library.history.none { it.seriesId == sid })
+        assertTrue(
+            app.library.visibleContinueWatching(setOf(folder.id), adultUnlocked = false)
+                .none { it.seriesId == sid },
+        )
+        val stored = app.library.exportHistoryWithAdults().first { it.seriesId == sid }
+        assertEquals(folder.id, stored.homeGroupId)
+        assertTrue(stored.homeGroupAdult)
+        assertEquals(7.0, stored.seconds, 0.001)
+        assertNotNull(
+            app.library.visibleContinueWatching(
+                setOf(folder.id), adultUnlocked = true,
+                folderId = folder.id, folderAdult = true,
+            ).firstOrNull { it.seriesId == sid },
+        )
+    }
+
     private fun progress(seriesId: String, folderId: String, updatedAt: Long) = WatchProgress(
         seriesId = seriesId,
         title = seriesId,
