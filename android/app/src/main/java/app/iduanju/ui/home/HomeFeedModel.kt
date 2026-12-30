@@ -473,6 +473,39 @@ internal fun homeListRestoreIndex(
     else homeNormalizedRestoreIndex(firstIndex, firstOffset, secondItemMaxOffsetPx)
 
 /**
+ * True when this composition is the first entry under a fresh epoch: the
+ * bucket was last written under another epoch (group hidden/shown since, or
+ * never written). Such an entry must land at the very top even if some other
+ * restore path (the LazyList/LazyGrid saver in the pager) resurrects the
+ * pre-hide position around the init-time [homeListRestoreIndex] /
+ * [homeGridRestoreIndex] decision — boss 2026-12-30 12:19 on 1.1.32: first
+ * click into a just-shown hidden group still landed at the category row,
+ * while leaving and coming back landed at the top.
+ */
+internal fun homeFreshEpochEntry(bucketEpoch: Int, currentEpoch: Int): Boolean =
+    bucketEpoch != currentEpoch
+
+/**
+ * Saver-restore counterpart of the bucket restore rules above. The home
+ * savers store the entry epoch alongside [index, offset]; a value saved
+ * under another epoch (the group was hidden/shown since) restores to the
+ * very top instead of the saved position, while a same-epoch value keeps
+ * the position with the usual near-top normalization. Legacy two-element
+ * saves (no epoch element) normalize as before. Without the epoch check
+ * the saver silently bypassed the bucket/init epoch decision on the first
+ * click into a just-shown group (boss 2026-12-30 12:19, 1.1.32).
+ */
+internal fun homeSaverRestoreIndex(
+    savedIndex: Int,
+    savedOffset: Int,
+    savedEpoch: Int?,
+    currentEpoch: Int,
+    secondItemMaxOffsetPx: Int,
+): Pair<Int, Int> =
+    if (savedEpoch != null && savedEpoch != currentEpoch) 0 to 0
+    else homeNormalizedRestoreIndex(savedIndex, savedOffset, secondItemMaxOffsetPx)
+
+/**
  * Index whose plugin name the top bar may show after a swipe settles.
  * Boss 1.0.98 verdict: during a cross-group swipe the label first flashed
  * the transient edge plugin, then the landing group's remembered plugin.

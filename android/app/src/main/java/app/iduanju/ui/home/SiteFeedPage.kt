@@ -36,6 +36,7 @@ import app.iduanju.core.hongguo.HGSeries
 import app.iduanju.ui.components.*
 import app.iduanju.ui.theme.IdjThemeColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -117,8 +118,9 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     var verify by remember(key, activeCat) { mutableStateOf<app.iduanju.core.util.VerificationRequiredException?>(null) }
     // One scroll position per category; the chip row keeps its own across them.
     val entryEpoch = LocalHomeEntryEpoch.current
+    val freshEpochEntry = remember(key, activeCat, entryEpoch) { homeFreshEpochEntry(bucket.epoch, entryEpoch) }
     val gridInit = homeGridRestoreIndex(bucket.epoch, entryEpoch, bucket.firstIndex, bucket.firstOffset)
-    val grid = rememberSaveable(key, activeCat, entryEpoch, saver = rememberHomeGridSaver()) { LazyGridState(gridInit.first, gridInit.second) }
+    val grid = rememberSaveable(key, activeCat, entryEpoch, saver = rememberHomeGridSaver(entryEpoch)) { LazyGridState(gridInit.first, gridInit.second) }
     val chips = rememberLazyListState()
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
 
@@ -129,6 +131,7 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
             bucket.epoch = entryEpoch
         }
     }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.scrollToItem(0, 0) }
 
     suspend fun more(reset: Boolean = false) {
         if (loading) return
