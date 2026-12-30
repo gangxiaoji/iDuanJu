@@ -124,14 +124,19 @@ fun FeedGrid(key: String, cats: List<Pair<String, String>>, load: (String, Int) 
     val chips = rememberLazyListState()
     ReportScrolled { grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 12 }
 
+    val entryActive = LocalHomeEntryActive.current
+    val wasEntryActive = remember(key, activeCat, grid) { mutableStateOf(entryActive) }
+    SideEffect { if (entryActive) wasEntryActive.value = true }
     DisposableEffect(key, activeCat, grid, entryEpoch) {
         onDispose {
-            bucket.firstIndex = grid.firstVisibleItemIndex
-            bucket.firstOffset = grid.firstVisibleItemScrollOffset
-            bucket.epoch = entryEpoch
+            if (wasEntryActive.value) {
+                bucket.firstIndex = grid.firstVisibleItemIndex
+                bucket.firstOffset = grid.firstVisibleItemScrollOffset
+                bucket.epoch = entryEpoch
+            }
         }
     }
-    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0 }) { grid.scrollToItem(0, 0) }
+    SnapHomeFreshEpochToTop(freshEpochEntry, entryEpoch, { grid.layoutInfo.totalItemsCount }, { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }, null, entryActive) { grid.scrollToItem(0, 0) }
 
     suspend fun more(reset: Boolean = false) {
         if (loading) return

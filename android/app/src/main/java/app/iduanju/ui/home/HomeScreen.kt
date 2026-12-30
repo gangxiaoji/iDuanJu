@@ -298,6 +298,14 @@ internal val LocalHomeHeroVisible = staticCompositionLocalOf<(Boolean) -> Unit> 
 /** Scroll epoch of the current pager entry; see HomeEntryEpochTracker. */
 internal val LocalHomeEntryEpoch = staticCompositionLocalOf { 0 }
 
+/**
+ * True only while this pager page is the settled current page. Pages merely
+ * composed during a swipe (or pre-composed beside the current one) are not
+ * active: they must not mark their scroll bucket visited on dispose, and a
+ * fresh entry in one must not spend its one-shot top snap before it settles.
+ */
+internal val LocalHomeEntryActive = staticCompositionLocalOf { true }
+
 /** List-page scroll buckets scoped to one HomeScreen instance (see
  *  HomeFeedListBuckets): a process-wide cache leaked positions across
  *  HomeScreen instances — a fresh epoch counter restarting at 0 matched a
@@ -355,18 +363,14 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         derivedStateOf { homePagerEntries(topEntries, settings.unlockedFolderIds, pages.firstOrNull()) }
     }
     // Session plugin choice per folder entry token. Seeded once from the
-    // cold-restore key so a restored folder opens on the exact plugin last
-    // settled on; afterwards selector / member-strip picks update it here
-    // (and the folder's persisted lastActiveKey, as before).
+    // persisted folder memory (lastActiveKey, with the cold-restore key as
+    // fallback) so a recreated Home — back from detail/player/downloads —
+    // reopens on the plugin last picked in that group, not the stale global
+    // key; afterwards selector / member-strip picks update it here (and the
+    // persisted keys, as before).
     val entrySelections = remember {
         mutableStateMapOf<String, String>().apply {
-            val lastKey = settings.lastHomePageKey
-                ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
-            if (lastKey.isNotBlank()) {
-                val owner = topEntries.filterIsInstance<HomeTopEntry.Folder>()
-                    .firstOrNull { e -> e.members.any { it.key == lastKey } }
-                if (owner != null) put(owner.token, lastKey)
-            }
+            putAll(homeEntrySeedSelections(topEntries, settings.lastHomePageKey))
         }
     }
     fun selectedPageFor(entry: HomeTopEntry): HomePageRef =
@@ -422,6 +426,10 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         val owner = homeFolderEntryForPageKey(topEntries, key)?.folder
             ?: settings.homeFolders.firstOrNull { key in it.sourceKeys }
         if (owner != null) settings.setFolderLastActive(owner.id, key)
+        // Same-entry picks never move the pager, so the settle effect never
+        // saves the global key; without this a recreated Home seeds from the
+        // stale pre-pick key and jumps back to the group's first plugin.
+        settings.saveLastHomePageKey(key)
         if (entryIdx == pager.currentPage) {
             labelEntryIndex = entryIdx
             return
@@ -460,9 +468,11 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
         val lastKey = settings.lastHomePageKey
             ?.let(app.iduanju.data.SettingsStore::normalizeHomeKey).orEmpty()
         val target = homeEntryIndexForPageKey(pagerEntries, lastKey) ?: 0
-        // Restore the exact plugin last settled on inside its folder.
+        // Restore the exact plugin last picked/settled on inside its folder
+        // (folder memory first, global key as fallback — same seeding as above).
         (pagerEntries.getOrNull(target) as? HomeTopEntry.Folder)?.let { f ->
-            if (f.members.any { it.key == lastKey } && entrySelections[f.token] != lastKey) entrySelections[f.token] = lastKey
+            val seeded = homeEntrySeedSelections(pagerEntries, lastKey)[f.token]
+            if (seeded != null && entrySelections[f.token] != seeded) entrySelections[f.token] = seeded
         }
         if (pager.currentPage == target) {
             // Already on the restore target (initialPage path, or the saved page is
@@ -625,6 +635,7 @@ fun HomeScreen(onOpenDetail: (String, app.iduanju.data.HomeFolderPlaybackOrigin?
                 val effectiveTopInset = if (immersive || immersivePage) 0.dp else headerHeightDp
                 CompositionLocalProvider(
                     LocalHomeEntryEpoch provides (entryEpochs[entry.token] ?: 0),
+                    LocalHomeEntryActive provides (!pager.isScrollInProgress && pager.currentPage == index),
                     LocalHomeFeedListBuckets provides listBuckets,
                     LocalFeedScrolled provides report,
                     LocalHomeTopInset provides effectiveTopInset,

@@ -1,6 +1,7 @@
 package app.iduanju.ui.home
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -114,4 +115,53 @@ class HomeEntryEpochTest {
         assertEquals(0 to 0, homeSaverRestoreIndex(savedIndex = 0, savedOffset = 120, savedEpoch = 3, currentEpoch = 3, secondItemMaxOffsetPx = -1))
     }
 
+
+    @Test fun freshSnapScrollsWhenDeepOnSlowHeroAndAfterWarm() {
+        // Slow banner/hero: cold skeleton stage (heroVisible=false, topspacer
+        // counted) and the warm recheck (heroVisible=true) both must land a
+        // deep-restored fresh entry (category row) at the very top.
+        assertTrue(homeFreshSnapNeedsScroll(true, false, 5, 2, 0))
+        assertTrue(homeFreshSnapNeedsScroll(true, true, 5, 2, 0))
+        assertTrue(homeFreshSnapNeedsScroll(true, true, 5, 3, 40))
+    }
+
+    @Test fun freshSnapStaysQuietAtTrueTopColdWarmAndCached() {
+        // Cold: item 0 offset 0 inside the tall topspacer is the top.
+        assertFalse(homeFreshSnapNeedsScroll(true, false, 5, 0, 0))
+        // Warm/cached: spacer collapsed to 0dp, item 1 offset 0 renders at top.
+        assertFalse(homeFreshSnapNeedsScroll(true, true, 5, 1, 0))
+        // Cold item 1 with any offset is inside the spacer stage: still snap.
+        assertTrue(homeFreshSnapNeedsScroll(true, false, 5, 1, 12))
+    }
+
+    @Test fun visitedPageAndUnlaidOutPageNeverSnap() {
+        // Truly visited in this epoch: position retention wins, no snap.
+        assertFalse(homeFreshSnapNeedsScroll(false, true, 5, 2, 0))
+        assertFalse(homeFreshSnapNeedsScroll(false, null, 5, 7, 300))
+        // Nothing laid out yet: wait, do not scroll into an empty list.
+        assertFalse(homeFreshSnapNeedsScroll(true, true, 0, 2, 0))
+    }
+
+    @Test fun gridFreshSnapUsesStrictItemZeroRule() {
+        // Grids pass heroVisible=null: item 1 is a real second item, not a hero.
+        assertTrue(homeFreshSnapNeedsScroll(true, null, 9, 1, 0))
+        assertFalse(homeFreshSnapNeedsScroll(true, null, 9, 0, 0))
+    }
+
+    @Test fun neverVisitedBucketInCurrentEpochIsFresh() {
+        // A bucket never written by a settled visit keeps epoch -1 (default):
+        // first true entry in any epoch is fresh, including a never-loaded
+        // plugin page switched to inside its group (same group epoch).
+        assertTrue(homeFreshEpochEntry(-1, 0))
+        assertTrue(homeFreshEpochEntry(-1, 3))
+        assertFalse(homeFreshEpochEntry(0, 0))
+    }
+
+    @Test fun feedBucketKeyDiffersPerSourceEvenWithSameTabLabel() {
+        // Intra-group switch to a never-loaded source must not inherit the
+        // previous source's bucket/saver slot via a shared tab label.
+        assertEquals("feed:红果:全部榜单", homeFeedListBucketKey("红果", "全部榜单"))
+        assertTrue(homeFeedListBucketKey("红果", "全部榜单") != homeFeedListBucketKey("AI剧", "全部榜单"))
+        assertTrue(homeFeedListBucketKey("红果", "全部榜单") != homeFeedListBucketKey("红果", "剧星榜"))
+    }
 }
