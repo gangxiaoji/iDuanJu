@@ -143,6 +143,65 @@ internal object StartLinePlanner {
  * 都没有（或本集自动切换次数已用完）就停（None = 走失败态）。
  * PlayerSession.failover 只按这个结果落状态：切流同步选中态并记住画质，切线同步当前线并记住线路。
  */
+/**
+ * Pure stall accounting for the VOD buffering watchdog.
+ *
+ * Two independent clocks, both advanced by tick milliseconds:
+ * - no-progress: bufferedPosition stopped advancing (the original 15s rule);
+ * - playhead-stuck: the playhead did not advance for 30s while playback was
+ *   wanted. A trickle feed keeps nudging bufferedPosition forward and used
+ *   to reset the first clock forever, leaving a frozen frame that never
+ *   recovered; the second clock bounds that case.
+ *
+ * Ticks while the user has paused (playWhenReady == false) or the user just
+ * seeked (seek hold active) reset both clocks instead of counting: neither
+ * is a stall the watchdog may act on.
+ */
+internal class StallProgressTracker(
+    private val noProgressLimitMs: Long = 15_000L,
+    private val playheadStuckLimitMs: Long = 30_000L,
+    private val progressEpsilonMs: Long = 1_500L,
+) {
+    private var seeded = false
+    private var lastBufferedMs = 0L
+    private var lastPositionMs = 0L
+    private var noProgressMs = 0L
+    private var playheadStuckMs = 0L
+
+    /** Returns true once the stall is long enough to trigger recovery. */
+    fun tick(
+        bufferedMs: Long,
+        positionMs: Long,
+        playWhenReady: Boolean,
+        seekHoldActive: Boolean,
+        dtMs: Long = 1_000L,
+    ): Boolean {
+        if (!seeded || !playWhenReady || seekHoldActive) {
+            seeded = true
+            lastBufferedMs = bufferedMs
+            lastPositionMs = positionMs
+            noProgressMs = 0L
+            playheadStuckMs = 0L
+            return false
+        }
+        if (positionMs > lastPositionMs + progressEpsilonMs) {
+            lastPositionMs = positionMs
+            lastBufferedMs = bufferedMs
+            noProgressMs = 0L
+            playheadStuckMs = 0L
+            return false
+        }
+        if (bufferedMs > lastBufferedMs + progressEpsilonMs) {
+            lastBufferedMs = bufferedMs
+            noProgressMs = 0L
+        } else {
+            noProgressMs += dtMs
+        }
+        playheadStuckMs += dtMs
+        return noProgressMs >= noProgressLimitMs || playheadStuckMs >= playheadStuckLimitMs
+    }
+}
+
 internal object FailoverPlanner {
     sealed interface Next {
         data class Stream(val index: Int) : Next
@@ -1040,19 +1099,19 @@ class PlayerSession internal constructor(
                 if (!failover("信号中断")) reconnect()
                 return@launch
             }
-            // VOD stall watchdog: if buffering stalls without advancing bufferedPosition for 15s, recover automatically.
-            var lastBuffered = player.bufferedPosition
-            var stalledMs = 0L
-            while (stalledMs < 15_000L) {
+            // VOD stall watchdog: recover when buffering makes no progress for 15s, or when the
+            // playhead stays stuck for 30s even though bufferedPosition creeps forward. The old
+            // buffered-only timer was reset forever by trickle feeds and never recovered.
+            val tracker = StallProgressTracker()
+            while (true) {
                 delay(1_000L)
                 if (player.playbackState != Player.STATE_BUFFERING || !mediaReady) return@launch
-                val curBuffered = player.bufferedPosition
-                if (curBuffered > lastBuffered + 1_500L) {
-                    lastBuffered = curBuffered
-                    stalledMs = 0L
-                } else {
-                    stalledMs += 1_000L
-                }
+                if (tracker.tick(
+                        bufferedMs = player.bufferedPosition.coerceAtLeast(0L),
+                        positionMs = player.currentPosition.coerceAtLeast(0L),
+                        playWhenReady = player.playWhenReady,
+                        seekHoldActive = activeSeekTargetMs() != null,
+                    )) break
             }
             if (player.playbackState != Player.STATE_BUFFERING || !mediaReady) return@launch
             if (playingDownloaded()) {
@@ -1153,12 +1212,16 @@ class PlayerSession internal constructor(
         return true
     }
 
-    /** Every 250 ms while playing. */
+    /**
+     * Every 250 ms while playing. A still frame counts even while the player
+     * is loading ahead: isLoading used to exempt exactly the frozen-picture
+     * case brokeOff() exists for, so a slow trickle feed froze forever.
+     */
     private fun watchRendering() {
         val counters = listOfNotNull(player.videoDecoderCounters, player.audioDecoderCounters)
         if (counters.isEmpty() || !firstFrame || !mediaReady) return
         val n = counters.sumOf { it.ensureUpdated(); it.renderedOutputBufferCount.toLong() + it.skippedOutputBufferCount + it.droppedBufferCount }
-        if (n != renderedCount) { renderedCount = n; stillMs = 0L } else if (!player.isLoading) { stillMs += 250L; if (stillMs == 5_000L) brokeOff() }
+        if (n != renderedCount) { renderedCount = n; stillMs = 0L } else if (player.playWhenReady) { stillMs += 250L; if (stillMs == 5_000L) brokeOff() }
     }
 
     /** After a minute without trouble the next failure starts with all its options again. */
