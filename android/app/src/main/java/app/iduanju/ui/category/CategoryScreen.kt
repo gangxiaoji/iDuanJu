@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.border
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -567,6 +568,44 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
 
 internal const val WHEEL_POOL_LIMIT = 24
 internal const val WHEEL_SPIN_DURATION_MS = 2800
+/** Link-up spin while a fresh batch is being sampled: one page per turn. */
+internal const val WHEEL_WAIT_SPIN_MS_PER_TURN = 1050
+/** Final settle spin after the new batch replaces the old one. */
+internal const val WHEEL_SETTLE_DURATION_MS = 950
+/** Brief pause after landing, before the state counts as at rest. */
+internal const val WHEEL_SETTLE_PAUSE_MS = 280
+
+/** Tick radii as fractions of the disc radius. The rotating ticks and the
+ *  static top pointer share these, so both are drawn on one coordinate
+ *  spec measured from the same disc centre. */
+internal const val WHEEL_FILM_TICK_INNER_FRACTION = 0.848f
+internal const val WHEEL_MINOR_TICK_INNER_FRACTION = 0.888f
+internal const val WHEEL_TICK_OUTER_FRACTION = 0.952f
+internal const val WHEEL_POINTER_TIP_FRACTION = WHEEL_TICK_OUTER_FRACTION
+internal const val WHEEL_POINTER_BASE_FRACTION = 0.998f
+
+/** Static top-pointer tip in disc coordinates: exactly on the vertical
+ *  centre line (x = centre x), at the outer end of the tick that parks at
+ *  the top — the same point the tick drawing uses for angle -90 degrees. */
+internal fun wheelPointerTip(discSize: Size): Offset {
+    val radius = discSize.minDimension / 2f
+    return Offset(
+        discSize.width / 2f,
+        discSize.height / 2f - radius * WHEEL_POINTER_TIP_FRACTION,
+    )
+}
+
+/** Clockwise travel from any current angle (the wait-spin is usually
+ *  cancelled mid-turn) to the next exact landing on [target], plus
+ *  [extraLoops] full turns. The landing angle is congruent to
+ *  wheelRotationForIndex(target, size) mod 360, so the target tick parks
+ *  exactly under the top pointer however far the wait-spin got. */
+internal fun wheelSettleTotalDegrees(currentRotation: Float, target: Int, size: Int, extraLoops: Int = 1): Float {
+    if (size <= 0) return extraLoops * 360f
+    val base = wheelRotationForIndex(target, size)
+    val delta = ((base - currentRotation) % 360f + 360f) % 360f
+    return extraLoops * 360f + delta
+}
 
 internal fun wheelPickIndex(size: Int, lastIndex: Int, random: Random = Random.Default): Int {
     if (size == 0) return -1
@@ -1157,46 +1196,73 @@ internal fun DiscoverWheel(
                 }
                 val prevSeriesId = p.getOrNull(state.lastIndex)?.seriesId
                     ?: p.getOrNull(wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0))?.seriesId
-                // 换一批: sample a genuinely new batch across the catalogue
-                // (excluding the previous batch) instead of reshuffling the
-                // same front-ranked films; fall back to a reshuffle only
-                // when sampling yields nothing usable.
+                // 换一批 transition: keep the wheel turning on the current
+                // batch while a genuinely new batch is sampled across the
+                // catalogue (excluding the previous batch; reshuffle only
+                // as a fallback). The target pick + its cover confirmation
+                // also happen while the wait-spin is still running, so the
+                // disc never freezes waiting. Only then is the old batch
+                // replaced and the disc eased to an exact landing, with a
+                // short pause at rest.
                 val excludeIds = p.map { it.seriesId }.toSet()
                 val loader: suspend (Set<String>) -> List<HGSeries> =
                     loadFreshBatch ?: { loadPool() }
-                val sampled = try {
-                    loader(excludeIds)
-                } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
-                val newPool = sampled.ifEmpty { wheelShuffledBatch(p) }
-                val sampledFresh = sampled.isNotEmpty()
-                state.pool = newPool; p = newPool
-                if (sampledFresh) {
-                    scope.launch {
-                        val more = preloadWheelCovers(context, p)
-                        if (more.isNotEmpty()) state.readyCovers = state.readyCovers + more
+                val picked = coroutineScope {
+                    val sampleAsync = async {
+                        try {
+                            loader(excludeIds)
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
                     }
+                    val waitSpinJob = launch {
+                        while (!sampleAsync.isCompleted) {
+                            state.rotation.animateTo(
+                                state.rotation.value + 360f,
+                                tween(durationMillis = WHEEL_WAIT_SPIN_MS_PER_TURN, easing = LinearEasing),
+                            )
+                        }
+                    }
+                    var resultPool: List<HGSeries> = p
+                    var resultTarget = 0
+                    try {
+                        val sampled = sampleAsync.await()
+                        val newPool = sampled.ifEmpty { wheelShuffledBatch(p) }
+                        resultPool = newPool
+                        if (sampled.isNotEmpty()) {
+                            scope.launch {
+                                val more = preloadWheelCovers(context, newPool)
+                                if (more.isNotEmpty()) state.readyCovers = state.readyCovers + more
+                            }
+                        }
+                        var target = wheelPickIndex(newPool.size, -1)
+                        var guard = 0
+                        while (newPool.size > 1 && newPool.getOrNull(target)?.seriesId == prevSeriesId && guard < 8) {
+                            target = wheelPickIndex(newPool.size, -1); guard++
+                        }
+                        if (newPool.size > 1 && newPool.getOrNull(target)?.seriesId == prevSeriesId) {
+                            target = newPool.indexOfFirst { it.seriesId != prevSeriesId }.coerceAtLeast(0)
+                        }
+                        resultTarget = target
+                        val targetCover = newPool.getOrNull(target)?.let { wheelDisplayCover(newPool, it) }.orEmpty()
+                        if (targetCover.isNotBlank() && targetCover !in state.readyCovers &&
+                            preloadWheelCover(context, targetCover)
+                        ) {
+                            state.readyCovers = state.readyCovers + targetCover
+                        }
+                    } finally {
+                        waitSpinJob.cancel()
+                        waitSpinJob.join()
+                    }
+                    resultPool to resultTarget
                 }
-                var target = wheelPickIndex(p.size, -1)
-                var guard = 0
-                while (p.size > 1 && p.getOrNull(target)?.seriesId == prevSeriesId && guard < 8) {
-                    target = wheelPickIndex(p.size, -1); guard++
-                }
-                if (p.size > 1 && p.getOrNull(target)?.seriesId == prevSeriesId) {
-                    target = p.indexOfFirst { it.seriesId != prevSeriesId }.coerceAtLeast(0)
-                }
-                val targetCover = p.getOrNull(target)?.let { wheelDisplayCover(p, it) }.orEmpty()
-                if (targetCover.isNotBlank() && targetCover !in state.readyCovers &&
-                    preloadWheelCover(context, targetCover)
-                ) {
-                    state.readyCovers = state.readyCovers + targetCover
-                }
-                val fromIndex = wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0)
-                val total = wheelSpinTotalDegrees(p.size, fromIndex, target)
+                val (newPool, target) = picked
+                state.pool = newPool; p = newPool
+                val total = wheelSettleTotalDegrees(state.rotation.value, target, p.size, extraLoops = 1)
                 state.rotation.animateTo(
                     state.rotation.value + total,
-                    tween(durationMillis = WHEEL_SPIN_DURATION_MS, easing = CubicBezierEasing(0.85f, 0.0f, 0.15f, 1.0f)),
+                    tween(durationMillis = WHEEL_SETTLE_DURATION_MS, easing = CubicBezierEasing(0.12f, 0.0f, 0.15f, 1.0f)),
                 )
                 state.lastIndex = target; state.landedIndex = target
+                delay(WHEEL_SETTLE_PAUSE_MS)
             } catch (e: CancellationException) { state.spinning = false; throw e }
             catch (e: Exception) { state.message = "换一批失败，检查网络后重试" }
             state.spinning = false
@@ -1251,16 +1317,17 @@ internal fun DiscoverWheel(
                 }
                 if (state.message != null) Text(state.message!!, color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 GlassButton(
-                    when {
-                        isSpinning -> "换一批中…"
-                        state.loading && state.pool.isEmpty() -> "准备中…"
-                        else -> "换一批"
-                    },
-                    Modifier.padding(top = 14.dp).testTag("discover.wheel.draw"),
+                    // Label and size never change while busy: only the
+                    // shuffle icon swaps for a spinner and the button dims,
+                    // so tapping 换一批 cannot suddenly grow it taller or
+                    // wrap it onto two lines while the disc keeps turning.
+                    "换一批",
+                    Modifier.padding(top = 14.dp).height(42.dp).testTag("discover.wheel.draw"),
                     tone = ButtonTone.Primary,
                     size = ButtonSize.Regular,
                     icon = Icons.Rounded.Shuffle,
                     enabled = !state.loading && !isSpinning,
+                    loading = isSpinning || (state.loading && state.pool.isEmpty()),
                 ) { draw() }
             }
             Box(
@@ -1299,12 +1366,14 @@ internal fun DiscoverWheel(
                         }
                     },
             ) {
-                // Dial face (bezel, soft tick track, top pointer and the red
-                // clockwise arc) is a generated image asset; only the rotating
-                // ticks are drawn here, because they must stay pool-aligned
-                // (a film tick parked exactly under the pointer for every
-                // pool size) — now thin, muted and short so they sit inside
-                // the image's track instead of reading as hard black bars.
+                // Dial face (bezel, soft tick track and the red clockwise
+                // arc) is a generated image asset; the rotating ticks are
+                // drawn here because they must stay pool-aligned (a film
+                // tick parked exactly under the pointer for every pool
+                // size) — thin, muted and short inside the image's track.
+                // The static top pointer is drawn separately below on the
+                // same centre/radius spec, so its head is dead centre on
+                // the top tick by construction.
                 Image(
                     painterResource(app.iduanju.R.drawable.wheel_dial_overlay),
                     contentDescription = null,
@@ -1319,11 +1388,11 @@ internal fun DiscoverWheel(
                     for (i in 0 until tickCount) {
                         val isFilmTick = poolSize > 0 && i % subdiv == 0
                         val a = Math.toRadians(-90.0 + i * 360.0 / tickCount)
-                        val inner = radius * (if (isFilmTick) 0.848f else 0.888f)
+                        val inner = radius * (if (isFilmTick) WHEEL_FILM_TICK_INNER_FRACTION else WHEEL_MINOR_TICK_INNER_FRACTION)
                         drawLine(
                             color = c.text.copy(alpha = if (isFilmTick) 0.52f else 0.24f),
                             start = discCenter + Offset(cos(a).toFloat() * inner, sin(a).toFloat() * inner),
-                            end = discCenter + Offset(cos(a).toFloat() * radius * 0.952f, sin(a).toFloat() * radius * 0.952f),
+                            end = discCenter + Offset(cos(a).toFloat() * radius * WHEEL_TICK_OUTER_FRACTION, sin(a).toFloat() * radius * WHEEL_TICK_OUTER_FRACTION),
                             strokeWidth = (if (isFilmTick) 1.9f else 1.1f).dp.toPx(),
                             cap = StrokeCap.Round,
                         )
@@ -1332,6 +1401,24 @@ internal fun DiscoverWheel(
                         color = c.text.copy(alpha = 0.12f), radius = radius * 0.798f, center = discCenter,
                         style = Stroke(width = 1.5.dp.toPx()),
                     )
+                }
+                // Static top pointer, drawn after (above) the rotating
+                // ticks on the same disc-centre/radius spec: its tip sits
+                // exactly on the vertical centre line at the outer end of
+                // the top tick, so a parked disc always points its selected
+                // tick straight at the pointer head, dead centre.
+                Canvas(Modifier.fillMaxSize()) {
+                    val tip = wheelPointerTip(size)
+                    val discRadius = size.minDimension / 2f
+                    val baseY = size.height / 2f - discRadius * WHEEL_POINTER_BASE_FRACTION
+                    val halfWidth = discRadius * 0.046f
+                    val path = Path().apply {
+                        moveTo(tip.x, tip.y)
+                        lineTo(tip.x + halfWidth, baseY)
+                        lineTo(tip.x - halfWidth, baseY)
+                        close()
+                    }
+                    drawPath(path, c.text)
                 }
                 Box(
                     Modifier.align(Alignment.Center).size(134.dp).testTag("discover.wheel.cover")
@@ -1361,6 +1448,83 @@ internal fun DiscoverWheel(
                             else Text("暂无影片", color = c.secondary, fontSize = 12.sp)
                         }
                     }
+                }
+                // Static watch-glass layer (topmost, never rotates): a soft
+                // diagonal sheen in the upper-left, a bright chamfer arc
+                // catching the bezel edge and a faint shade arc on the
+                // lower-right, all on the same centre/radius spec as the
+                // ticks and pointer. Alphas stay low and no overall tint
+                // is drawn over the disc, so the cover, ticks, pointer and
+                // red arc underneath stay clear and readable. The bezel
+                // arcs leave a gap at the top centre so nothing crosses
+                // the pointer head.
+                Canvas(Modifier.fillMaxSize()) {
+                    val glassCenter = Offset(size.width / 2f, size.height / 2f)
+                    val glassRadius = size.minDimension / 2f
+                    // Broad soft sheen blob, upper-left (fades before the
+                    // pointer at the top centre).
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0f)),
+                            center = glassCenter + Offset(-glassRadius * 0.38f, -glassRadius * 0.38f),
+                            radius = glassRadius * 0.62f,
+                        ),
+                        center = glassCenter,
+                        radius = glassRadius,
+                    )
+                    // Diagonal glass streak toward the centre, layered
+                    // wide-to-narrow so its edges stay soft; it stops well
+                    // short of the centre and never reaches the pointer.
+                    val streakStart = glassCenter + Offset(-glassRadius * 0.66f, -glassRadius * 0.66f)
+                    val streakEnd = glassCenter + Offset(-glassRadius * 0.22f, -glassRadius * 0.22f)
+                    listOf(glassRadius * 0.20f to 0.05f, glassRadius * 0.13f to 0.08f, glassRadius * 0.06f to 0.11f).forEach { (strokeW, alpha) ->
+                        drawLine(Color.White.copy(alpha = alpha), streakStart, streakEnd, strokeWidth = strokeW, cap = StrokeCap.Round)
+                    }
+                    // Chamfer ring catching the light, with a gap at the
+                    // top centre (260..280 degrees) around the pointer.
+                    val chamferStyle = Stroke(width = 1.5.dp.toPx())
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.16f), startAngle = 180f, sweepAngle = 80f, useCenter = false,
+                        topLeft = glassCenter - Offset(glassRadius * 0.972f, glassRadius * 0.972f),
+                        size = Size(glassRadius * 0.972f * 2f, glassRadius * 0.972f * 2f),
+                        style = chamferStyle,
+                    )
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.16f), startAngle = 280f, sweepAngle = 260f, useCenter = false,
+                        topLeft = glassCenter - Offset(glassRadius * 0.972f, glassRadius * 0.972f),
+                        size = Size(glassRadius * 0.972f * 2f, glassRadius * 0.972f * 2f),
+                        style = chamferStyle,
+                    )
+                    // Bright bezel edge highlight along the top (same gap
+                    // at the pointer), and a faint shade arc low-right for
+                    // rim depth.
+                    val bezelStyle = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.5f), startAngle = 180f, sweepAngle = 80f, useCenter = false,
+                        topLeft = glassCenter - Offset(glassRadius * 0.985f, glassRadius * 0.985f),
+                        size = Size(glassRadius * 0.985f * 2f, glassRadius * 0.985f * 2f),
+                        style = bezelStyle,
+                    )
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.5f), startAngle = 280f, sweepAngle = 70f, useCenter = false,
+                        topLeft = glassCenter - Offset(glassRadius * 0.985f, glassRadius * 0.985f),
+                        size = Size(glassRadius * 0.985f * 2f, glassRadius * 0.985f * 2f),
+                        style = bezelStyle,
+                    )
+                    drawArc(
+                        color = Color.Black.copy(alpha = 0.14f), startAngle = 20f, sweepAngle = 110f, useCenter = false,
+                        topLeft = glassCenter - Offset(glassRadius * 0.985f, glassRadius * 0.985f),
+                        size = Size(glassRadius * 0.985f * 2f, glassRadius * 0.985f * 2f),
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                    // Soft inner shadow just outside the centre cover, so
+                    // the glass sits over a recessed dial centre.
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.10f),
+                        radius = glassRadius * 0.782f,
+                        center = glassCenter,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
                 }
             }
         }
