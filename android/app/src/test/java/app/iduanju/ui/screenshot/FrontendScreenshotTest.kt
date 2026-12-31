@@ -1923,6 +1923,39 @@ class FrontendScreenshotTest {
     }
 
     @Test
+    fun discoverWheelCoverFallbackLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = listOf(
+            shotSeries("wheel-1", "转盘剧目 1", covers[0], 45, 50_000_000L),
+            shotSeries("wheel-2", "转盘剧目 2无封面", "", 50, 50_000_000L),
+            shotSeries("wheel-3", "转盘剧目 3", covers[2], 55, 50_000_000L),
+            shotSeries("wheel-4", "转盘剧目 4", covers[3], 60, 50_000_000L),
+        )
+        // Landed on item 2 whose cover is blank: title stays item 2, centre
+        // cover falls back to the first usable pool cover (item 1).
+        capture("discover-wheel-cover-fallback-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewLandedIndex = 1)
+            }
+        }
+    }
+
+    @Test
+    fun searchHotRestoredLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val hot = (1..20).map { i -> shotSeries("hot-$i", "热搜剧目 $i", covers[i % covers.size], 60 + i, 90_000_000L - i * 1_000_000L) }
+        // Restored landing at the 5th film (as after returning from detail):
+        // centre cover, circled 05 and the integrated red needle all agree.
+        capture("search-hot-restored-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxSize().background(IdjThemeColors.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                HotCarousel(hot = hot, onOpenDetail = {}, onSearchTitle = {}, previewPosition = 4f)
+            }
+        }
+    }
+
+    @Test
     fun searchHotMidDragLight() {
         seedShotData()
         val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
