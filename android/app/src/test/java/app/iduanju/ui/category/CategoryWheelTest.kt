@@ -176,6 +176,36 @@ class CategoryWheelTest {
     }
 
     @Test
+    fun readyCoverIndicesOnlyLoadedCovers() {
+        fun film(id: String, cover: String) =
+            app.iduanju.core.hongguo.HGSeries(seriesId = id, title = id, cover = cover)
+        val pool = listOf(film("a", "cov-a"), film("b", "cov-b"), film("c", "cov-c"), film("d", "cov-d"))
+        val ready = setOf("cov-b", "cov-d")
+        assertEquals(listOf(1, 3), wheelReadyCoverIndices(pool, ready))
+        // The initial pick is restricted to confirmed-loaded covers.
+        repeat(50) { assertTrue(wheelPickIndexFrom(listOf(1, 3), Random(it)) in listOf(1, 3)) }
+        assertEquals(-1, wheelPickIndexFrom(emptyList()))
+        assertEquals(emptyList<Int>(), wheelReadyCoverIndices(pool, emptySet()))
+    }
+
+    @Test
+    fun coverReadyUsesDisplayFallbackCover() {
+        fun film(id: String, cover: String) =
+            app.iduanju.core.hongguo.HGSeries(seriesId = id, title = id, cover = cover)
+        val blank = film("b", "")
+        val first = film("a", "cov-a")
+        val second = film("c", "cov-c")
+        val pool = listOf(first, blank, second)
+        // Blank item displays the first usable cover: ready iff that one loaded.
+        assertTrue(wheelCoverReady(pool, blank, setOf("cov-a")))
+        assertTrue(!wheelCoverReady(pool, blank, setOf("cov-c")))
+        assertTrue(wheelCoverReady(pool, second, setOf("cov-c")))
+        assertTrue(!wheelCoverReady(pool, second, setOf("cov-a")))
+        assertEquals("cov-a", wheelDisplayCover(pool, blank))
+        assertEquals(listOf(0, 1), wheelReadyCoverIndices(pool, setOf("cov-a")))
+    }
+
+    @Test
     fun poolKeyAndWarmOrderAndInitializeOnce() {
         assertEquals("pid|", wheelPoolKey("pid", emptyList()))
         assertEquals("pid|a,b", wheelPoolKey("pid", listOf("b", "a")))

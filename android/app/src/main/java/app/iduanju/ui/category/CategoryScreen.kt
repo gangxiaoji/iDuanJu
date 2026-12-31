@@ -76,6 +76,13 @@ import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -647,6 +654,29 @@ internal fun wheelWarmCandidateIds(preferredId: String?, candidateIds: List<Stri
 internal fun wheelCoverSeries(pool: List<HGSeries>, item: HGSeries): HGSeries =
     if (item.cover.isNotBlank()) item else pool.firstOrNull { it.cover.isNotBlank() } ?: item
 
+/** Cover URL actually shown in the centre for [item] (its own, or the
+ *  pool's first usable one when it has none). */
+internal fun wheelDisplayCover(pool: List<HGSeries>, item: HGSeries): String =
+    wheelCoverSeries(pool, item).cover
+
+/** True when the cover that would be displayed for [item] is already in
+ *  [readyCovers] (executed into Coil's cache), so showing it cannot flash
+ *  the grey placeholder. */
+internal fun wheelCoverReady(pool: List<HGSeries>, item: HGSeries, readyCovers: Set<String>): Boolean =
+    wheelDisplayCover(pool, item).let { it.isNotBlank() && it in readyCovers }
+
+/** Pool indices whose display cover is already loaded. The initial pick
+ *  for a fresh entry is restricted to these whenever any exist, which is
+ *  what guarantees the first frame shows a loaded cover, not a placeholder. */
+internal fun wheelReadyCoverIndices(pool: List<HGSeries>, readyCovers: Set<String>): List<Int> =
+    pool.indices.filter { wheelCoverReady(pool, pool[it], readyCovers) }
+
+/** Random pick restricted to [candidates]; -1 when there are none. */
+internal fun wheelPickIndexFrom(candidates: List<Int>, random: Random = Random.Default): Int =
+    if (candidates.isEmpty()) -1 else candidates[random.nextInt(candidates.size)]
+
+internal fun wheelCoverMemoryKey(cover: String): String = "wheel-cover:$cover"
+
 /** Tick count for the dial: one long film tick per pool entry plus minor
  *  ticks subdividing each step, at least ~36 ticks total. Because the count
  *  is a multiple of the pool size, a parked disc always has a film tick
@@ -680,14 +710,36 @@ internal fun wheelDragRotationForAngle(startRotation: Float, totalClockwiseDegre
  *  reuses the same batch and selection untouched. */
 internal fun wheelShouldInitialize(startedKey: String?, poolKey: String): Boolean = startedKey != poolKey
 
-internal fun preloadWheelCover(context: android.content.Context, cover: String) {
-    if (cover.isBlank()) return
-    runCatching {
-        context.imageLoader.enqueue(
-            coil.request.ImageRequest.Builder(context).data(cover).size(360, 360).build(),
-        )
-    }
+internal fun wheelCoverRequest(context: android.content.Context, cover: String): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(posterImageModel(cover))
+        .size(360, 360)
+        .memoryCacheKey(wheelCoverMemoryKey(cover))
+        .build()
+
+/** Loads [cover] into Coil's cache and only returns after the bytes are in
+ *  (SuccessResult): the centre display uses the identical request + memory
+ *  key, so a completed preload is what the first frame actually hits.
+ *  Fire-and-forget enqueue was the 1.1.44 leak: the request sat in Coil's
+ *  queue behind the other pool covers while the frame already showed the
+ *  placeholder. */
+internal suspend fun preloadWheelCover(context: android.content.Context, cover: String): Boolean {
+    if (cover.isBlank()) return false
+    val result = runCatching { context.imageLoader.execute(wheelCoverRequest(context, cover)) }.getOrNull()
+    return result is SuccessResult
 }
+
+/** Executes loads for every distinct non-blank cover in [pool] (in parallel)
+ *  and returns the set of cover URLs now confirmed in cache. */
+internal suspend fun preloadWheelCovers(context: android.content.Context, pool: List<HGSeries>): Set<String> =
+    coroutineScope {
+        pool.map { it.cover }.filter { it.isNotBlank() }.distinct()
+            .map { cover -> async { cover to preloadWheelCover(context, cover) } }
+            .awaitAll()
+            .filter { it.second }
+            .map { it.first }
+            .toSet()
+    }
 
 /** Wheel state kept in the find page's ViewModel (CategoryState), so the
  *  batch, rotation and landed selection survive pushing detail and popping
@@ -701,6 +753,7 @@ class DiscoverWheelState(initialRotation: Float = 0f) {
     var landedIndex by mutableIntStateOf(-1)
     var message by mutableStateOf<String?>(null)
     var lastIndex by mutableIntStateOf(-1)
+    var readyCovers by mutableStateOf<Set<String>>(emptySet())
     val rotation = Animatable(initialRotation)
     var job: Job? = null
     var settleJob: Job? = null
@@ -718,6 +771,7 @@ internal object DiscoverWheelPreload {
     @Volatile private var cachedKey: String? = null
     @Volatile private var cachedPool: List<HGSeries> = emptyList()
     @Volatile private var fallbackPool: List<HGSeries> = emptyList()
+    @Volatile private var readyCovers: Set<String> = emptySet()
     @Volatile private var warmJob: Job? = null
     private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -725,6 +779,15 @@ internal object DiscoverWheelPreload {
         if (cachedKey == key) cachedPool.takeIf { it.isNotEmpty() } else null
 
     fun fallback(): List<HGSeries>? = fallbackPool.takeIf { it.isNotEmpty() }
+
+    /** Covers confirmed loaded (executed to SuccessResult) by the warm-up. */
+    fun readyCovers(): Set<String> = readyCovers
+
+    /** Joins an in-flight warm-up so entering the find page early waits for
+     *  covers to actually land instead of fetching again and flashing grey. */
+    suspend fun awaitWarm() {
+        runCatching { warmJob?.join() }
+    }
 
     fun warm(context: android.content.Context, candidateIds: List<String>) {
         val appCtx = context.applicationContext
@@ -737,8 +800,11 @@ internal object DiscoverWheelPreload {
                     fetchWheelPool(pid, emptyList())
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
                 if (fetched.isNotEmpty()) {
+                    // Publish the pool only after its covers have actually
+                    // been executed into cache: cached()/fallback() becoming
+                    // non-null is the "ready to show at once" signal.
+                    readyCovers = preloadWheelCovers(appCtx, fetched)
                     cachedPool = fetched; cachedKey = key; fallbackPool = fetched
-                    fetched.forEach { preloadWheelCover(appCtx, it.cover) }
                     return@launch
                 }
             }
@@ -799,17 +865,18 @@ internal fun DiscoverWheel(
         }
     }
 
-    fun initialIndexFor(size: Int): Int? =
-        previewLandedIndex ?: previewInitialIndex
-            ?: if (previewRotationDegrees != null) null else wheelPickIndex(size, -1)
-
-    fun preloadCover(cover: String) = preloadWheelCover(context, cover)
+    fun initialIndexFor(size: Int): Int? {
+        if (previewLandedIndex != null) return previewLandedIndex
+        if (previewInitialIndex != null) return previewInitialIndex
+        if (previewRotationDegrees != null) return null
+        val readyIdx = wheelReadyCoverIndices(state.pool, state.readyCovers)
+        return if (readyIdx.isNotEmpty()) wheelPickIndexFrom(readyIdx) else wheelPickIndex(size, -1)
+    }
 
     suspend fun landOnRandomInitial(size: Int) {
         val idx = initialIndexFor(size) ?: return
         state.lastIndex = idx
         if (previewRotationDegrees == null) state.rotation.snapTo(wheelRotationForIndex(idx, size))
-        state.pool.getOrNull(idx)?.cover?.let { preloadCover(it) }
     }
 
     LaunchedEffect(poolKey) {
@@ -828,23 +895,42 @@ internal fun DiscoverWheel(
             state.loading = false
             return@LaunchedEffect
         }
-        val cached = DiscoverWheelPreload.cached(poolKey)
-        val fallback = if (poolKey.endsWith("|")) DiscoverWheelPreload.fallback() else null
-        val seed = cached ?: fallback ?: initialPool.takeIf { it.isNotEmpty() }
+        var seed = DiscoverWheelPreload.cached(poolKey)
+            ?: if (poolKey.endsWith("|")) DiscoverWheelPreload.fallback() else null
+            ?: initialPool.takeIf { it.isNotEmpty() }
+        if (seed == null && initialPool.isEmpty()) {
+            // Entering before the app-start warm-up finished: join it rather
+            // than fetching again and showing a not-yet-loaded cover.
+            state.loading = true
+            DiscoverWheelPreload.awaitWarm()
+            seed = DiscoverWheelPreload.cached(poolKey)
+                ?: if (poolKey.endsWith("|")) DiscoverWheelPreload.fallback() else null
+        }
         if (seed != null) {
+            val warmedReady = DiscoverWheelPreload.readyCovers()
+            if (warmedReady.isNotEmpty()) {
+                state.readyCovers = state.readyCovers + warmedReady.intersect(seed.map { it.cover }.toSet())
+            }
             state.pool = seed
             state.loading = false
             landOnRandomInitial(seed.size)
-            seed.forEach { preloadCover(it.cover) }
+            // Finish any covers the warm-up did not confirm (e.g. a seed
+            // supplied by previews / a pool fetched before this ready
+            // tracking existed); the initial pick above already sits on a
+            // confirmed cover whenever one exists.
+            val more = preloadWheelCovers(context, seed)
+            if (more.isNotEmpty()) state.readyCovers = state.readyCovers + more
         } else {
             state.loading = true
             try {
                 val fetched = loadPool()
-                state.pool = fetched
                 if (fetched.isNotEmpty()) {
-                    landOnRandomInitial(fetched.size)
-                    fetched.forEach { preloadCover(it.cover) }
+                    // Await the executes before the pool is shown: the first
+                    // frame goes up with the selected cover already in cache.
+                    state.readyCovers = preloadWheelCovers(context, fetched)
                 }
+                state.pool = fetched
+                if (fetched.isNotEmpty()) landOnRandomInitial(fetched.size)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { state.message = "转盘加载失败，检查网络后重试" }
             state.loading = false
@@ -859,6 +945,12 @@ internal fun DiscoverWheel(
             state.rotation.animateTo(targetRot, tween(durationMillis = 240, easing = FastOutSlowInEasing))
             val idx = wheelIndexForRotation(state.rotation.value, state.pool.size).coerceAtLeast(0)
             state.lastIndex = idx; state.landedIndex = idx
+            val landedCover = state.pool.getOrNull(idx)?.let { wheelDisplayCover(state.pool, it) }.orEmpty()
+            if (landedCover.isNotBlank() && landedCover !in state.readyCovers &&
+                preloadWheelCover(context, landedCover)
+            ) {
+                state.readyCovers = state.readyCovers + landedCover
+            }
         }
     }
 
@@ -870,7 +962,9 @@ internal fun DiscoverWheel(
                 var p = state.pool
                 if (p.isEmpty()) {
                     state.loading = true
-                    p = loadPool(); state.pool = p; state.loading = false
+                    p = loadPool()
+                    if (p.isNotEmpty()) state.readyCovers = preloadWheelCovers(context, p)
+                    state.pool = p; state.loading = false
                     if (p.isNotEmpty()) landOnRandomInitial(p.size)
                 }
                 if (p.isEmpty()) {
@@ -892,7 +986,12 @@ internal fun DiscoverWheel(
                 if (p.size > 1 && p.getOrNull(target)?.seriesId == prevSeriesId) {
                     target = p.indexOfFirst { it.seriesId != prevSeriesId }.coerceAtLeast(0)
                 }
-                p.getOrNull(target)?.cover?.let { preloadCover(it) }
+                val targetCover = p.getOrNull(target)?.let { wheelDisplayCover(p, it) }.orEmpty()
+                if (targetCover.isNotBlank() && targetCover !in state.readyCovers &&
+                    preloadWheelCover(context, targetCover)
+                ) {
+                    state.readyCovers = state.readyCovers + targetCover
+                }
                 val fromIndex = wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0)
                 val total = wheelSpinTotalDegrees(p.size, fromIndex, target)
                 state.rotation.animateTo(
@@ -987,38 +1086,39 @@ internal fun DiscoverWheel(
                         }
                     },
             ) {
+                // Dial face (bezel, soft tick track, top pointer and the red
+                // clockwise arc) is a generated image asset; only the rotating
+                // ticks are drawn here, because they must stay pool-aligned
+                // (a film tick parked exactly under the pointer for every
+                // pool size) — now thin, muted and short so they sit inside
+                // the image's track instead of reading as hard black bars.
+                Image(
+                    painterResource(app.iduanju.R.drawable.wheel_dial_overlay),
+                    contentDescription = null,
+                    Modifier.fillMaxSize(),
+                    contentScale = ContentScale.FillBounds,
+                )
                 Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = state.rotation.value }) {
                     val discCenter = Offset(this.size.width / 2f, this.size.height / 2f)
                     val radius = this.size.minDimension / 2f
-                    drawCircle(color = c.card, radius = radius, center = discCenter)
-                    // Tick band on a soft track: one long film tick per pool
-                    // entry (pool-aligned, so a parked film tick sits exactly
-                    // at the top pointer) plus minor subdivision ticks. The
-                    // band starts well outside the centre cover, leaving a
-                    // clear gap ring between cover edge and tick ends.
-                    drawCircle(
-                        color = c.secondary.copy(alpha = 0.16f), radius = radius * 0.905f, center = discCenter,
-                        style = Stroke(width = 8.dp.toPx()),
-                    )
                     val tickCount = wheelTickCount(poolSize)
                     val subdiv = if (poolSize > 0) tickCount / poolSize else 1
                     for (i in 0 until tickCount) {
                         val isFilmTick = poolSize > 0 && i % subdiv == 0
                         val a = Math.toRadians(-90.0 + i * 360.0 / tickCount)
-                        val inner = radius * (if (isFilmTick) 0.835f else 0.865f)
+                        val inner = radius * (if (isFilmTick) 0.848f else 0.888f)
                         drawLine(
-                            color = c.text.copy(alpha = if (isFilmTick) 0.72f else 0.38f),
+                            color = c.text.copy(alpha = if (isFilmTick) 0.52f else 0.24f),
                             start = discCenter + Offset(cos(a).toFloat() * inner, sin(a).toFloat() * inner),
-                            end = discCenter + Offset(cos(a).toFloat() * radius * 0.965f, sin(a).toFloat() * radius * 0.965f),
-                            strokeWidth = (if (isFilmTick) 2.6f else 1.6f).dp.toPx(),
+                            end = discCenter + Offset(cos(a).toFloat() * radius * 0.952f, sin(a).toFloat() * radius * 0.952f),
+                            strokeWidth = (if (isFilmTick) 1.9f else 1.1f).dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                     }
                     drawCircle(
-                        color = c.text.copy(alpha = 0.20f), radius = radius * 0.795f, center = discCenter,
-                        style = Stroke(width = 2.dp.toPx()),
+                        color = c.text.copy(alpha = 0.12f), radius = radius * 0.798f, center = discCenter,
+                        style = Stroke(width = 1.5.dp.toPx()),
                     )
-                    drawCircle(color = c.secondary.copy(alpha = 0.30f), radius = radius - 1.dp.toPx(), center = discCenter, style = Stroke(width = 2.dp.toPx()))
                 }
                 Box(
                     Modifier.align(Alignment.Center).size(134.dp).testTag("discover.wheel.cover")
@@ -1032,7 +1132,12 @@ internal fun DiscoverWheel(
                     if (displayItem != null && coverItem != null) {
                         Crossfade(targetState = coverItem.seriesId, animationSpec = tween(220), label = "wheelCover") { sid ->
                             val poolItem = state.pool.firstOrNull { it.seriesId == sid } ?: coverItem
-                            PosterArt(poolItem.cover, Modifier.fillMaxSize().clip(CircleShape))
+                            val coverReq = remember(poolItem.cover) { wheelCoverRequest(context, poolItem.cover) }
+                            AsyncImage(
+                                coverReq, null,
+                                Modifier.fillMaxSize().clip(CircleShape).background(c.glass),
+                                contentScale = ContentScale.Crop,
+                            )
                         }
                         if (state.landedIndex >= 0) {
                             Box(Modifier.matchParentSize().clip(CircleShape).border(3.dp, c.accent, CircleShape))
@@ -1043,44 +1148,6 @@ internal fun DiscoverWheel(
                             else Text("暂无影片", color = c.secondary, fontSize = 12.sp)
                         }
                     }
-                }
-                // Static overlay drawn in disc coordinates (never rotates):
-                // the top pointer is centred on a film tick and its tip
-                // reaches the tick band; the red clockwise arc rides the
-                // outer bezel radius (tangent) with its arrowhead on the
-                // same circle, so both sit on the rim instead of floating.
-                Canvas(Modifier.fillMaxSize()) {
-                    val cx = this.size.width / 2f
-                    val cy = this.size.height / 2f
-                    val rimR = this.size.minDimension / 2f
-                    val tipY = cy - rimR * 0.85f
-                    val baseY = cy - rimR + 1.dp.toPx()
-                    val halfW = 8.dp.toPx()
-                    val pointer = Path().apply {
-                        moveTo(cx - halfW, baseY)
-                        lineTo(cx + halfW, baseY)
-                        lineTo(cx, tipY)
-                        close()
-                    }
-                    drawPath(pointer, c.text.copy(alpha = 0.88f))
-                    val stroke = 4.dp.toPx()
-                    val arcR = rimR - 2.5.dp.toPx()
-                    val startAngle = -78f
-                    val sweepAngle = 52f
-                    drawArc(
-                        color = Color(0xFFE5484D), startAngle = startAngle, sweepAngle = sweepAngle, useCenter = false,
-                        topLeft = Offset(cx - arcR, cy - arcR), size = Size(arcR * 2f, arcR * 2f),
-                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                    )
-                    val endRad = Math.toRadians((startAngle + sweepAngle).toDouble())
-                    val ex = cx + cos(endRad).toFloat() * arcR
-                    val ey = cy + sin(endRad).toFloat() * arcR
-                    val tx = -sin(endRad).toFloat(); val ty = cos(endRad).toFloat()
-                    val nx = cos(endRad).toFloat(); val ny = sin(endRad).toFloat()
-                    val tip = Offset(ex + tx * 9.dp.toPx(), ey + ty * 9.dp.toPx())
-                    val b1 = Offset(ex - nx * 6.dp.toPx() - tx * 1.dp.toPx(), ey - ny * 6.dp.toPx() - ty * 1.dp.toPx())
-                    val b2 = Offset(ex + nx * 6.dp.toPx() - tx * 1.dp.toPx(), ey + ny * 6.dp.toPx() - ty * 1.dp.toPx())
-                    drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(b1.x, b1.y); lineTo(b2.x, b2.y); close() }, Color(0xFFE5484D))
                 }
             }
         }
