@@ -412,6 +412,19 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                 }
             }
             val count = items.size
+            // Synchronous skeleton gate (find page only): the wheel block and
+            // the below filter/grid first screen reveal together, only when
+            // the wheel batch+cover is ready (or settled empty/failed) AND
+            // the grid/filter first screen is ready. Until then both show
+            // skeletons; an empty/failed side settles honestly instead of
+            // skeletoning forever.
+            val wheelKeyNow = wheelPoolKey(activeFilterPlugin?.id.orEmpty(), selected.values.filter { it.isNotEmpty() }.sorted())
+            val wheelStateNow = vm.wheelState
+            val wheelReadyNow = wheelStateNow.loadedKey == wheelKeyNow && wheelStateNow.pool.isNotEmpty() && !wheelStateNow.loading
+            val wheelSettledNow = wheelStateNow.loadedKey == wheelKeyNow && !wheelStateNow.loading && wheelStateNow.pool.isEmpty()
+            val gridFinishedNow = !loading && (err != null || panelErr != null || vm.loadedKey != null)
+            val gridReadyNow = wheelGridReady(count > 0, gridFinishedNow)
+            val revealNow = wheelRevealReady(wheelReadyNow, wheelSettledNow, gridReadyNow)
             if (!filterMode) {
                 if (rankPlugins.isEmpty()) {
                     item("emptyPlugins", full, "empty") {
@@ -474,6 +487,8 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                         Column(Modifier.padding(top = 22.dp)) {
                             DiscoverWheel(
                                 loadPool = { if (wheelPid == null) emptyList() else fetchWheelPool(wheelPid, wheelIds) },
+                                loadFreshBatch = { excludeIds -> if (wheelPid == null) emptyList() else fetchWheelRandomBatch(wheelPid, wheelIds, excludeIds) },
+                                contentReady = revealNow,
                                 poolKey = wheelPoolKey(wheelPid.orEmpty(), wheelIds),
                                 onOpen = onOpenDetail,
                                 initialPool = items.take(WHEEL_POOL_LIMIT),
@@ -482,6 +497,13 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                         }
                     }
                     item("allfilmtitle", full, "allfilmtitle") {
+                      if (!revealNow) {
+                        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SkeletonBlock(Modifier.width(120.dp).height(18.dp), 6.dp)
+                            Spacer(Modifier.weight(1f))
+                            SkeletonBlock(Modifier.width(72.dp).height(34.dp), 17.dp)
+                        }
+                      } else {
                         Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("全部影片", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             Row(
@@ -497,8 +519,9 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                                 Text("筛选", color = if (filterPanelOpen) c.onAccent else c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                         }
+                      }
                     }
-                    if (filterPanelOpen) item("panel", full, "panel") {
+                    if (filterPanelOpen && revealNow) item("panel", full, "panel") {
 
                         Column(Modifier.padding(top = 22.dp, bottom = 16.dp)) {
                             val p = panel
@@ -509,16 +532,20 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                             }
                         }
                     }
-                    items(count, key = { items[it].seriesId }, contentType = { "poster" }) { i ->
-                        val s = items[i]
-                        PosterCell(s, null, s.tags.take(2).joinToString(" · ").ifEmpty { null }, onOpenDetail, Modifier.padding(bottom = 16.dp))
+                    if (revealNow) {
+                        items(count, key = { items[it].seriesId }, contentType = { "poster" }) { i ->
+                            val s = items[i]
+                            PosterCell(s, null, s.tags.take(2).joinToString(" · ").ifEmpty { null }, onOpenDetail, Modifier.padding(bottom = 16.dp))
+                        }
+                    } else {
+                        items(cols * 2, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton(Modifier.padding(bottom = 16.dp)) }
                     }
-                    if (count == 0 && loading) items(cols * 2, key = { "skeleton$it" }, contentType = { "skeleton" }) { PosterSkeleton(Modifier.padding(bottom = 16.dp)) }
                 }
             }
             item("footer", full, "footer") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                     when {
+                        filterMode && !revealNow -> Box(Modifier.fillMaxWidth())
                         err != null && items.isEmpty() -> ErrorState("加载失败", note = err) { load(true) }
                         loading -> if (items.isNotEmpty()) GlassSpinner(size = 24.dp)
                         err != null -> GlassTextButton("$err · 点击重试", color = c.secondary, fontSize = 13.sp) { load(false) }
@@ -613,6 +640,100 @@ private suspend fun fetchWheelPool(pid: String, filterIds: List<String>): List<H
         session = page.sessionId
     }
     out
+}
+
+/** True random sampling for 换一批: probes the catalogue depth with doubling
+ *  offsets, then fetches pages at random offsets and selects a fresh batch
+ *  excluding the previous one. Uses only the existing filteredList
+ *  offset/session/seenIds protocol. Plugins that ignore random offsets
+ *  (the probe comes back as the first page) fall back to a sequential
+ *  nextOffset walk collecting a deeper candidate pool. Bounded fetches;
+ *  callers keep the old batch when this returns empty or throws. */
+private suspend fun fetchWheelRandomBatch(
+    pid: String,
+    filterIds: List<String>,
+    excludeIds: Set<String>,
+    random: Random = Random.Default,
+): List<HGSeries> = withContext(Dispatchers.IO) {
+    val prov = IdjApp.instance.plugins.video(pid)
+    val candidates = LinkedHashMap<String, HGSeries>()
+    fun addAll(items: List<HGSeries>) {
+        for (it in items) if (it.seriesId.isNotEmpty()) candidates.putIfAbsent(it.seriesId, it)
+    }
+    fun rawIds(ids: Collection<String>): List<String> =
+        ids.mapNotNull { app.iduanju.core.plugin.PluginVideo.parseSid(it)?.second }
+    suspend fun fetchPage(offset: Int, session: String?): HGPage {
+        val seen = (rawIds(excludeIds) + rawIds(candidates.keys)).distinct()
+        return prov.filteredList(filterIds, offset, session, seen)
+    }
+    suspend fun fetchQuiet(offset: Int, session: String?): HGPage? = try {
+        fetchPage(offset, session)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+
+    val first = fetchPage(0, null)
+    addAll(first.items)
+    val pageSize = first.items.size
+    if (pageSize == 0 || !first.hasMore) {
+        return@withContext selectWheelBatch(candidates.values.toList(), excludeIds, random = random)
+    }
+    val align = maxOf(1, pageSize)
+    val firstIds = first.items.map { it.seriesId }.toSet()
+
+    // Depth probe at doubling offsets; also detects offset-ignoring plugins.
+    var totalEstimate: Int? = null
+    var offsetIgnored = false
+    var multiplier = 1
+    var probes = 0
+    var lastProbeOffset = 0
+    while (probes < 6) {
+        val probeOffset = align * multiplier
+        lastProbeOffset = probeOffset
+        val page = fetchQuiet(probeOffset, null) ?: break
+        val ids = page.items.map { it.seriesId }.toSet()
+        if (ids.isNotEmpty() && ids == firstIds) { offsetIgnored = true; break }
+        addAll(page.items)
+        if (page.items.isEmpty() || !page.hasMore) {
+            totalEstimate = probeOffset + page.items.size
+            break
+        }
+        multiplier *= 2
+        probes++
+    }
+    if (totalEstimate == null && !offsetIgnored) {
+        totalEstimate = lastProbeOffset + align
+    }
+
+    suspend fun sequentialFill(maxSteps: Int) {
+        var offset = first.nextOffset ?: align
+        var session = first.sessionId
+        var steps = 0
+        while (steps < maxSteps && candidates.size < 160) {
+            val page = fetchQuiet(offset, session) ?: return
+            addAll(page.items)
+            if (!page.hasMore || page.items.isEmpty()) return
+            val next = page.nextOffset ?: (offset + page.items.size)
+            if (next <= offset) return
+            offset = next
+            session = page.sessionId
+            steps++
+        }
+    }
+
+    if (offsetIgnored) {
+        sequentialFill(9)
+        return@withContext selectWheelBatch(candidates.values.toList(), excludeIds, random = random)
+    }
+
+    val total = totalEstimate ?: (align * 2)
+    if (total > align) {
+        for (off in wheelRandomOffsets(total, align, 5, random)) {
+            val page = fetchQuiet(off, null) ?: continue
+            addAll(page.items)
+        }
+    }
+    val freshCount = candidates.keys.count { it !in excludeIds }
+    if (freshCount < WHEEL_POOL_LIMIT) sequentialFill(6)
+    selectWheelBatch(candidates.values.toList(), excludeIds, random = random)
 }
 
 internal fun wheelNearestRotationForIndex(currentRotation: Float, index: Int, size: Int): Float {
@@ -748,6 +869,9 @@ internal suspend fun preloadWheelCovers(context: android.content.Context, pool: 
 class DiscoverWheelState(initialRotation: Float = 0f) {
     var pool by mutableStateOf<List<HGSeries>>(emptyList())
     var startedKey by mutableStateOf<String?>(null)
+    /** Pool key whose batch has actually been published (or settled empty)
+     *  for it; the synchronous reveal gate reads this. */
+    var loadedKey by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
     var spinning by mutableStateOf(false)
     var landedIndex by mutableIntStateOf(-1)
@@ -831,6 +955,59 @@ internal fun discoverPreferredPluginId(lastHomePageKey: String?, candidateIds: C
 internal fun wheelShuffledBatch(pool: List<HGSeries>, random: Random = Random.Default): List<HGSeries> =
     if (pool.size <= 1) pool else pool.shuffled(random)
 
+/** Picks a fresh batch for 换一批 from [candidates]: films of the
+ *  previous batch ([excludeIds]) are used only as fill when there are not
+ *  enough fresh ones, so a large catalogue yields a disjoint new batch. */
+internal fun selectWheelBatch(
+    candidates: List<HGSeries>,
+    excludeIds: Set<String>,
+    target: Int = WHEEL_POOL_LIMIT,
+    random: Random = Random.Default,
+): List<HGSeries> {
+    if (target <= 0) return emptyList()
+    val distinct = candidates.distinctBy { it.seriesId }.filter { it.seriesId.isNotEmpty() }
+    if (distinct.isEmpty()) return emptyList()
+    val fresh = distinct.filter { it.seriesId !in excludeIds }.shuffled(random)
+    if (fresh.size >= target) return fresh.take(target)
+    val stale = distinct.filter { it.seriesId in excludeIds }.shuffled(random)
+    return (fresh + stale).take(target)
+}
+
+/** Random page-aligned offsets in [0, [totalEstimate]) for cross-page
+ *  sampling; aligned to the observed page size so plugins that page by
+ *  offset/page both understand them. */
+internal fun wheelRandomOffsets(
+    totalEstimate: Int,
+    align: Int,
+    count: Int,
+    random: Random = Random.Default,
+): List<Int> {
+    if (totalEstimate <= 0 || count <= 0) return emptyList()
+    val step = maxOf(1, align)
+    val pages = maxOf(1, (totalEstimate + step - 1) / step)
+    if (pages == 1) return listOf(0)
+    val out = LinkedHashSet<Int>()
+    var guard = 0
+    while (out.size < minOf(count, pages) && guard < count * 4 + 8) {
+        out.add(random.nextInt(pages) * step)
+        guard++
+    }
+    if (out.isEmpty()) out.add(0)
+    return out.toList()
+}
+
+/** The find page reveals the wheel and the grid/filter block together:
+ *  both must be settled (ready with content, or finished empty/failed)
+ *  before either shows real content. */
+internal fun wheelRevealReady(wheelReady: Boolean, wheelSettled: Boolean, gridReady: Boolean): Boolean =
+    gridReady && (wheelReady || wheelSettled)
+
+/** The grid/filter block is ready once it has first-screen items or its
+ *  first load has finished (empty, error or panel error all count, so the
+ *  page never skeletons forever). */
+internal fun wheelGridReady(hasItems: Boolean, loadFinished: Boolean): Boolean =
+    hasItems || loadFinished
+
 /** 真圆盘转盘: entering the find page independently fetches the pool for the
  *  current plugin + current filter (filteredList, never disturbing the grid
  *  paging state) and lands on a random pool item, shown before any tap. The
@@ -844,6 +1021,8 @@ internal fun wheelShuffledBatch(pool: List<HGSeries>, random: Random = Random.De
 @Composable
 internal fun DiscoverWheel(
     loadPool: suspend () -> List<HGSeries>,
+    loadFreshBatch: (suspend (Set<String>) -> List<HGSeries>)? = null,
+    contentReady: Boolean = true,
     poolKey: String,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -893,6 +1072,7 @@ internal fun DiscoverWheel(
             // Screenshot mid-drag/mid-spin states are fully parameterised.
             if (state.pool.isEmpty()) state.pool = initialPool
             state.loading = false
+            state.loadedKey = poolKey
             return@LaunchedEffect
         }
         var seed = DiscoverWheelPreload.cached(poolKey)
@@ -913,6 +1093,7 @@ internal fun DiscoverWheel(
             }
             state.pool = seed
             state.loading = false
+            state.loadedKey = poolKey
             landOnRandomInitial(seed.size)
             // Finish any covers the warm-up did not confirm (e.g. a seed
             // supplied by previews / a pool fetched before this ready
@@ -930,9 +1111,10 @@ internal fun DiscoverWheel(
                     state.readyCovers = preloadWheelCovers(context, fetched)
                 }
                 state.pool = fetched
+                state.loadedKey = poolKey
                 if (fetched.isNotEmpty()) landOnRandomInitial(fetched.size)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { state.message = "转盘加载失败，检查网络后重试" }
+            catch (e: Exception) { state.message = "转盘加载失败，检查网络后重试"; state.loadedKey = poolKey }
             state.loading = false
         }
     }
@@ -964,7 +1146,7 @@ internal fun DiscoverWheel(
                     state.loading = true
                     p = loadPool()
                     if (p.isNotEmpty()) state.readyCovers = preloadWheelCovers(context, p)
-                    state.pool = p; state.loading = false
+                    state.pool = p; state.loading = false; state.loadedKey = poolKey
                     if (p.isNotEmpty()) landOnRandomInitial(p.size)
                 }
                 if (p.isEmpty()) {
@@ -974,10 +1156,25 @@ internal fun DiscoverWheel(
                 }
                 val prevSeriesId = p.getOrNull(state.lastIndex)?.seriesId
                     ?: p.getOrNull(wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0))?.seriesId
-                // 换一批: a new shuffled batch replaces the disc order, then
-                // the spin lands on a random film that is not the previous one.
-                val newPool = wheelShuffledBatch(p)
+                // 换一批: sample a genuinely new batch across the catalogue
+                // (excluding the previous batch) instead of reshuffling the
+                // same front-ranked films; fall back to a reshuffle only
+                // when sampling yields nothing usable.
+                val excludeIds = p.map { it.seriesId }.toSet()
+                val loader: suspend (Set<String>) -> List<HGSeries> =
+                    loadFreshBatch ?: { loadPool() }
+                val sampled = try {
+                    loader(excludeIds)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+                val newPool = sampled.ifEmpty { wheelShuffledBatch(p) }
+                val sampledFresh = sampled.isNotEmpty()
                 state.pool = newPool; p = newPool
+                if (sampledFresh) {
+                    scope.launch {
+                        val more = preloadWheelCovers(context, p)
+                        if (more.isNotEmpty()) state.readyCovers = state.readyCovers + more
+                    }
+                }
                 var target = wheelPickIndex(p.size, -1)
                 var guard = 0
                 while (p.size > 1 && p.getOrNull(target)?.seriesId == prevSeriesId && guard < 8) {
@@ -1016,6 +1213,21 @@ internal fun DiscoverWheel(
     Column(
         modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(14.dp),
     ) {
+        if (!contentReady) {
+            // Synchronous skeleton: the wheel block stays a skeleton until
+            // the grid/filter first screen is ready too, then both reveal
+            // together (the load effects above still run while hidden).
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1f)) {
+                    SkeletonBlock(Modifier.width(44.dp).height(12.dp), 4.dp)
+                    SkeletonBlock(Modifier.padding(top = 8.dp).fillMaxWidth(0.85f).height(20.dp), 6.dp)
+                    SkeletonBlock(Modifier.padding(top = 6.dp).fillMaxWidth(0.6f).height(20.dp), 6.dp)
+                    SkeletonBlock(Modifier.padding(top = 8.dp).width(90.dp).height(12.dp), 4.dp)
+                    SkeletonBlock(Modifier.padding(top = 14.dp).width(112.dp).height(44.dp), 22.dp)
+                }
+                Box(Modifier.size(176.dp).clip(CircleShape).background(c.glass).shimmer())
+            }
+        } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1150,6 +1362,7 @@ internal fun DiscoverWheel(
                     }
                 }
             }
+        }
         }
     }
 }

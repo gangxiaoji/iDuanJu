@@ -215,4 +215,63 @@ class CategoryWheelTest {
         assertTrue(wheelShouldInitialize("old", "k"))
         assertEquals(false, wheelShouldInitialize("k", "k"))
     }
+
+    @Test
+    fun freshBatchExcludesPreviousBatchWhenCatalogueIsLarge() {
+        fun film(i: Int) = app.iduanju.core.hongguo.HGSeries(seriesId = "film-$i", title = "Film $i", cover = "cov-$i")
+        val candidates = (1..100).map(::film)
+        val previous = (1..24).map { "film-$it" }.toSet()
+        repeat(20) { seed ->
+            val batch = selectWheelBatch(candidates, previous, 24, Random(seed * 31 + 7))
+            assertEquals(24, batch.size)
+            assertTrue(batch.none { it.seriesId in previous })
+            assertEquals(24, batch.map { it.seriesId }.toSet().size)
+        }
+        // Later-ranked films are reachable across batches.
+        val seenLater = (1..40).flatMap { seed ->
+            selectWheelBatch(candidates, previous, 24, Random(seed * 977)).map { it.seriesId.removePrefix("film-").toInt() }
+        }.toSet()
+        assertTrue(seenLater.any { it > 24 })
+        assertTrue(seenLater.size > 40)
+    }
+
+    @Test
+    fun freshBatchFillsFromPreviousOnlyWhenFreshRunOut() {
+        fun film(i: Int) = app.iduanju.core.hongguo.HGSeries(seriesId = "film-$i", title = "Film $i")
+        val candidates = (1..10).map(::film)
+        val previous = (1..8).map { "film-$it" }.toSet()
+        val batch = selectWheelBatch(candidates, previous, 24, Random(5))
+        assertEquals(10, batch.size)
+        assertTrue(batch.map { it.seriesId }.containsAll(listOf("film-9", "film-10")))
+        assertEquals(emptyList<app.iduanju.core.hongguo.HGSeries>(), selectWheelBatch(emptyList(), previous, 24, Random(5)))
+        assertEquals(emptyList<app.iduanju.core.hongguo.HGSeries>(), selectWheelBatch(candidates, previous, 0, Random(5)))
+    }
+
+    @Test
+    fun randomOffsetsArePageAlignedAndCoverDeepRanges() {
+        repeat(30) { seed ->
+            val offsets = wheelRandomOffsets(1000, 24, 5, Random(seed * 131 + 1))
+            assertTrue(offsets.isNotEmpty())
+            assertTrue(offsets.all { it in 0 until 1000 && it % 24 == 0 })
+            assertEquals(offsets.size, offsets.toSet().size)
+        }
+        assertEquals(listOf(0), wheelRandomOffsets(10, 24, 5, Random(1)))
+        assertEquals(emptyList<Int>(), wheelRandomOffsets(0, 24, 5, Random(1)))
+        // Deep offsets actually occur over many draws.
+        val deep = (1..60).flatMap { wheelRandomOffsets(2400, 24, 5, Random(it * 17)) }
+        assertTrue(deep.any { it >= 1000 })
+    }
+
+    @Test
+    fun revealGateNeedsBothSidesSettled() {
+        assertTrue(wheelRevealReady(wheelReady = true, wheelSettled = false, gridReady = true))
+        assertTrue(!wheelRevealReady(wheelReady = true, wheelSettled = false, gridReady = false))
+        assertTrue(!wheelRevealReady(wheelReady = false, wheelSettled = false, gridReady = true))
+        assertTrue(wheelRevealReady(wheelReady = false, wheelSettled = true, gridReady = true))
+        assertTrue(!wheelRevealReady(wheelReady = false, wheelSettled = true, gridReady = false))
+        assertTrue(wheelGridReady(hasItems = true, loadFinished = false))
+        assertTrue(wheelGridReady(hasItems = false, loadFinished = true))
+        assertTrue(!wheelGridReady(hasItems = false, loadFinished = false))
+    }
 }
+
