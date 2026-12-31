@@ -35,37 +35,33 @@ class CategoryWheelTest {
     }
 
     @Test
-    fun stepsForDrawLandOnTargetWithAtLeastTwoLoops() {
+    fun spinRotationLandsOnTarget() {
         for (size in listOf(2, 6, 8, 24)) {
             for (target in 0 until size) {
-                val steps = wheelStepsForDraw(size, 1 % size, target)
-                assertTrue(steps >= maxOf(24, size * 2))
-                assertEquals(target, (1 % size + steps) % size)
+                assertEquals(target, wheelIndexForRotation(wheelRotationForIndex(target, size), size))
+                val from = 1 % size
+                val total = wheelSpinTotalDegrees(size, from, target)
+                assertTrue(total >= 720f)
+                assertEquals(target, wheelIndexForRotation(wheelRotationForIndex(from, size) + total, size))
             }
         }
-        assertEquals(0, wheelStepsForDraw(1, 0, 0))
-        assertEquals(0, wheelStepsForDraw(0, 0, 0))
+        assertEquals(720f, wheelSpinTotalDegrees(1, 0, 0), 0.001f)
+        assertEquals(720f, wheelSpinTotalDegrees(0, 0, 0), 0.001f)
     }
 
     @Test
-    fun drawDurationGrowsWithStepsAndIsBounded() {
-        assertEquals(1500, wheelDrawDurationMs(0))
-        assertTrue(wheelDrawDurationMs(48) > wheelDrawDurationMs(24))
-        assertEquals(3600, wheelDrawDurationMs(1000))
+    fun indexForRotationWraps() {
+        assertEquals(0, wheelIndexForRotation(0f, 6))
+        assertEquals(5, wheelIndexForRotation(60f, 6))
+        assertEquals(0, wheelIndexForRotation(360f, 6))
+        assertEquals(3, wheelIndexForRotation(180f, 6))
+        assertEquals(-1, wheelIndexForRotation(0f, 0))
+        assertEquals(0f, wheelRotationForIndex(0, 6), 0.001f)
+        assertEquals(300f, wheelRotationForIndex(1, 6), 0.001f)
     }
 
     @Test
-    fun baseIndexAndPoolIndexWrapAround() {
-        assertEquals(3, wheelPoolIndexAt(wheelBaseIndex(6, 3), 6))
-        assertEquals(0, wheelPoolIndexAt(wheelBaseIndex(6, 0), 6))
-        assertEquals(5, wheelPoolIndexAt(-1, 6))
-        assertEquals(0, wheelPoolIndexAt(12, 6))
-        assertEquals(-1, wheelPoolIndexAt(3, 0))
-        assertEquals(0, wheelBaseIndex(0, 0))
-    }
-
-    @Test
-    fun searchHotLimitIs24() {
-        assertEquals(24, SEARCH_HOT_LIMIT)
+    fun searchHotLimitIs20() {
+        assertEquals(20, SEARCH_HOT_LIMIT)
     }
 }
