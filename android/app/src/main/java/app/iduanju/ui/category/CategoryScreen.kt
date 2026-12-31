@@ -1,6 +1,12 @@
 package app.iduanju.ui.category
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -447,21 +453,42 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
 }
 
 internal const val WHEEL_POOL_LIMIT = 24
+internal const val WHEEL_REPEAT_COPIES = 5
+internal const val WHEEL_BASE_COPY = 2
 
 internal fun wheelPickIndex(size: Int, lastIndex: Int, random: Random = Random.Default): Int {
-    if (size <= 0) return -1
+    if (size == 0) return -1
     if (size == 1) return 0
     val pick = random.nextInt(size)
     return if (pick == lastIndex) (lastIndex + 1) % size else pick
 }
 
 internal fun wheelStepCount(size: Int, from: Int, target: Int, minSteps: Int = 18): Int {
-    if (size <= 0) return 0
+    if (size == 0) return 0
     val start = from.coerceIn(0, size - 1)
     val goal = target.coerceIn(0, size - 1)
     val extra = ((goal - start - minSteps) % size + size) % size
     return minSteps + extra
 }
+
+/** Steps for one draw: at least 24 covers or two full loops, always landing
+ *  exactly on [target]. */
+internal fun wheelStepsForDraw(size: Int, from: Int, target: Int): Int {
+    if (size == 1) return 0
+    return wheelStepCount(size, from, target, minSteps = maxOf(24, size * 2))
+}
+
+internal fun wheelDrawDurationMs(steps: Int): Int = (1500 + steps * 45).coerceIn(1500, 3600)
+
+/** Display index of pool item [index] in the middle repeated copy. The track
+ *  rests here so a draw can travel forward through copies without running
+ *  off either end; after landing it snaps back here (identical covers). */
+internal fun wheelBaseIndex(size: Int, index: Int = 0): Int =
+    if (size == 0) 0 else WHEEL_BASE_COPY * size + index.coerceIn(0, size - 1)
+
+/** Pool index shown at a (possibly negative / repeated) display index. */
+internal fun wheelPoolIndexAt(displayIndex: Int, size: Int): Int =
+    if (size == 0) -1 else ((displayIndex % size) + size) % size
 
 internal fun rankTwoDigitLabel(rank: Int): String? = if (rank in 1..24) "%02d".format(rank) else null
 
@@ -485,8 +512,13 @@ private suspend fun fetchWheelPool(pid: String, filterIds: List<String>): List<H
     out
 }
 
-/** 抽一部封面转盘: independent pool fetch (never touches the grid paging state),
- *  covers cycle with deceleration and land on a random pick; tap result opens detail. */
+/** 抽一部封面转盘 (1.1.42 rework): the pool is fetched independently as soon
+ *  as the filter page is entered (never touching the grid paging state), so
+ *  covers are already on the track before any tap. Tapping 抽一部 rolls the
+ *  horizontal cover track forward with a decelerating ease and parks the
+ *  winning cover in the centre after at least two loops; tapping the parked
+ *  cover opens its detail. [previewLandedIndex] only exists so screenshot
+ *  tests can render the exact parked state the animation ends in. */
 @Composable
 internal fun DiscoverWheel(
     loadPool: suspend () -> List<HGSeries>,
@@ -494,45 +526,78 @@ internal fun DiscoverWheel(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
     initialPool: List<HGSeries> = emptyList(),
+    previewLandedIndex: Int? = null,
 ) {
     val c = IdjThemeColors
     val scope = rememberCoroutineScope()
-    var pool by remember { mutableStateOf(initialPool) }
-    var currentIndex by remember { mutableIntStateOf(0) }
-    var spinning by remember { mutableStateOf(false) }
-    var landed by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var lastIndex by remember { mutableIntStateOf(-1) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(poolKey) {
-        job?.cancel(); job = null; spinning = false; landed = false; message = null
-        pool = initialPool; currentIndex = 0; lastIndex = -1
+    var pool by remember(poolKey) { mutableStateOf(initialPool) }
+    var loading by remember(poolKey) { mutableStateOf(initialPool.isEmpty()) }
+    var spinning by remember(poolKey) { mutableStateOf(false) }
+    var landedIndex by remember(poolKey) { mutableStateOf(previewLandedIndex) }
+    var message by remember(poolKey) { mutableStateOf<String?>(null) }
+    var lastIndex by remember(poolKey) { mutableIntStateOf(previewLandedIndex ?: -1) }
+    var job by remember(poolKey) { mutableStateOf<Job?>(null) }
+    val position = remember(poolKey) { Animatable(0f) }
+
+    DisposableEffect(poolKey) {
+        onDispose { job?.cancel() }
     }
+    LaunchedEffect(poolKey) {
+        job?.cancel(); job = null; spinning = false; message = null
+        if (pool.isNotEmpty()) {
+            position.snapTo(wheelBaseIndex(pool.size, previewLandedIndex ?: 0).toFloat())
+            loading = false
+        } else {
+            loading = true
+            try {
+                val fetched = loadPool()
+                pool = fetched
+                if (fetched.isNotEmpty()) {
+                    position.snapTo(wheelBaseIndex(fetched.size, previewLandedIndex ?: 0).toFloat())
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = "转盘加载失败，检查网络后重试" }
+            loading = false
+        }
+    }
+
     fun draw() {
         if (spinning) { job?.cancel(); job = null; spinning = false; return }
         job = scope.launch {
-            spinning = true; landed = false; message = null
+            spinning = true; landedIndex = null; message = null
             try {
                 var p = pool
-                if (p.isEmpty()) { p = withContext(Dispatchers.IO) { loadPool() }; pool = p }
-                if (p.isEmpty()) { message = "这个片源暂无可抽影片，换个筛选再试"; spinning = false; return@launch }
-                val target = wheelPickIndex(p.size, lastIndex)
-                val from = currentIndex.coerceIn(p.indices)
-                val steps = wheelStepCount(p.size, from, target)
-                for (step in 1..steps) {
-                    currentIndex = (from + step) % p.size
-                    delay((45L + step.toLong() * step.toLong()).coerceAtMost(340L))
+                if (p.isEmpty()) {
+                    loading = true
+                    p = loadPool(); pool = p; loading = false
+                    if (p.isNotEmpty()) position.snapTo(wheelBaseIndex(p.size, previewLandedIndex ?: 0).toFloat())
                 }
-                lastIndex = target; landed = true
-            } catch (e: CancellationException) { throw e }
+                if (p.isEmpty()) {
+                    message = "这个片源暂无可抽影片，换个筛选再试"
+                    spinning = false
+                    return@launch
+                }
+                val fromIndex = wheelPoolIndexAt(position.value.roundToInt(), p.size).coerceAtLeast(0)
+                val target = wheelPickIndex(p.size, lastIndex)
+                val steps = wheelStepsForDraw(p.size, fromIndex, target)
+                val startPos = wheelBaseIndex(p.size, fromIndex).toFloat()
+                if (abs(position.value - startPos) > 0.01f) position.snapTo(startPos)
+                position.animateTo(
+                    startPos + steps,
+                    tween(durationMillis = wheelDrawDurationMs(steps), easing = FastOutSlowInEasing),
+                )
+                lastIndex = target; landedIndex = target
+                position.snapTo(wheelBaseIndex(p.size, target).toFloat())
+            } catch (e: CancellationException) { spinning = false; throw e }
             catch (e: Exception) { message = "抽取失败，检查网络后重试" }
             spinning = false
         }
     }
-    val safeIndex = if (pool.isEmpty()) 0 else currentIndex.coerceIn(pool.indices)
-    val current = pool.getOrNull(safeIndex)
-    val prev = if (pool.size > 1) pool[(safeIndex - 1 + pool.size) % pool.size] else null
-    val next = if (pool.size > 1) pool[(safeIndex + 1) % pool.size] else null
+
+    val size = pool.size
+    val centerPoolIndex = wheelPoolIndexAt(position.value.roundToInt(), size)
+    val current = pool.getOrNull(centerPoolIndex.coerceAtLeast(0))
+    val landedItem = landedIndex?.let { pool.getOrNull(it) }
     Column(
         modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -541,31 +606,98 @@ internal fun DiscoverWheel(
             Text("抽一部", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text("随机推荐", color = c.secondary, fontSize = 12.sp)
         }
-        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (prev != null) PosterArt(prev.cover, Modifier.width(56.dp).aspectRatio(3f / 4f).graphicsLayer { alpha = 0.5f })
-            Box(
-                Modifier.width(118.dp).aspectRatio(3f / 4f).testTag("discover.wheel.cover")
-                    .pressClick(0.97f, label = current?.title ?: "抽一部") {
-                        if (landed && current != null) {
-                            app.iduanju.data.Catalog.rememberPreview(current.seriesId, current.title, current.cover)
-                            onOpen(current.seriesId)
+        BoxWithConstraints(
+            Modifier.padding(top = 14.dp).fillMaxWidth().height(150.dp).testTag("discover.wheel.track"),
+        ) {
+            val itemWidth = 96.dp
+            val gap = 10.dp
+            val stepDp = itemWidth + gap
+            if (size == 0) {
+                Row(
+                    Modifier.align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    repeat(3) { i ->
+                        SkeletonBlock(
+                            Modifier.width(itemWidth).aspectRatio(3f / 4f).graphicsLayer {
+                                scaleX = if (i == 1) 1f else 0.9f
+                                scaleY = if (i == 1) 1f else 0.9f
+                                alpha = if (i == 1) 1f else 0.55f
+                            },
+                            12.dp,
+                        )
+                    }
+                }
+            } else {
+                val windowStart = (position.value.roundToInt() - 3).coerceAtLeast(0)
+                val windowEnd = position.value.roundToInt() + 3
+                val centerX = (maxWidth - itemWidth) / 2
+                val trackX = centerX - ((position.value - windowStart) * stepDp.value).dp
+                Row(
+                    Modifier.offset(x = trackX, y = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    for (displayIndex in windowStart..windowEnd) {
+                        val poolIndex = wheelPoolIndexAt(displayIndex, size)
+                        val item = pool[poolIndex]
+                        val dist = abs(displayIndex - position.value).coerceAtMost(3f)
+                        val scale = 1f - dist * 0.1f
+                        val isCenter = displayIndex == position.value.roundToInt()
+                        val isLanded = landedIndex != null && poolIndex == landedIndex && isCenter
+                        var itemModifier = Modifier
+                            .width(itemWidth)
+                            .aspectRatio(3f / 4f)
+                            .graphicsLayer {
+                                scaleX = scale; scaleY = scale
+                                alpha = 1f - dist * 0.22f
+                            }
+                        if (isLanded) {
+                            itemModifier = itemModifier.pressClick(0.97f, label = item.title) {
+                                app.iduanju.data.Catalog.rememberPreview(item.seriesId, item.title, item.cover)
+                                onOpen(item.seriesId)
+                            }
                         }
-                    },
-            ) {
-                if (current != null) PosterArt(current.cover, Modifier.fillMaxSize())
-                else Box(Modifier.fillMaxSize().background(c.accentSoft), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Movie, null, tint = c.accent, modifier = Modifier.size(30.dp))
+                        Box(itemModifier.testTag(if (isCenter) "discover.wheel.cover" else "discover.wheel.side")) {
+                            PosterArt(item.cover, Modifier.fillMaxSize())
+                            if (isLanded) {
+                                Box(
+                                    Modifier.matchParentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(3.dp, c.accent, RoundedCornerShape(12.dp)),
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            if (next != null) PosterArt(next.cover, Modifier.width(56.dp).aspectRatio(3f / 4f).graphicsLayer { alpha = 0.5f })
         }
-        if (current != null) Text(current.title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-        else Text("按当前筛选随机抽一部", color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        val titleText = when {
+            landedItem != null -> landedItem.title
+            current != null && !loading -> current.title
+            loading -> "正在准备转盘…"
+            else -> "按当前筛选随机抽一部"
+        }
+        Text(
+            titleText,
+            color = c.text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp),
+        )
         if (message != null) Text(message!!, color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         GlassButton(
-            if (spinning) "停止" else if (landed) "再抽一部" else "抽一部",
+            when {
+                spinning -> "停止"
+                loading && pool.isEmpty() -> "准备中…"
+                landedIndex != null -> "再抽一部"
+                else -> "抽一部"
+            },
             Modifier.padding(top = 12.dp).testTag("discover.wheel.draw"),
-            tone = ButtonTone.Primary, size = ButtonSize.Regular,
+            tone = ButtonTone.Primary,
+            size = ButtonSize.Regular,
+            enabled = !loading || spinning,
         ) { draw() }
     }
 }

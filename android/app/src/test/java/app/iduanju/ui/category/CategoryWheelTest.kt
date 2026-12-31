@@ -35,6 +35,36 @@ class CategoryWheelTest {
     }
 
     @Test
+    fun stepsForDrawLandOnTargetWithAtLeastTwoLoops() {
+        for (size in listOf(2, 6, 8, 24)) {
+            for (target in 0 until size) {
+                val steps = wheelStepsForDraw(size, 1 % size, target)
+                assertTrue(steps >= maxOf(24, size * 2))
+                assertEquals(target, (1 % size + steps) % size)
+            }
+        }
+        assertEquals(0, wheelStepsForDraw(1, 0, 0))
+        assertEquals(0, wheelStepsForDraw(0, 0, 0))
+    }
+
+    @Test
+    fun drawDurationGrowsWithStepsAndIsBounded() {
+        assertEquals(1500, wheelDrawDurationMs(0))
+        assertTrue(wheelDrawDurationMs(48) > wheelDrawDurationMs(24))
+        assertEquals(3600, wheelDrawDurationMs(1000))
+    }
+
+    @Test
+    fun baseIndexAndPoolIndexWrapAround() {
+        assertEquals(3, wheelPoolIndexAt(wheelBaseIndex(6, 3), 6))
+        assertEquals(0, wheelPoolIndexAt(wheelBaseIndex(6, 0), 6))
+        assertEquals(5, wheelPoolIndexAt(-1, 6))
+        assertEquals(0, wheelPoolIndexAt(12, 6))
+        assertEquals(-1, wheelPoolIndexAt(3, 0))
+        assertEquals(0, wheelBaseIndex(0, 0))
+    }
+
+    @Test
     fun searchHotLimitIs24() {
         assertEquals(24, SEARCH_HOT_LIMIT)
     }

@@ -1865,7 +1865,19 @@ class FrontendScreenshotTest {
         val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
         capture("discover-wheel-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool)
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {})
+            }
+        }
+    }
+
+    @Test
+    fun discoverWheelLandedLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-wheel-landed-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewLandedIndex = 3)
             }
         }
     }
