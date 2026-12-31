@@ -446,8 +446,6 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
     }
 }
 
-@Composable
-
 internal const val WHEEL_POOL_LIMIT = 24
 
 internal fun wheelPickIndex(size: Int, lastIndex: Int, random: Random = Random.Default): Int {
@@ -572,6 +570,7 @@ internal fun DiscoverWheel(
     }
 }
 
+@Composable
 private fun FilterPanel(p: HGPanel, selected: Map<String, String>, picks: List<Pair<String, String>>, onSelect: (HGFilterRow, String) -> Unit,
                         onRemove: (String) -> Unit, onReset: () -> Unit) {
     val c = IdjThemeColors
