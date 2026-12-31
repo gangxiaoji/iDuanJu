@@ -113,6 +113,7 @@ import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.downloads.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
+import app.iduanju.ui.search.HotCarousel
 import app.iduanju.ui.search.HotCache
 import app.iduanju.ui.search.clearSearchHotCache
 import app.iduanju.core.tool.ToolDescriptor
@@ -1891,6 +1892,44 @@ class FrontendScreenshotTest {
         capture("discover-wheel-spinning-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewRotationDegrees = 140f, previewSpinning = true)
+            }
+        }
+    }
+
+    @Test
+    fun discoverWheelDefaultRandomLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-wheel-default-random-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewInitialIndex = 4)
+            }
+        }
+    }
+
+    @Test
+    fun discoverWheelDraggingLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        // Mid-drag: rotation sits halfway between the index-2 tick (240deg)
+        // and the index-1 tick (300deg) for a 6-item pool.
+        capture("discover-wheel-dragging-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewRotationDegrees = 270f)
+            }
+        }
+    }
+
+    @Test
+    fun searchHotMidDragLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val hot = (1..20).map { i -> shotSeries("hot-$i", "热搜剧目 $i", covers[i % covers.size], 60 + i, 90_000_000L - i * 1_000_000L) }
+        capture("search-hot-middrag-light", dark = false, bgArgb = 0xFFF5F5F6.toInt()) {
+            Column(Modifier.fillMaxSize().background(IdjThemeColors.bg).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                HotCarousel(hot = hot, onOpenDetail = {}, onSearchTitle = {}, previewPosition = 2.45f)
             }
         }
     }

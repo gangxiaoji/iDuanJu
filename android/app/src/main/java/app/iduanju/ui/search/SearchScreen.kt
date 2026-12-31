@@ -3,6 +3,7 @@ package app.iduanju.ui.search
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -43,6 +44,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import kotlin.math.roundToInt
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.iduanju.IdjApp
@@ -1095,75 +1098,129 @@ private fun hotEpisodeText(s: HGSeries): String? = HomeFmt.progress(s)
 private fun hotMetaLine(s: HGSeries): String =
     listOfNotNull(s.tags.firstOrNull(), hotEpisodeText(s)).joinToString(" · ")
 
-/** 热搜榜堆叠轮播: centre poster upright, neighbours tilted and stacked
- *  behind; horizontal drag (and the ruler below) moves the selection, the
- *  selected row follows, and 搜同名 submits the selected title as a search. */
+/** Fractional carousel position while dragging left from [startPos]: the
+ *  finger moves negative px, the position advances, so covers follow the
+ *  finger leftwards instead of jumping right first. Clamped to the ends. */
+internal fun hotDragPosition(startPos: Float, dragTotalPx: Float, stepPx: Float, lastIndex: Int): Float {
+    if (lastIndex <= 0 || stepPx <= 0f) return 0f
+    return (startPos - dragTotalPx / stepPx).coerceIn(0f, lastIndex.toFloat())
+}
+
+/** Settle target after a carousel drag: past a third of a step the drag
+ *  commits to the neighbour in the swipe direction, otherwise it settles
+ *  back to the index the drag started from. */
+internal fun hotSettleTarget(startIndex: Int, dragTotalPx: Float, stepPx: Float, lastIndex: Int): Int {
+    if (lastIndex <= 0 || stepPx <= 0f) return 0
+    val shift = when {
+        dragTotalPx < -stepPx * 0.35f -> 1
+        dragTotalPx > stepPx * 0.35f -> -1
+        else -> 0
+    }
+    return (startIndex + shift).coerceIn(0, lastIndex)
+}
+
+/** Fractional position for a ruler x (inset by [insetPx] on both sides,
+ *  matching where the first/last ticks sit), clamped to [0, lastIndex]. */
+internal fun hotFractionForRulerX(x: Float, widthPx: Float, lastIndex: Int, insetPx: Float): Float {
+    if (lastIndex <= 0 || widthPx <= 0f) return 0f
+    val usable = (widthPx - 2f * insetPx).coerceAtLeast(1f)
+    return ((x - insetPx) / usable * lastIndex).coerceIn(0f, lastIndex.toFloat())
+}
+
+internal fun hotIndexForRulerX(x: Float, widthPx: Float, lastIndex: Int, insetPx: Float): Int =
+    hotFractionForRulerX(x, widthPx, lastIndex, insetPx).roundToInt().coerceIn(0, lastIndex.coerceAtLeast(0))
+
+/** 热搜榜堆叠轮播: a fractional position drives everything — centre poster
+ *  upright, neighbours tilted and stacked behind, interpolated by the
+ *  fractional offset so horizontal drags move the covers with the finger
+ *  (left swipe advances, covers slide left) and settle elastically onto an
+ *  index on release. The ruler's single red needle is one piece attached
+ *  to the tick rail and slides with the same fractional offset; tapping a
+ *  side cover or a ruler tick animates to that index, tapping the centre
+ *  cover opens its detail, and 搜同名 submits the selected title. */
 @Composable
-private fun HotCarousel(
+internal fun HotCarousel(
     hot: List<HGSeries>,
     onOpenDetail: (String) -> Unit,
     onSearchTitle: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    previewPosition: Float? = null,
 ) {
     val c = IdjThemeColors
-    var selected by remember(hot) { mutableIntStateOf(0) }
-    var dragPx by remember { mutableFloatStateOf(0f) }
-    var rulerWidthPx by remember { mutableIntStateOf(1) }
+    val scope = rememberCoroutineScope()
+    val lastIndex = hot.lastIndex
+    if (lastIndex < 0) return
+    val position = remember(hot) {
+        Animatable((previewPosition ?: 0f).coerceIn(0f, lastIndex.toFloat()))
+    }
+    var dragTotalPx by remember(hot) { mutableFloatStateOf(0f) }
+    var dragStartPos by remember(hot) { mutableFloatStateOf(0f) }
+    var dragStartIndex by remember(hot) { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val stepDp = 96.dp
     val stepPx = with(density) { stepDp.toPx() }
-    val item = hot.getOrNull(selected) ?: return
-    fun selectFromX(x: Float) {
-        if (hot.lastIndex <= 0) { selected = 0; return }
-        val idx = Math.round(x / rulerWidthPx.coerceAtLeast(1).toFloat() * hot.lastIndex)
-        selected = idx.coerceIn(0, hot.lastIndex)
+    val pos = position.value.coerceIn(0f, lastIndex.toFloat())
+    val selected = pos.roundToInt().coerceIn(0, lastIndex)
+    val item = hot[selected]
+    fun animateToIndex(idx: Int) {
+        val target = idx.coerceIn(0, lastIndex).toFloat()
+        scope.launch {
+            position.animateTo(target, tween(durationMillis = 320, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        }
     }
-    Column(Modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) {
         Box(
             Modifier.fillMaxWidth().height(212.dp).testTag("search.hot.carousel")
                 .pointerInput(hot.size) {
                     detectHorizontalDragGestures(
-                        onDragStart = { dragPx = 0f },
+                        onDragStart = {
+                            dragTotalPx = 0f
+                            dragStartPos = position.value.coerceIn(0f, lastIndex.toFloat())
+                            dragStartIndex = position.value.roundToInt().coerceIn(0, lastIndex)
+                            scope.launch { position.stop() }
+                        },
                         onHorizontalDrag = { change, amount ->
-                            dragPx = (dragPx + amount).coerceIn(-stepPx, stepPx)
+                            dragTotalPx += amount
+                            val next = hotDragPosition(dragStartPos, dragTotalPx, stepPx, lastIndex)
+                            scope.launch { position.snapTo(next) }
                             change.consume()
                         },
-                        onDragCancel = { dragPx = 0f },
                         onDragEnd = {
-                            val shift = when {
-                                dragPx < -stepPx * 0.35f -> 1
-                                dragPx > stepPx * 0.35f -> -1
-                                else -> 0
-                            }
-                            selected = (selected + shift).coerceIn(0, hot.lastIndex)
-                            dragPx = 0f
+                            animateToIndex(hotSettleTarget(dragStartIndex, dragTotalPx, stepPx, lastIndex))
+                        },
+                        onDragCancel = {
+                            animateToIndex(hotSettleTarget(dragStartIndex, dragTotalPx, stepPx, lastIndex))
                         },
                     )
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val dragDp = with(density) { dragPx.toDp() }
-            for (rel in listOf(-1, 0, 1)) {
-                val idx = selected + rel
+            val from = kotlin.math.floor(pos).toInt() - 1
+            val to = kotlin.math.ceil(pos).toInt() + 1
+            for (idx in from..to) {
                 if (idx !in hot.indices) continue
+                val delta = idx - pos
+                val adelta = kotlin.math.abs(delta)
+                if (adelta > 1.6f) continue
                 val s = hot[idx]
-                val isCenter = rel == 0
+                val spread = adelta.coerceAtMost(1.25f)
                 Box(
-                    Modifier.zIndex(if (isCenter) 2f else 1f)
-                        .offset(x = stepDp * rel.toFloat() - dragDp)
+                    Modifier.zIndex(3f - adelta)
+                        .offset(x = stepDp * delta)
                         .width(132.dp).aspectRatio(3f / 4f)
                         .graphicsLayer {
-                            rotationZ = if (isCenter) 0f else if (rel < 0) -8f else 8f
-                            val sc = if (isCenter) 1f else 0.92f
+                            rotationZ = (delta * 8f).coerceIn(-12f, 12f)
+                            val sc = 1f - 0.08f * spread
                             scaleX = sc; scaleY = sc
-                            alpha = if (isCenter) 1f else 0.92f
+                            alpha = 1f - 0.10f * adelta.coerceAtMost(1f)
                         }
                         .clip(RoundedCornerShape(12.dp))
-                        .testTag(if (isCenter) "search.hot.center" else "search.hot.side")
+                        .testTag(if (idx == selected) "search.hot.center" else "search.hot.side")
                         .pressClick(0.98f, label = s.title) {
-                            if (isCenter) {
+                            if (idx == selected) {
                                 app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
                                 onOpenDetail(s.seriesId)
-                            } else selected = idx
+                            } else animateToIndex(idx)
                         },
                 ) {
                     PosterArt(s.cover, Modifier.fillMaxSize())
@@ -1189,53 +1246,95 @@ private fun HotCarousel(
             }
         }
         BoxWithConstraints(
-            Modifier.fillMaxWidth().padding(top = 16.dp).testTag("search.hot.ruler")
-                .onSizeChanged { rulerWidthPx = it.width }
+            Modifier.fillMaxWidth().height(62.dp).padding(top = 16.dp).testTag("search.hot.ruler")
                 .pointerInput(hot.size) {
-                    detectTapGestures { off -> selectFromX(off.x) }
+                    detectTapGestures { off ->
+                        val insetPx = with(density) { 9.dp.toPx() }
+                        animateToIndex(hotIndexForRulerX(off.x, size.width.toFloat(), lastIndex, insetPx))
+                    }
                 }
                 .pointerInput(hot.size) {
-                    detectHorizontalDragGestures { change, _ ->
-                        selectFromX(change.position.x)
-                        change.consume()
-                    }
+                    detectHorizontalDragGestures(
+                        onDragStart = { scope.launch { position.stop() } },
+                        onHorizontalDrag = { change, _ ->
+                            val insetPx = with(density) { 9.dp.toPx() }
+                            val frac = hotFractionForRulerX(change.position.x, size.width.toFloat(), lastIndex, insetPx)
+                            scope.launch { position.snapTo(frac) }
+                            change.consume()
+                        },
+                        onDragEnd = {
+                            val target = position.value.roundToInt().coerceIn(0, lastIndex)
+                            scope.launch {
+                                position.animateTo(target.toFloat(), tween(durationMillis = 260, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                            }
+                        },
+                        onDragCancel = {
+                            val target = position.value.roundToInt().coerceIn(0, lastIndex)
+                            scope.launch {
+                                position.animateTo(target.toFloat(), tween(durationMillis = 260, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                            }
+                        },
+                    )
                 },
         ) {
-            val rulerMaxWidth = maxWidth
-            Box(Modifier.fillMaxWidth().height(46.dp)) {
-                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(c.glass))
-                Row(Modifier.fillMaxSize().padding(bottom = 2.dp)) {
-                    hot.forEachIndexed { i, _ ->
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (i % 2 == 0) {
-                                Text(
-                                    "%02d".format(i + 1),
-                                    color = if (i == selected) c.text else c.tertiary,
-                                    fontSize = 10.sp, maxLines = 1,
-                                )
-                            } else {
-                                Spacer(Modifier.height(14.dp))
-                            }
-                            Box(
-                                Modifier.width(1.5.dp).height(if (i == selected) 12.dp else 8.dp)
-                                    .background(if (i == selected) c.text else c.secondary),
-                            )
-                        }
-                    }
+            val rulerWidth = maxWidth
+            val inset = 9.dp
+            val usable = (rulerWidth - inset * 2).coerceAtLeast(1.dp)
+            fun tickX(i: Int): Dp = if (lastIndex <= 0) inset else inset + usable * (i.toFloat() / lastIndex.toFloat())
+            // Tick numbers (odd ranks only), centred on their ticks.
+            hot.forEachIndexed { i, _ ->
+                if (i % 2 == 0) {
+                    Text(
+                        "%02d".format(i + 1),
+                        color = if (i == selected) c.text else c.tertiary,
+                        fontSize = 10.sp,
+                        fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        modifier = Modifier.offset(x = (tickX(i) - 9.dp).coerceIn(0.dp, (rulerWidth - 18.dp).coerceAtLeast(0.dp)), y = 32.dp).width(18.dp),
+                    )
                 }
-                val usable = rulerMaxWidth - 18.dp
-                val needleX = if (hot.lastIndex <= 0) 0.dp else usable * (selected.toFloat() / hot.lastIndex.toFloat())
-                Canvas(Modifier.align(Alignment.TopStart).offset(x = needleX).size(18.dp, 14.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    val path = Path().apply {
-                        moveTo(0f, 0f)
-                        lineTo(w, 0f)
-                        lineTo(w / 2f, h)
-                        close()
-                    }
-                    drawPath(path, Color(0xFFE5484D))
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val railY = 15.dp.toPx()
+                val insetPx = inset.toPx()
+                // One rail the ticks stand on; the needle slides on it.
+                drawLine(
+                    color = c.glass,
+                    start = Offset(insetPx, railY),
+                    end = Offset(size.width - insetPx, railY),
+                    strokeWidth = 2.dp.toPx(),
+                )
+                for (i in hot.indices) {
+                    val x = if (lastIndex <= 0) insetPx else insetPx + (size.width - 2 * insetPx) * i.toFloat() / lastIndex.toFloat()
+                    val tickH = (if (i % 2 == 0) 10.dp else 7.dp).toPx()
+                    drawLine(
+                        color = c.secondary.copy(alpha = 0.55f),
+                        start = Offset(x, railY),
+                        end = Offset(x, railY + tickH),
+                        strokeWidth = 1.5.dp.toPx(),
+                    )
                 }
+                // The single integrated needle: one red path — a triangle
+                // whose tip touches the rail from below, with a short stem
+                // dropping from its base toward the numbers — sliding with
+                // the fractional carousel position, never teleporting.
+                val needleX = if (lastIndex <= 0) insetPx
+                    else insetPx + (size.width - 2 * insetPx) * pos / lastIndex.toFloat()
+                val stemBottom = railY + 20.dp.toPx()
+                val baseY = railY + 11.dp.toPx()
+                val halfStem = 1.5.dp.toPx()
+                val halfBase = 8.dp.toPx()
+                val needle = Path().apply {
+                    moveTo(needleX - halfStem, stemBottom)
+                    lineTo(needleX - halfStem, baseY)
+                    lineTo(needleX - halfBase, baseY)
+                    lineTo(needleX, railY + 1.dp.toPx())
+                    lineTo(needleX + halfBase, baseY)
+                    lineTo(needleX + halfStem, baseY)
+                    lineTo(needleX + halfStem, stemBottom)
+                    close()
+                }
+                drawPath(needle, Color(0xFFE5484D))
             }
         }
     }
