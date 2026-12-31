@@ -54,6 +54,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -1089,7 +1090,6 @@ private fun SectionTitle(title: String, modifier: Modifier = Modifier, trailing:
     }
 }
 
-@Composable
 private fun hotEpisodeText(s: HGSeries): String? = HomeFmt.progress(s)
 
 private fun hotMetaLine(s: HGSeries): String =
@@ -1149,7 +1149,7 @@ private fun HotCarousel(
                 val isCenter = rel == 0
                 Box(
                     Modifier.zIndex(if (isCenter) 2f else 1f)
-                        .offset(x = rel * stepDp - dragDp)
+                        .offset(x = stepDp * rel.toFloat() - dragDp)
                         .width(132.dp).aspectRatio(3f / 4f)
                         .graphicsLayer {
                             rotationZ = if (isCenter) 0f else if (rel < 0) -8f else 8f
@@ -1201,6 +1201,7 @@ private fun HotCarousel(
                     }
                 },
         ) {
+            val rulerMaxWidth = maxWidth
             Box(Modifier.fillMaxWidth().height(46.dp)) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(c.glass))
                 Row(Modifier.fillMaxSize().padding(bottom = 2.dp)) {
@@ -1222,7 +1223,7 @@ private fun HotCarousel(
                         }
                     }
                 }
-                val usable = maxWidth - 18.dp
+                val usable = rulerMaxWidth - 18.dp
                 val needleX = if (hot.lastIndex <= 0) 0.dp else usable * (selected.toFloat() / hot.lastIndex.toFloat())
                 Canvas(Modifier.align(Alignment.TopStart).offset(x = needleX).size(18.dp, 14.dp)) {
                     val w = size.width
@@ -1240,6 +1241,7 @@ private fun HotCarousel(
     }
 }
 
+@Composable
 private fun SearchLandingContent(
     history: List<String>,
     editing: Boolean,
