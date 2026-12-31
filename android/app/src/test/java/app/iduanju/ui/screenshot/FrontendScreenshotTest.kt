@@ -102,7 +102,9 @@ import app.iduanju.ui.downloads.downloadSeriesKeyForSid
 import app.iduanju.ui.category.BoardScreen
 import app.iduanju.ui.category.CategoryScreen
 import app.iduanju.ui.components.ymDockSurface
+import app.iduanju.ui.components.PosterSkeleton
 import app.iduanju.ui.components.SheetShape
+import app.iduanju.ui.components.SkeletonBlock
 import app.iduanju.ui.components.overlaySurface
 import app.iduanju.ui.library.LibraryListScreen
 import app.iduanju.ui.profile.ContentFilterScreen
@@ -1992,6 +1994,65 @@ class FrontendScreenshotTest {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowItems.forEach { item ->
                             PosterCell(item, null, item.tags.take(2).joinToString(" · ").ifEmpty { null }, onOpen = {}, modifier = Modifier.weight(1f).padding(bottom = 16.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    @Test
+    fun discoverWheelSkeletonLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        // Synchronous skeleton first frame (assembly): wheel block is only a
+        // skeleton and the below title/grid are skeletons too, before the
+        // together-reveal.
+        capture("discover-wheel-skeleton-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewLandedIndex = 3, contentReady = false)
+                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SkeletonBlock(Modifier.width(120.dp).height(18.dp), 6.dp)
+                    Spacer(Modifier.weight(1f))
+                    SkeletonBlock(Modifier.width(72.dp).height(34.dp), 17.dp)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(3) { PosterSkeleton(Modifier.weight(1f).padding(bottom = 16.dp)) }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun discoverFindPageBatchBLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        // A fresh sampled batch (later-ranked films 25-30), disjoint from the
+        // batch-A frame in discoverFindPageLight: wheel and grid below show
+        // the same new batch together.
+        val poolB = (25..30).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i, 50_000_000L) }
+        capture("discover-findpage-batchb-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            val c = IdjThemeColors
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("‹", color = c.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("找片", color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+                    Text("榜单", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text("wabi\u7ea2\u679c ▾", color = c.text, fontSize = 13.sp, modifier = Modifier.padding(end = 10.dp))
+                    Text("搜索", color = c.text, fontSize = 13.sp)
+                }
+                DiscoverWheel(loadPool = { poolB }, poolKey = "shot-b", onOpen = {}, initialPool = poolB, previewLandedIndex = 3)
+                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("全部影片", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("筛选", color = c.text, fontSize = 13.sp)
+                }
+                poolB.take(3).chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowItems.forEach { item ->
+                            PosterCell(item, null, item.tags.take(2).joinToString(" \u00b7 ").ifEmpty { null }, onOpen = {}, modifier = Modifier.weight(1f).padding(bottom = 16.dp))
                         }
                     }
                 }
