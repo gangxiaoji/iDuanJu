@@ -989,9 +989,10 @@ fun IconWell(icon: ImageVector, size: Dp = 34.dp, corner: Dp? = null) {
 
 /** Rank numeral on posters: italic 800, gold / silver / bronze for the top 3. */
 @Composable
-fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier) {
+fun RankNumeral(rank: Int, size: Int = 20, modifier: Modifier = Modifier, twoDigit: Boolean = false) {
     val c = IdjThemeColors
-    Text("$rank", modifier, color = c.rankColor(rank), fontSize = size.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, maxLines = 1)
+    val label = if (twoDigit && rank in 1..24) "%02d".format(rank) else "$rank"
+    Text(label, modifier, color = c.rankColor(rank), fontSize = size.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, maxLines = 1)
 }
 
 /** Poster with bottom scrim and optional bottom-left large rank numeral
@@ -1001,7 +1002,7 @@ internal fun posterImageModel(url: String): Any =
     if (url.startsWith("file://")) File(url.removePrefix("file://")) else url
 
 @Composable
-fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null) {
+fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, rank: Int? = null, badge: String? = null, rankLabel: String? = null) {
     val c = IdjThemeColors
     BoxWithConstraints(modifier.clip(RoundedCornerShape(corner)).background(c.glass)) {
         AsyncImage(posterImageModel(url), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -1014,7 +1015,7 @@ fun PosterArt(url: String, modifier: Modifier = Modifier, corner: Dp = 12.dp, ra
                 (maxWidth.value * 0.22f).coerceIn(14f, 40f)
             }
             Text(
-                "$rank",
+                rankLabel ?: "$rank",
                 Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 2.dp),
                 color = medal,
                 fontSize = numeralSp.sp,

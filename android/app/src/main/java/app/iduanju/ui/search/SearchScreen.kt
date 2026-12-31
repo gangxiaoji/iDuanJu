@@ -117,7 +117,9 @@ private object AndroidPinyinMatcher {
     }
 }
 
-private object HotCache { var hot: List<HGSeries> = emptyList() }
+internal const val SEARCH_HOT_LIMIT = 24
+
+internal object HotCache { var hot: List<HGSeries> = emptyList() }
 internal fun clearSearchHotCache() { HotCache.hot = emptyList() }
 
 /** First valid single-source token among the entry context candidates (explicit source, then home-page jump, then current selection). */
@@ -316,7 +318,7 @@ fun SearchScreen(
                 if (hotCat != null) {
                     val p1 = prov.listBoard(hotCat.id, page = 1)
                     val out = p1.items.toMutableList()
-                    if (out.size < 23 && p1.hasMore) {
+                    if (out.size < SEARCH_HOT_LIMIT && p1.hasMore) {
                         runCatching {
                             prov.listBoard(hotCat.id, page = 2, offset = p1.nextOffset, sessionId = p1.sessionId, seenIds = out.map { it.seriesId })
                         }.getOrNull()?.let { p2 ->
@@ -324,9 +326,9 @@ fun SearchScreen(
                             out.addAll(p2.items.filter { seen.add(it.seriesId) })
                         }
                     }
-                    out.take(23)
+                    out.take(SEARCH_HOT_LIMIT)
                 } else {
-                    (first ?: prov.list("", 1)).items.take(23)
+                    (first ?: prov.list("", 1)).items.take(SEARCH_HOT_LIMIT)
                 }
             }
             HotCache.hot = hot
