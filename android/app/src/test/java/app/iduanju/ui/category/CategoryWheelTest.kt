@@ -84,9 +84,12 @@ class CategoryWheelTest {
             assertEquals(radius, tip.x, 0.001f)
             assertEquals(radius - radius * WHEEL_TICK_OUTER_FRACTION, tip.y, 0.001f)
             assertEquals(WHEEL_TICK_OUTER_FRACTION, WHEEL_POINTER_TIP_FRACTION, 0f)
-            // The tip lies on the top tick segment (inner..outer).
+            // The tip lies at the outer end of the top tick segment:
+            // y grows downward, so the outer end (smaller y) bounds the
+            // segment from above and the film-tick inner end from below.
+            val outerY = radius - radius * WHEEL_TICK_OUTER_FRACTION
             val innerY = radius - radius * WHEEL_FILM_TICK_INNER_FRACTION
-            assertTrue(tip.y in innerY..radius)
+            assertTrue(tip.y in outerY..innerY)
         }
     }
 
