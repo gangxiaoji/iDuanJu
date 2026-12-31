@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -1153,7 +1154,7 @@ internal fun HotCarousel(
     onOpenDetail: (String) -> Unit,
     onSearchTitle: (String) -> Unit,
     modifier: Modifier = Modifier,
-    positionState: Animatable<Float>? = null,
+    positionState: Animatable<Float, AnimationVector1D>? = null,
     previewPosition: Float? = null,
 ) {
     val c = IdjThemeColors
@@ -1375,7 +1376,7 @@ private fun SearchLandingContent(
     onRetryHot: () -> Unit,
     topPadding: Dp,
     bottomPadding: Dp,
-    hotPosition: Animatable<Float>,
+    hotPosition: Animatable<Float, AnimationVector1D>,
     onPick: (String) -> Unit,
     onOpenDetail: (String) -> Unit,
 ) {

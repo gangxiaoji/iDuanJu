@@ -667,7 +667,7 @@ internal fun wheelAngleDeltaDegrees(prev: Offset, curr: Offset, center: Offset):
     if (ax * ax + ay * ay < 144f || bx * bx + by * by < 144f) return 0f
     val cross = ax * by - ay * bx
     val dot = ax * bx + ay * by
-    return Math.toDegrees(kotlin.math.atan2(cross, dot)).toFloat()
+    return Math.toDegrees(kotlin.math.atan2(cross, dot).toDouble()).toFloat()
 }
 
 /** Disc rotation after the finger has turned [totalClockwiseDegrees] around
@@ -693,7 +693,7 @@ internal fun preloadWheelCover(context: android.content.Context, cover: String) 
  *  batch, rotation and landed selection survive pushing detail and popping
  *  back, and tab switches that dispose the composition. Only 换一批 changes
  *  the batch; entering a different plugin/filter (new poolKey) starts afresh. */
-internal class DiscoverWheelState(initialRotation: Float = 0f) {
+class DiscoverWheelState(initialRotation: Float = 0f) {
     var pool by mutableStateOf<List<HGSeries>>(emptyList())
     var startedKey by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
@@ -965,10 +965,6 @@ internal fun DiscoverWheel(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isCanceled) {
-                                    if (claimed) settleWheel()
-                                    break
-                                }
                                 if (!change.pressed) {
                                     if (claimed) { change.consume(); settleWheel() }
                                     break
@@ -983,7 +979,8 @@ internal fun DiscoverWheel(
                                     startRot = state.rotation.value
                                 }
                                 if (claimed) {
-                                    state.rotation.snapTo(wheelDragRotationForAngle(startRot, totalDelta))
+                                    val nextRotation = wheelDragRotationForAngle(startRot, totalDelta)
+                                    scope.launch { state.rotation.snapTo(nextRotation) }
                                     change.consume()
                                 }
                             }
