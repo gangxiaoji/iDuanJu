@@ -89,7 +89,7 @@ class CategoryWheelTest {
         assertEquals(10f, wheelDragRotation(10f, 0f, 0f), 0.001f)
         // A leftward swipe crossing one step lands on the next index.
         val step = 360f / 24
-        val rot = wheelDragRotation(0f, -step * 200f / 360f * 2f, 200f)
+        val rot = wheelDragRotation(0f, -step * 200f / 360f, 200f)
         assertEquals(1, wheelIndexForRotation(wheelNearestRotation(rot, 24), 24))
     }
 
