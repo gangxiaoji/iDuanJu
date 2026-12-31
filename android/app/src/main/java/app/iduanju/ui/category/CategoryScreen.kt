@@ -647,8 +647,8 @@ internal fun DiscoverWheel(
         }
     }
 
-    val size = pool.size
-    val displayIndex = wheelIndexForRotation(rotation.value, size)
+    val poolSize = pool.size
+    val displayIndex = wheelIndexForRotation(rotation.value, poolSize)
     val displayItem = pool.getOrNull(displayIndex.coerceAtLeast(0))
     val landedItem = landedIndex?.let { pool.getOrNull(it) }
     val isSpinning = spinning || previewSpinning
@@ -659,7 +659,7 @@ internal fun DiscoverWheel(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    if (size > 0) "%02d—%02d".format(displayIndex + 1, size) else "—",
+                    if (poolSize > 0) "%02d—%02d".format(displayIndex + 1, poolSize) else "—",
                     color = c.tertiary, fontSize = 12.sp,
                 )
                 Text(
@@ -697,7 +697,7 @@ internal fun DiscoverWheel(
                     val radius = this.size.minDimension / 2f
                     drawCircle(color = c.card, radius = radius, center = discCenter)
                     drawCircle(color = c.secondary.copy(alpha = 0.35f), radius = radius, center = discCenter, style = Stroke(width = 2.dp.toPx()))
-                    val tickCount = if (size > 0) maxOf(size, 24) else 24
+                    val tickCount = if (poolSize > 0) maxOf(poolSize, 24) else 24
                     for (i in 0 until tickCount) {
                         val a = Math.toRadians(-90.0 + i * 360.0 / tickCount)
                         val longTick = i % 5 == 0
