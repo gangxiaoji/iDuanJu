@@ -197,6 +197,9 @@ class SearchState : ViewModel() {
     val gen = mutableIntStateOf(0)
     val pageNo = mutableIntStateOf(1)
     val grid = LazyGridState()
+    /** Hot carousel fractional position, kept with the page like query/results:
+     *  pushing a detail and returning resumes at the same film instead of 01. */
+    val hotPosition = Animatable(0f)
     var started = false
 }
 
@@ -700,6 +703,7 @@ fun SearchScreen(
                                 onRetryHot = { uiScope.launch { loadHot() } },
                                 topPadding = topBarH,
                                 bottomPadding = bottomPad,
+                                hotPosition = vm.hotPosition,
                                 onPick = { submit(it) },
                                 onOpenDetail = openFromList,
                             )
@@ -1130,6 +1134,11 @@ internal fun hotFractionForRulerX(x: Float, widthPx: Float, lastIndex: Int, inse
 internal fun hotIndexForRulerX(x: Float, widthPx: Float, lastIndex: Int, insetPx: Float): Int =
     hotFractionForRulerX(x, widthPx, lastIndex, insetPx).roundToInt().coerceIn(0, lastIndex.coerceAtLeast(0))
 
+/** Clamp a (possibly restored) fractional carousel position to the current
+ *  list bounds; the restored position itself is kept in SearchState. */
+internal fun hotClampedPosition(value: Float, lastIndex: Int): Float =
+    if (lastIndex <= 0) 0f else value.coerceIn(0f, lastIndex.toFloat())
+
 /** 热搜榜堆叠轮播: a fractional position drives everything — centre poster
  *  upright, neighbours tilted and stacked behind, interpolated by the
  *  fractional offset so horizontal drags move the covers with the finger
@@ -1144,14 +1153,24 @@ internal fun HotCarousel(
     onOpenDetail: (String) -> Unit,
     onSearchTitle: (String) -> Unit,
     modifier: Modifier = Modifier,
+    positionState: Animatable<Float>? = null,
     previewPosition: Float? = null,
 ) {
     val c = IdjThemeColors
     val scope = rememberCoroutineScope()
     val lastIndex = hot.lastIndex
     if (lastIndex < 0) return
-    val position = remember(hot) {
-        Animatable((previewPosition ?: 0f).coerceIn(0f, lastIndex.toFloat()))
+    val position = when {
+        previewPosition != null -> remember(hot, previewPosition) {
+            Animatable(previewPosition.coerceIn(0f, lastIndex.toFloat()))
+        }
+        positionState != null -> positionState
+        else -> remember(hot) { Animatable(0f) }
+    }
+    LaunchedEffect(lastIndex) {
+        if (previewPosition == null && position.value > lastIndex.toFloat()) {
+            position.snapTo(lastIndex.toFloat().coerceAtLeast(0f))
+        }
     }
     var dragTotalPx by remember(hot) { mutableFloatStateOf(0f) }
     var dragStartPos by remember(hot) { mutableFloatStateOf(0f) }
@@ -1159,7 +1178,7 @@ internal fun HotCarousel(
     val density = LocalDensity.current
     val stepDp = 96.dp
     val stepPx = with(density) { stepDp.toPx() }
-    val pos = position.value.coerceIn(0f, lastIndex.toFloat())
+    val pos = hotClampedPosition(position.value, lastIndex)
     val selected = pos.roundToInt().coerceIn(0, lastIndex)
     val item = hot[selected]
     fun animateToIndex(idx: Int) {
@@ -1290,7 +1309,7 @@ internal fun HotCarousel(
                         fontSize = 10.sp,
                         fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
-                        modifier = Modifier.offset(x = (tickX(i) - 9.dp).coerceIn(0.dp, (rulerWidth - 18.dp).coerceAtLeast(0.dp)), y = 32.dp).width(18.dp),
+                        modifier = Modifier.offset(x = (tickX(i) - 9.dp).coerceIn(0.dp, (rulerWidth - 18.dp).coerceAtLeast(0.dp)), y = 36.dp).width(18.dp),
                     )
                 }
             }
@@ -1314,24 +1333,26 @@ internal fun HotCarousel(
                         strokeWidth = 1.5.dp.toPx(),
                     )
                 }
-                // The single integrated needle: one red path — a triangle
-                // whose tip touches the rail from below, with a short stem
-                // dropping from its base toward the numbers — sliding with
-                // the fractional carousel position, never teleporting.
+                // The single integrated needle: one filled red pin whose
+                // body straddles the rail (tip above, shoulders on the rail,
+                // stem dropping below it toward the numbers), sliding with
+                // the fractional carousel position, never teleporting. The
+                // rail runs behind/through it, so pin and rail read as one.
                 val needleX = if (lastIndex <= 0) insetPx
                     else insetPx + (size.width - 2 * insetPx) * pos / lastIndex.toFloat()
-                val stemBottom = railY + 20.dp.toPx()
-                val baseY = railY + 11.dp.toPx()
-                val halfStem = 1.5.dp.toPx()
-                val halfBase = 8.dp.toPx()
+                val topY = railY - 7.dp.toPx()
+                val shoulderY = railY + 1.dp.toPx()
+                val stemY = railY + 11.dp.toPx()
+                val bottomY = railY + 18.dp.toPx()
+                val halfShoulder = 5.dp.toPx()
+                val halfStem = 2.dp.toPx()
                 val needle = Path().apply {
-                    moveTo(needleX - halfStem, stemBottom)
-                    lineTo(needleX - halfStem, baseY)
-                    lineTo(needleX - halfBase, baseY)
-                    lineTo(needleX, railY + 1.dp.toPx())
-                    lineTo(needleX + halfBase, baseY)
-                    lineTo(needleX + halfStem, baseY)
-                    lineTo(needleX + halfStem, stemBottom)
+                    moveTo(needleX, topY)
+                    lineTo(needleX + halfShoulder, shoulderY)
+                    lineTo(needleX + halfStem, stemY)
+                    lineTo(needleX, bottomY)
+                    lineTo(needleX - halfStem, stemY)
+                    lineTo(needleX - halfShoulder, shoulderY)
                     close()
                 }
                 drawPath(needle, Color(0xFFE5484D))
@@ -1354,6 +1375,7 @@ private fun SearchLandingContent(
     onRetryHot: () -> Unit,
     topPadding: Dp,
     bottomPadding: Dp,
+    hotPosition: Animatable<Float>,
     onPick: (String) -> Unit,
     onOpenDetail: (String) -> Unit,
 ) {
@@ -1405,7 +1427,7 @@ private fun SearchLandingContent(
                     }
                     when {
                         hot.isEmpty() && hotErr != null -> ErrorState("加载失败", note = hotErr, onRetry = onRetryHot)
-                        hot.isNotEmpty() -> HotCarousel(hot, onOpenDetail, onPick)
+                        hot.isNotEmpty() -> HotCarousel(hot, onOpenDetail, onPick, positionState = hotPosition)
                     }
                 }
             }

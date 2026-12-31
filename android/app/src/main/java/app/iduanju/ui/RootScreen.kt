@@ -147,6 +147,22 @@ fun RootScreen(initialRoute: String? = null) {
         kotlinx.coroutines.delay(1_500)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.iduanju.ui.player.PlayerWarmup.run() }
     }
+    // Preload the find-page wheel batch (and its covers) while the home page
+    // is already up, so entering 找片 shows the wheel at once. The preferred
+    // plugin goes first; the first candidate with a usable pool is the
+    // fallback when the preferred one is empty (see DiscoverWheelPreload).
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(900)
+        runCatching {
+            val iaW = app.iduanju.IdjApp.instance
+            val cands = iaW.plugins.videoPlugins(iaW.cms.adultUnlocked, "filterPanel")
+            val preferred = app.iduanju.ui.category.discoverPreferredPluginId(
+                iaW.settings.lastHomePageKey, cands.map { it.id },
+            )
+            val order = app.iduanju.ui.category.wheelWarmCandidateIds(preferred, cands.map { it.id })
+            if (order.isNotEmpty()) app.iduanju.ui.category.DiscoverWheelPreload.warm(chaseCtx, order)
+        }
+    }
     val settings = app.iduanju.IdjApp.instance.settings
     val showMusicTab = settings.showMusicTab
     val showNovelTab = settings.showNovelTab

@@ -158,4 +158,13 @@ class SearchScopeTest {
         assertEquals(10, hotIndexForRulerX(105f, 210f, 19, 10f))
         assertEquals(0, hotIndexForRulerX(105f, 210f, 0, 10f))
     }
+
+    @Test
+    fun hotPositionClampsToRestoredListBounds() {
+        assertEquals(4f, hotClampedPosition(4f, 19), 0.001f)
+        assertEquals(19f, hotClampedPosition(25f, 19), 0.001f)
+        assertEquals(0f, hotClampedPosition(-2f, 19), 0.001f)
+        assertEquals(0f, hotClampedPosition(4f, 0), 0.001f)
+        assertEquals(0f, hotClampedPosition(4f, -1), 0.001f)
+    }
 }

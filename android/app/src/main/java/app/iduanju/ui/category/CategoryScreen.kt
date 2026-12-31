@@ -55,6 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -74,6 +77,8 @@ import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
 import coil.imageLoader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -462,9 +467,10 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                         Column(Modifier.padding(top = 22.dp)) {
                             DiscoverWheel(
                                 loadPool = { if (wheelPid == null) emptyList() else fetchWheelPool(wheelPid, wheelIds) },
-                                poolKey = wheelPid.orEmpty() + "|" + wheelIds.joinToString(","),
+                                poolKey = wheelPoolKey(wheelPid.orEmpty(), wheelIds),
                                 onOpen = onOpenDetail,
                                 initialPool = items.take(WHEEL_POOL_LIMIT),
+                                wheelState = vm.wheelState,
                             )
                         }
                     }
@@ -624,6 +630,122 @@ internal fun wheelNearestRotation(rotationDegrees: Float, size: Int): Float {
 internal fun wheelDragRotation(startRotation: Float, dragPx: Float, discWidthPx: Float): Float =
     if (discWidthPx <= 0f) startRotation else startRotation + dragPx * 360f / discWidthPx
 
+/** Pool key shared by the find page, the preload cache and the warm-up:
+ *  plugin id + sorted filter ids. An empty filter set (the default pool)
+ *  therefore ends with "|". */
+internal fun wheelPoolKey(pid: String, filterIds: Collection<String>): String =
+    pid + "|" + filterIds.filter { it.isNotEmpty() }.sorted().joinToString(",")
+
+/** Warm-up order at app start: the currently selected plugin first, then the
+ *  remaining filter-capable sources in their page order (deduped). */
+internal fun wheelWarmCandidateIds(preferredId: String?, candidateIds: List<String>): List<String> =
+    (listOfNotNull(preferredId) + candidateIds).distinct()
+
+/** Centre-cover series for [item]: the item itself when it has a cover,
+ *  otherwise the first pool entry with a usable cover, otherwise the item
+ *  (title/meta always stay with the selected item). */
+internal fun wheelCoverSeries(pool: List<HGSeries>, item: HGSeries): HGSeries =
+    if (item.cover.isNotBlank()) item else pool.firstOrNull { it.cover.isNotBlank() } ?: item
+
+/** Tick count for the dial: one long film tick per pool entry plus minor
+ *  ticks subdividing each step, at least ~36 ticks total. Because the count
+ *  is a multiple of the pool size, a parked disc always has a film tick
+ *  exactly at the top pointer. */
+internal fun wheelTickCount(poolSize: Int): Int {
+    if (poolSize <= 0) return 36
+    val subdiv = ((36 + poolSize - 1) / poolSize).coerceAtLeast(1)
+    return poolSize * subdiv
+}
+
+/** Signed clockwise angle delta (degrees) of a finger moving from [prev] to
+ *  [curr] around [center] in screen coordinates (y down, so the top-to-right
+ *  quarter turn is +90). Near-centre moves are too noisy to angle, so they
+ *  contribute nothing. */
+internal fun wheelAngleDeltaDegrees(prev: Offset, curr: Offset, center: Offset): Float {
+    val ax = prev.x - center.x; val ay = prev.y - center.y
+    val bx = curr.x - center.x; val by = curr.y - center.y
+    if (ax * ax + ay * ay < 144f || bx * bx + by * by < 144f) return 0f
+    val cross = ax * by - ay * bx
+    val dot = ax * bx + ay * by
+    return Math.toDegrees(kotlin.math.atan2(cross, dot)).toFloat()
+}
+
+/** Disc rotation after the finger has turned [totalClockwiseDegrees] around
+ *  the centre: clockwise finger travel turns the disc clockwise. */
+internal fun wheelDragRotationForAngle(startRotation: Float, totalClockwiseDegrees: Float): Float =
+    startRotation + totalClockwiseDegrees
+
+/** Whether the wheel still has to initialise for [poolKey] (first entry for
+ *  this plugin/filter). Once started, returning from detail or another tab
+ *  reuses the same batch and selection untouched. */
+internal fun wheelShouldInitialize(startedKey: String?, poolKey: String): Boolean = startedKey != poolKey
+
+internal fun preloadWheelCover(context: android.content.Context, cover: String) {
+    if (cover.isBlank()) return
+    runCatching {
+        context.imageLoader.enqueue(
+            coil.request.ImageRequest.Builder(context).data(cover).size(360, 360).build(),
+        )
+    }
+}
+
+/** Wheel state kept in the find page's ViewModel (CategoryState), so the
+ *  batch, rotation and landed selection survive pushing detail and popping
+ *  back, and tab switches that dispose the composition. Only 换一批 changes
+ *  the batch; entering a different plugin/filter (new poolKey) starts afresh. */
+internal class DiscoverWheelState(initialRotation: Float = 0f) {
+    var pool by mutableStateOf<List<HGSeries>>(emptyList())
+    var startedKey by mutableStateOf<String?>(null)
+    var loading by mutableStateOf(false)
+    var spinning by mutableStateOf(false)
+    var landedIndex by mutableIntStateOf(-1)
+    var message by mutableStateOf<String?>(null)
+    var lastIndex by mutableIntStateOf(-1)
+    val rotation = Animatable(initialRotation)
+    var job: Job? = null
+    var settleJob: Job? = null
+}
+
+/** App-start preload for the find-page wheel: fetches the preferred (currently
+ *  selected) filter-capable plugin's default-filter pool in the background and
+ *  preloads its covers into Coil, so entering 找片 hits the cache and shows
+ *  content at once. Fallback: when that plugin yields no usable pool, the
+ *  first candidate (in warm order, at most [MAX_WARM_ATTEMPTS] tries) with a
+ *  non-empty pool is cached under its own key and kept as the fallback batch
+ *  for the default-filter entry. */
+internal object DiscoverWheelPreload {
+    private const val MAX_WARM_ATTEMPTS = 6
+    @Volatile private var cachedKey: String? = null
+    @Volatile private var cachedPool: List<HGSeries> = emptyList()
+    @Volatile private var fallbackPool: List<HGSeries> = emptyList()
+    @Volatile private var warmJob: Job? = null
+    private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun cached(key: String): List<HGSeries>? =
+        if (cachedKey == key) cachedPool.takeIf { it.isNotEmpty() } else null
+
+    fun fallback(): List<HGSeries>? = fallbackPool.takeIf { it.isNotEmpty() }
+
+    fun warm(context: android.content.Context, candidateIds: List<String>) {
+        val appCtx = context.applicationContext
+        warmJob?.cancel()
+        warmJob = warmScope.launch {
+            for (pid in candidateIds.take(MAX_WARM_ATTEMPTS)) {
+                val key = wheelPoolKey(pid, emptyList())
+                if (cached(key) != null) return@launch
+                val fetched = try {
+                    fetchWheelPool(pid, emptyList())
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+                if (fetched.isNotEmpty()) {
+                    cachedPool = fetched; cachedKey = key; fallbackPool = fetched
+                    fetched.forEach { preloadWheelCover(appCtx, it.cover) }
+                    return@launch
+                }
+            }
+        }
+    }
+}
+
 /** The find page's preferred plugin: the plugin half of the last settled
  *  home page key (e.g. "plugin:wabiHongguo"), when that plugin is among the
  *  find page's own candidates. Manual find-page picks win over this. */
@@ -660,6 +782,7 @@ internal fun DiscoverWheel(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
     initialPool: List<HGSeries> = emptyList(),
+    wheelState: DiscoverWheelState? = null,
     previewLandedIndex: Int? = null,
     previewRotationDegrees: Float? = null,
     previewSpinning: Boolean = false,
@@ -668,119 +791,99 @@ internal fun DiscoverWheel(
     val c = IdjThemeColors
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    var pool by remember(poolKey) { mutableStateOf(initialPool) }
-    var loading by remember(poolKey) { mutableStateOf(initialPool.isEmpty()) }
-    var spinning by remember(poolKey) { mutableStateOf(false) }
-    var landedIndex by remember(poolKey) { mutableStateOf(previewLandedIndex) }
-    var message by remember(poolKey) { mutableStateOf<String?>(null) }
-    var lastIndex by remember(poolKey) { mutableIntStateOf(previewLandedIndex ?: previewInitialIndex ?: -1) }
-    var job by remember(poolKey) { mutableStateOf<Job?>(null) }
-    var settleJob by remember(poolKey) { mutableStateOf<Job?>(null) }
-    var dragStartRotation by remember(poolKey) { mutableFloatStateOf(0f) }
-    var dragTotalPx by remember(poolKey) { mutableFloatStateOf(0f) }
-    val rotation = remember(poolKey) { Animatable(previewRotationDegrees ?: 0f) }
+    val state = wheelState ?: remember(poolKey) {
+        DiscoverWheelState(previewRotationDegrees ?: 0f).apply {
+            pool = initialPool
+            if (previewLandedIndex != null) landedIndex = previewLandedIndex
+            lastIndex = previewLandedIndex ?: previewInitialIndex ?: -1
+        }
+    }
 
     fun initialIndexFor(size: Int): Int? =
         previewLandedIndex ?: previewInitialIndex
             ?: if (previewRotationDegrees != null) null else wheelPickIndex(size, -1)
 
-    fun preloadCover(cover: String) {
-        if (cover.isBlank()) return
-        runCatching {
-            context.imageLoader.enqueue(
-                coil.request.ImageRequest.Builder(context).data(cover).size(360, 360).build(),
-            )
-        }
-    }
+    fun preloadCover(cover: String) = preloadWheelCover(context, cover)
 
     suspend fun landOnRandomInitial(size: Int) {
         val idx = initialIndexFor(size) ?: return
-        lastIndex = idx
-        if (previewRotationDegrees == null) rotation.snapTo(wheelRotationForIndex(idx, size))
-        pool.getOrNull(idx)?.cover?.let { preloadCover(it) }
+        state.lastIndex = idx
+        if (previewRotationDegrees == null) state.rotation.snapTo(wheelRotationForIndex(idx, size))
+        state.pool.getOrNull(idx)?.cover?.let { preloadCover(it) }
     }
 
-    DisposableEffect(poolKey) {
-        onDispose { job?.cancel(); settleJob?.cancel() }
-    }
-    // Grid-seeded pool arriving after first composition (grid load finished
-    // after the wheel): show it at once instead of waiting for the fetch.
-    LaunchedEffect(poolKey, initialPool.size) {
-        if (pool.isEmpty() && initialPool.isNotEmpty()) {
-            pool = initialPool
-            landOnRandomInitial(initialPool.size)
-            loading = false
-        }
-    }
     LaunchedEffect(poolKey) {
-        job?.cancel(); settleJob?.cancel(); job = null; spinning = false; message = null
-        if (pool.isNotEmpty()) {
-            landOnRandomInitial(pool.size)
-            loading = false
-            // A grid-seeded pool is only a first page: refresh it in the
-            // background and keep showing the same film afterwards.
-            if (previewLandedIndex == null && previewInitialIndex == null && previewRotationDegrees == null) {
-                try {
-                    val fetched = loadPool()
-                    if (fetched.isNotEmpty() && fetched != pool) {
-                        val keepId = pool.getOrNull(
-                            wheelIndexForRotation(rotation.value, pool.size).coerceAtLeast(0),
-                        )?.seriesId
-                        pool = fetched
-                        val keepIdx = fetched.indexOfFirst { it.seriesId == keepId }
-                        if (keepIdx >= 0) {
-                            rotation.snapTo(wheelNearestRotationForIndex(rotation.value, keepIdx, fetched.size))
-                            lastIndex = keepIdx
-                        }
-                    }
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { /* keep the seeded pool on screen */ }
-            }
+        if (!wheelShouldInitialize(state.startedKey, poolKey)) {
+            // Returning from detail / another tab: same batch, same film,
+            // no re-random, no refetch. A spin interrupted by leaving the
+            // page simply stops counting as spinning.
+            state.spinning = false; state.job = null; state.settleJob?.cancel(); state.settleJob = null
+            return@LaunchedEffect
+        }
+        state.startedKey = poolKey
+        state.message = null
+        if (previewRotationDegrees != null) {
+            // Screenshot mid-drag/mid-spin states are fully parameterised.
+            if (state.pool.isEmpty()) state.pool = initialPool
+            state.loading = false
+            return@LaunchedEffect
+        }
+        val cached = DiscoverWheelPreload.cached(poolKey)
+        val fallback = if (poolKey.endsWith("|")) DiscoverWheelPreload.fallback() else null
+        val seed = cached ?: fallback ?: initialPool.takeIf { it.isNotEmpty() }
+        if (seed != null) {
+            state.pool = seed
+            state.loading = false
+            landOnRandomInitial(seed.size)
+            seed.forEach { preloadCover(it.cover) }
         } else {
-            loading = true
+            state.loading = true
             try {
                 val fetched = loadPool()
-                pool = fetched
-                if (fetched.isNotEmpty()) landOnRandomInitial(fetched.size)
+                state.pool = fetched
+                if (fetched.isNotEmpty()) {
+                    landOnRandomInitial(fetched.size)
+                    fetched.forEach { preloadCover(it.cover) }
+                }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { message = "转盘加载失败，检查网络后重试" }
-            loading = false
+            catch (e: Exception) { state.message = "转盘加载失败，检查网络后重试" }
+            state.loading = false
         }
     }
 
     fun settleWheel() {
-        if (pool.isEmpty()) return
-        settleJob?.cancel()
-        settleJob = scope.launch {
-            val targetRot = wheelNearestRotation(rotation.value, pool.size)
-            rotation.animateTo(targetRot, tween(durationMillis = 240, easing = FastOutSlowInEasing))
-            val idx = wheelIndexForRotation(rotation.value, pool.size).coerceAtLeast(0)
-            lastIndex = idx; landedIndex = idx
+        if (state.pool.isEmpty()) return
+        state.settleJob?.cancel()
+        state.settleJob = scope.launch {
+            val targetRot = wheelNearestRotation(state.rotation.value, state.pool.size)
+            state.rotation.animateTo(targetRot, tween(durationMillis = 240, easing = FastOutSlowInEasing))
+            val idx = wheelIndexForRotation(state.rotation.value, state.pool.size).coerceAtLeast(0)
+            state.lastIndex = idx; state.landedIndex = idx
         }
     }
 
     fun draw() {
-        if (spinning) { job?.cancel(); job = null; spinning = false; return }
-        job = scope.launch {
-            spinning = true; landedIndex = null; message = null
+        if (state.spinning) { state.job?.cancel(); state.job = null; state.spinning = false; return }
+        state.job = scope.launch {
+            state.spinning = true; state.landedIndex = -1; state.message = null
             try {
-                var p = pool
+                var p = state.pool
                 if (p.isEmpty()) {
-                    loading = true
-                    p = loadPool(); pool = p; loading = false
+                    state.loading = true
+                    p = loadPool(); state.pool = p; state.loading = false
                     if (p.isNotEmpty()) landOnRandomInitial(p.size)
                 }
                 if (p.isEmpty()) {
-                    message = "这个片源暂无影片，换个筛选再试"
-                    spinning = false
+                    state.message = "这个片源暂无影片，换个筛选再试"
+                    state.spinning = false
                     return@launch
                 }
-                val prevSeriesId = p.getOrNull(lastIndex)?.seriesId
-                    ?: p.getOrNull(wheelIndexForRotation(rotation.value, p.size).coerceAtLeast(0))?.seriesId
+                val prevSeriesId = p.getOrNull(state.lastIndex)?.seriesId
+                    ?: p.getOrNull(wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0))?.seriesId
                 // 换一批: a new shuffled batch replaces the disc order, then
                 // the spin lands on a random film that is not the previous one.
                 val newPool = wheelShuffledBatch(p)
-                pool = newPool; p = newPool
+                state.pool = newPool; p = newPool
                 var target = wheelPickIndex(p.size, -1)
                 var guard = 0
                 while (p.size > 1 && p.getOrNull(target)?.seriesId == prevSeriesId && guard < 8) {
@@ -790,26 +893,27 @@ internal fun DiscoverWheel(
                     target = p.indexOfFirst { it.seriesId != prevSeriesId }.coerceAtLeast(0)
                 }
                 p.getOrNull(target)?.cover?.let { preloadCover(it) }
-                val fromIndex = wheelIndexForRotation(rotation.value, p.size).coerceAtLeast(0)
+                val fromIndex = wheelIndexForRotation(state.rotation.value, p.size).coerceAtLeast(0)
                 val total = wheelSpinTotalDegrees(p.size, fromIndex, target)
-                rotation.animateTo(
-                    rotation.value + total,
+                state.rotation.animateTo(
+                    state.rotation.value + total,
                     tween(durationMillis = WHEEL_SPIN_DURATION_MS, easing = CubicBezierEasing(0.85f, 0.0f, 0.15f, 1.0f)),
                 )
-                lastIndex = target; landedIndex = target
-            } catch (e: CancellationException) { spinning = false; throw e }
-            catch (e: Exception) { message = "换一批失败，检查网络后重试" }
-            spinning = false
+                state.lastIndex = target; state.landedIndex = target
+            } catch (e: CancellationException) { state.spinning = false; throw e }
+            catch (e: Exception) { state.message = "换一批失败，检查网络后重试" }
+            state.spinning = false
         }
     }
 
-    val poolSize = pool.size
-    val displayIndex = wheelIndexForRotation(rotation.value, poolSize)
-    val displayItem = pool.getOrNull(displayIndex.coerceAtLeast(0))
-    val landedItem = landedIndex?.let { pool.getOrNull(it) }
-    val isSpinning = spinning || previewSpinning
+    val poolSize = state.pool.size
+    val displayIndex = wheelIndexForRotation(state.rotation.value, poolSize)
+    val displayItem = state.pool.getOrNull(displayIndex.coerceAtLeast(0))
+    val coverItem = displayItem?.let { wheelCoverSeries(state.pool, it) }
+    val landedItem = if (state.landedIndex >= 0) state.pool.getOrNull(state.landedIndex) else null
+    val isSpinning = state.spinning || previewSpinning
     val shownItem = landedItem ?: displayItem
-    val tapItem = displayItem?.takeIf { !isSpinning && !loading }
+    val tapItem = displayItem?.takeIf { !isSpinning && !state.loading }
     Column(
         modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(14.dp),
     ) {
@@ -822,7 +926,7 @@ internal fun DiscoverWheel(
                 Text(
                     when {
                         shownItem != null -> shownItem.title
-                        loading -> "正在准备转盘…"
+                        state.loading -> "正在准备转盘…"
                         else -> "按当前筛选换一批好剧"
                     },
                     color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
@@ -833,69 +937,94 @@ internal fun DiscoverWheel(
                 if (meta.isNotEmpty()) {
                     Text(meta, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                 }
-                if (message != null) Text(message!!, color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                if (state.message != null) Text(state.message!!, color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                 GlassButton(
                     when {
                         isSpinning -> "换一批中…"
-                        loading && pool.isEmpty() -> "准备中…"
+                        state.loading && state.pool.isEmpty() -> "准备中…"
                         else -> "换一批"
                     },
                     Modifier.padding(top = 14.dp).testTag("discover.wheel.draw"),
                     tone = ButtonTone.Primary,
                     size = ButtonSize.Regular,
                     icon = Icons.Rounded.Shuffle,
-                    enabled = !loading && !isSpinning,
+                    enabled = !state.loading && !isSpinning,
                 ) { draw() }
             }
             Box(
                 Modifier.size(176.dp).testTag("discover.wheel.disc")
-                    .pointerInput(poolSize) {
+                    .pointerInput(poolKey, poolSize) {
                         if (poolSize <= 1) return@pointerInput
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                job?.cancel(); settleJob?.cancel()
-                                spinning = false; landedIndex = null
-                                dragStartRotation = rotation.value; dragTotalPx = 0f
-                            },
-                            onHorizontalDrag = { change, amount ->
-                                dragTotalPx += amount
-                                val next = wheelDragRotation(dragStartRotation, dragTotalPx, size.width.toFloat())
-                                scope.launch { rotation.snapTo(next) }
-                                change.consume()
-                            },
-                            onDragEnd = { settleWheel() },
-                            onDragCancel = { settleWheel() },
-                        )
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            var lastPos = down.position
+                            var totalDelta = 0f
+                            var claimed = false
+                            var startRot = state.rotation.value
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isCanceled) {
+                                    if (claimed) settleWheel()
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    if (claimed) { change.consume(); settleWheel() }
+                                    break
+                                }
+                                totalDelta += wheelAngleDeltaDegrees(lastPos, change.position, center)
+                                lastPos = change.position
+                                if (!claimed && kotlin.math.abs(totalDelta) >= 3f) {
+                                    claimed = true
+                                    state.job?.cancel(); state.job = null
+                                    state.settleJob?.cancel(); state.settleJob = null
+                                    state.spinning = false; state.landedIndex = -1
+                                    startRot = state.rotation.value
+                                }
+                                if (claimed) {
+                                    state.rotation.snapTo(wheelDragRotationForAngle(startRot, totalDelta))
+                                    change.consume()
+                                }
+                            }
+                        }
                     },
             ) {
-                Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = rotation.value }) {
+                Canvas(Modifier.fillMaxSize().graphicsLayer { rotationZ = state.rotation.value }) {
                     val discCenter = Offset(this.size.width / 2f, this.size.height / 2f)
                     val radius = this.size.minDimension / 2f
                     drawCircle(color = c.card, radius = radius, center = discCenter)
-                    // Saturated rim band: ticks sit in the white band between
-                    // the outer edge and the large centre cover, like the
-                    // reference dial, instead of a sparse pale ring.
-                    val tickCount = 40
+                    // Tick band on a soft track: one long film tick per pool
+                    // entry (pool-aligned, so a parked film tick sits exactly
+                    // at the top pointer) plus minor subdivision ticks. The
+                    // band starts well outside the centre cover, leaving a
+                    // clear gap ring between cover edge and tick ends.
+                    drawCircle(
+                        color = c.secondary.copy(alpha = 0.16f), radius = radius * 0.905f, center = discCenter,
+                        style = Stroke(width = 8.dp.toPx()),
+                    )
+                    val tickCount = wheelTickCount(poolSize)
+                    val subdiv = if (poolSize > 0) tickCount / poolSize else 1
                     for (i in 0 until tickCount) {
+                        val isFilmTick = poolSize > 0 && i % subdiv == 0
                         val a = Math.toRadians(-90.0 + i * 360.0 / tickCount)
-                        val longTick = i % 5 == 0
-                        val inner = radius * (if (longTick) 0.865f else 0.895f)
+                        val inner = radius * (if (isFilmTick) 0.835f else 0.865f)
                         drawLine(
-                            color = c.text.copy(alpha = if (longTick) 0.75f else 0.45f),
+                            color = c.text.copy(alpha = if (isFilmTick) 0.72f else 0.38f),
                             start = discCenter + Offset(cos(a).toFloat() * inner, sin(a).toFloat() * inner),
-                            end = discCenter + Offset(cos(a).toFloat() * radius * 0.985f, sin(a).toFloat() * radius * 0.985f),
-                            strokeWidth = (if (longTick) 3f else 2f).dp.toPx(),
+                            end = discCenter + Offset(cos(a).toFloat() * radius * 0.965f, sin(a).toFloat() * radius * 0.965f),
+                            strokeWidth = (if (isFilmTick) 2.6f else 1.6f).dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                     }
                     drawCircle(
-                        color = c.secondary.copy(alpha = 0.45f), radius = radius * 0.845f, center = discCenter,
-                        style = Stroke(width = 1.5.dp.toPx()),
+                        color = c.text.copy(alpha = 0.20f), radius = radius * 0.795f, center = discCenter,
+                        style = Stroke(width = 2.dp.toPx()),
                     )
                     drawCircle(color = c.secondary.copy(alpha = 0.30f), radius = radius - 1.dp.toPx(), center = discCenter, style = Stroke(width = 2.dp.toPx()))
                 }
                 Box(
-                    Modifier.align(Alignment.Center).size(148.dp).testTag("discover.wheel.cover")
+                    Modifier.align(Alignment.Center).size(134.dp).testTag("discover.wheel.cover")
                         .then(
                             if (tapItem != null) Modifier.pressClick(0.97f, label = tapItem.title) {
                                 app.iduanju.data.Catalog.rememberPreview(tapItem.seriesId, tapItem.title, tapItem.cover)
@@ -903,63 +1032,58 @@ internal fun DiscoverWheel(
                             } else Modifier,
                         ),
                 ) {
-                    if (displayItem != null) {
-                        Crossfade(targetState = displayItem.seriesId, animationSpec = tween(220), label = "wheelCover") { sid ->
-                            val poolItem = pool.firstOrNull { it.seriesId == sid } ?: displayItem
+                    if (displayItem != null && coverItem != null) {
+                        Crossfade(targetState = coverItem.seriesId, animationSpec = tween(220), label = "wheelCover") { sid ->
+                            val poolItem = state.pool.firstOrNull { it.seriesId == sid } ?: coverItem
                             PosterArt(poolItem.cover, Modifier.fillMaxSize().clip(CircleShape))
                         }
-                        if (landedIndex != null) {
+                        if (state.landedIndex >= 0) {
                             Box(Modifier.matchParentSize().clip(CircleShape).border(3.dp, c.accent, CircleShape))
                         }
                     } else {
                         Box(Modifier.fillMaxSize().clip(CircleShape).background(c.glass), contentAlignment = Alignment.Center) {
-                            if (loading) GlassSpinner(size = 22.dp)
+                            if (state.loading) GlassSpinner(size = 22.dp)
                             else Text("暂无影片", color = c.secondary, fontSize = 12.sp)
                         }
                     }
                 }
-                Canvas(Modifier.align(Alignment.TopCenter).offset(y = (-2).dp).size(18.dp, 12.dp)) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    val path = Path().apply {
-                        moveTo(0f, 0f)
-                        lineTo(w, 0f)
-                        lineTo(w / 2f, h)
+                // Static overlay drawn in disc coordinates (never rotates):
+                // the top pointer is centred on a film tick and its tip
+                // reaches the tick band; the red clockwise arc rides the
+                // outer bezel radius (tangent) with its arrowhead on the
+                // same circle, so both sit on the rim instead of floating.
+                Canvas(Modifier.fillMaxSize()) {
+                    val cx = this.size.width / 2f
+                    val cy = this.size.height / 2f
+                    val rimR = this.size.minDimension / 2f
+                    val tipY = cy - rimR * 0.85f
+                    val baseY = cy - rimR + 1.dp.toPx()
+                    val halfW = 8.dp.toPx()
+                    val pointer = Path().apply {
+                        moveTo(cx - halfW, baseY)
+                        lineTo(cx + halfW, baseY)
+                        lineTo(cx, tipY)
                         close()
                     }
-                    drawPath(path, c.text.copy(alpha = 0.85f))
-                }
-                Canvas(Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-6).dp).size(54.dp)) {
-                    val stroke = 4.5.dp.toPx()
-                    val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
-                    val topLeft = Offset(stroke / 2f, stroke / 2f)
+                    drawPath(pointer, c.text.copy(alpha = 0.88f))
+                    val stroke = 4.dp.toPx()
+                    val arcR = rimR - 2.5.dp.toPx()
+                    val startAngle = -78f
+                    val sweepAngle = 52f
                     drawArc(
-                        color = Color(0xFFE5484D), startAngle = -75f, sweepAngle = 68f, useCenter = false,
-                        topLeft = topLeft, size = arcSize,
+                        color = Color(0xFFE5484D), startAngle = startAngle, sweepAngle = sweepAngle, useCenter = false,
+                        topLeft = Offset(cx - arcR, cy - arcR), size = Size(arcR * 2f, arcR * 2f),
                         style = Stroke(width = stroke, cap = StrokeCap.Round),
                     )
-                    val endA = Math.toRadians(-7.0)
-                    val cx = topLeft.x + arcSize.width / 2f
-                    val cy = topLeft.y + arcSize.height / 2f
-                    val rad = arcSize.width / 2f
-                    val ex = cx + cos(endA).toFloat() * rad
-                    val ey = cy + sin(endA).toFloat() * rad
-                    val tx = -sin(endA).toFloat()
-                    val ty = cos(endA).toFloat()
-                    val nx = cos(endA).toFloat()
-                    val ny = sin(endA).toFloat()
-                    val aw = 9.dp.toPx()
-                    val ah = 7.dp.toPx()
-                    val tip = Offset(ex + tx * aw, ey + ty * aw)
-                    val b1 = Offset(ex - nx * ah, ey - ny * ah)
-                    val b2 = Offset(ex + nx * ah - tx * 2.dp.toPx(), ey + ny * ah - ty * 2.dp.toPx())
-                    val path = Path().apply {
-                        moveTo(tip.x, tip.y)
-                        lineTo(b1.x, b1.y)
-                        lineTo(b2.x, b2.y)
-                        close()
-                    }
-                    drawPath(path, Color(0xFFE5484D))
+                    val endRad = Math.toRadians((startAngle + sweepAngle).toDouble())
+                    val ex = cx + cos(endRad).toFloat() * arcR
+                    val ey = cy + sin(endRad).toFloat() * arcR
+                    val tx = -sin(endRad).toFloat(); val ty = cos(endRad).toFloat()
+                    val nx = cos(endRad).toFloat(); val ny = sin(endRad).toFloat()
+                    val tip = Offset(ex + tx * 9.dp.toPx(), ey + ty * 9.dp.toPx())
+                    val b1 = Offset(ex - nx * 6.dp.toPx() - tx * 1.dp.toPx(), ey - ny * 6.dp.toPx() - ty * 1.dp.toPx())
+                    val b2 = Offset(ex + nx * 6.dp.toPx() - tx * 1.dp.toPx(), ey + ny * 6.dp.toPx() - ty * 1.dp.toPx())
+                    drawPath(Path().apply { moveTo(tip.x, tip.y); lineTo(b1.x, b1.y); lineTo(b2.x, b2.y); close() }, Color(0xFFE5484D))
                 }
             }
         }
@@ -1137,4 +1261,5 @@ class CategoryState : androidx.lifecycle.ViewModel() {
     val panelGen = androidx.compose.runtime.mutableIntStateOf(0)
     var loadedKey: String? = null
     val grid = androidx.compose.foundation.lazy.grid.LazyGridState()
+    val wheelState = DiscoverWheelState()
 }

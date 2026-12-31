@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.compose.ui.geometry.Offset
 import kotlin.random.Random
 
 class CategoryWheelTest {
@@ -123,5 +124,65 @@ class CategoryWheelTest {
         assertEquals(null, discoverPreferredPluginId("folder:abc", ids))
         assertEquals(null, discoverPreferredPluginId(null, ids))
         assertEquals(null, discoverPreferredPluginId("", ids))
+    }
+
+    @Test
+    fun angleDeltaClockwiseIsPositiveAndWraps() {
+        val c = Offset(100f, 100f)
+        // Top -> right is a clockwise quarter turn in screen coords.
+        assertEquals(90f, wheelAngleDeltaDegrees(Offset(100f, 20f), Offset(180f, 100f), c), 0.01f)
+        // Right -> top is counter-clockwise.
+        assertEquals(-90f, wheelAngleDeltaDegrees(Offset(180f, 100f), Offset(100f, 20f), c), 0.01f)
+        // Crossing the wrap: 350deg -> 10deg is +20 clockwise.
+        val p350 = Offset(100f + 80f * kotlin.math.cos(Math.toRadians(350.0)).toFloat(), 100f + 80f * kotlin.math.sin(Math.toRadians(350.0)).toFloat())
+        val p10 = Offset(100f + 80f * kotlin.math.cos(Math.toRadians(10.0)).toFloat(), 100f + 80f * kotlin.math.sin(Math.toRadians(10.0)).toFloat())
+        assertEquals(20f, wheelAngleDeltaDegrees(p350, p10, c), 0.01f)
+        // Near-centre jitter contributes nothing.
+        assertEquals(0f, wheelAngleDeltaDegrees(Offset(102f, 100f), Offset(100f, 102f), c), 0.01f)
+    }
+
+    @Test
+    fun clockwiseFingerTurnRotatesDiscClockwise() {
+        // A clockwise finger turn of one step (size 24) from index 0 brings
+        // the previous film's tick to the top pointer.
+        val step = 360f / 24
+        val rot = wheelDragRotationForAngle(0f, step)
+        assertEquals(step, rot, 0.001f)
+        assertEquals(23, wheelIndexForRotation(wheelNearestRotation(rot, 24), 24))
+        // Counter-clockwise one step brings the next film to the top.
+        val rotCc = wheelDragRotationForAngle(0f, -step)
+        assertEquals(1, wheelIndexForRotation(wheelNearestRotation(rotCc, 24), 24))
+    }
+
+    @Test
+    fun tickCountIsPoolMultipleSoParkedTickAligns() {
+        for (size in 1..24) {
+            val count = wheelTickCount(size)
+            assertEquals(0, count % size)
+            assertTrue(count >= 36)
+        }
+        assertEquals(36, wheelTickCount(0))
+    }
+
+    @Test
+    fun coverFallsBackToFirstUsablePoolCover() {
+        val blank = app.iduanju.core.hongguo.HGSeries(seriesId = "b", title = "blank", cover = "")
+        val first = app.iduanju.core.hongguo.HGSeries(seriesId = "a", title = "first", cover = "http://x/a.jpg")
+        val second = app.iduanju.core.hongguo.HGSeries(seriesId = "c", title = "second", cover = "http://x/c.jpg")
+        val pool = listOf(first, blank, second)
+        assertEquals("a", wheelCoverSeries(pool, blank).seriesId)
+        assertEquals("c", wheelCoverSeries(pool, second).seriesId)
+        assertEquals("b", wheelCoverSeries(listOf(blank), blank).seriesId)
+    }
+
+    @Test
+    fun poolKeyAndWarmOrderAndInitializeOnce() {
+        assertEquals("pid|", wheelPoolKey("pid", emptyList()))
+        assertEquals("pid|a,b", wheelPoolKey("pid", listOf("b", "a")))
+        assertEquals(listOf("cur", "x", "y"), wheelWarmCandidateIds("cur", listOf("x", "cur", "y")))
+        assertEquals(listOf("x", "y"), wheelWarmCandidateIds(null, listOf("x", "y")))
+        assertTrue(wheelShouldInitialize(null, "k"))
+        assertTrue(wheelShouldInitialize("old", "k"))
+        assertEquals(false, wheelShouldInitialize("k", "k"))
     }
 }
