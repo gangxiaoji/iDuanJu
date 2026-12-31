@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import kotlin.random.Random
 
 class CategoryWheelTest {
@@ -48,6 +49,48 @@ class CategoryWheelTest {
         }
         assertEquals(720f, wheelSpinTotalDegrees(1, 0, 0), 0.001f)
         assertEquals(720f, wheelSpinTotalDegrees(0, 0, 0), 0.001f)
+    }
+
+    @Test
+    fun settleTotalLandsExactlyFromAnyAngle() {
+        // The wait-spin can be cancelled at any fractional angle; the settle
+        // travel must still park the target tick exactly at the top, after
+        // at least one extra full turn, from every starting angle.
+        for (size in listOf(1, 2, 6, 24)) {
+            for (current in listOf(0f, 37.3f, 180f, 359.9f, 723.4f, -50f, 1440f + 12.5f)) {
+                for (target in 0 until size) {
+                    val total = wheelSettleTotalDegrees(current, target, size, extraLoops = 1)
+                    assertTrue("total $total", total >= 360f && total < 720f)
+                    val landed = current + total
+                    assertEquals(target, wheelIndexForRotation(landed, size))
+                    val base = wheelRotationForIndex(target, size)
+                    val diff = ((landed - base) % 360f + 360f) % 360f
+                    assertTrue("diff $diff from $current target $target size $size", diff < 0.01f || diff > 359.99f)
+                }
+            }
+        }
+        assertEquals(360f, wheelSettleTotalDegrees(0f, 0, 0, extraLoops = 1), 0.001f)
+    }
+
+    @Test
+    fun pointerTipCentredOnTopTickOuterEnd() {
+        // Static pointer and rotating ticks share one spec: the tip sits on
+        // the disc's vertical centre line, at the outer end of the tick
+        // that parks at the top (angle -90 degrees from the disc centre).
+        for (side in listOf(352f, 333f, 176f)) {
+            val disc = Size(side, side)
+            val tip = wheelPointerTip(disc)
+            val radius = side / 2f
+            assertEquals(radius, tip.x, 0.001f)
+            assertEquals(radius - radius * WHEEL_TICK_OUTER_FRACTION, tip.y, 0.001f)
+            assertEquals(WHEEL_TICK_OUTER_FRACTION, WHEEL_POINTER_TIP_FRACTION, 0f)
+            // The tip lies at the outer end of the top tick segment:
+            // y grows downward, so the outer end (smaller y) bounds the
+            // segment from above and the film-tick inner end from below.
+            val outerY = radius - radius * WHEEL_TICK_OUTER_FRACTION
+            val innerY = radius - radius * WHEEL_FILM_TICK_INNER_FRACTION
+            assertTrue(tip.y in outerY..innerY)
+        }
     }
 
     @Test

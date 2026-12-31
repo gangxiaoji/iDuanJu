@@ -1899,6 +1899,22 @@ class FrontendScreenshotTest {
     }
 
     @Test
+    fun discoverWheelWaitingLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        // Mid wait-spin: disc caught between ticks while a fresh batch is
+        // being sampled; the button keeps its normal single-line size and
+        // label (spinner icon only), and the static glass sheen/bezel sits
+        // over the dial with the cover still readable underneath.
+        capture("discover-wheel-waiting-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewRotationDegrees = 200f, previewSpinning = true)
+            }
+        }
+    }
+
+    @Test
     fun discoverWheelDefaultRandomLight() {
         seedShotData()
         val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
