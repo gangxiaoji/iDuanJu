@@ -1245,7 +1245,7 @@ internal fun HotCarousel(
             }
         }
         BoxWithConstraints(
-            Modifier.fillMaxWidth().height(46.dp).padding(top = 16.dp).testTag("search.hot.ruler")
+            Modifier.fillMaxWidth().height(62.dp).padding(top = 16.dp).testTag("search.hot.ruler")
                 .pointerInput(hot.size) {
                     detectTapGestures { off ->
                         val insetPx = with(density) { 9.dp.toPx() }
@@ -1289,12 +1289,12 @@ internal fun HotCarousel(
                         fontSize = 10.sp,
                         fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
-                        modifier = Modifier.offset(x = (tickX(i) - 9.dp).coerceIn(0.dp, (rulerWidth - 18.dp).coerceAtLeast(0.dp)), y = 0.dp).width(18.dp),
+                        modifier = Modifier.offset(x = (tickX(i) - 9.dp).coerceIn(0.dp, (rulerWidth - 18.dp).coerceAtLeast(0.dp)), y = 32.dp).width(18.dp),
                     )
                 }
             }
             Canvas(Modifier.fillMaxSize()) {
-                val railY = size.height - 7.dp.toPx()
+                val railY = 15.dp.toPx()
                 val insetPx = inset.toPx()
                 // One rail the ticks stand on; the needle slides on it.
                 drawLine(
@@ -1309,27 +1309,28 @@ internal fun HotCarousel(
                     drawLine(
                         color = c.secondary.copy(alpha = 0.55f),
                         start = Offset(x, railY),
-                        end = Offset(x, railY - tickH),
+                        end = Offset(x, railY + tickH),
                         strokeWidth = 1.5.dp.toPx(),
                     )
                 }
-                // The single integrated needle: one red path — a stem rising
-                // from a triangle whose tip touches the rail — sliding with
+                // The single integrated needle: one red path — a triangle
+                // whose tip touches the rail from below, with a short stem
+                // dropping from its base toward the numbers — sliding with
                 // the fractional carousel position, never teleporting.
                 val needleX = if (lastIndex <= 0) insetPx
                     else insetPx + (size.width - 2 * insetPx) * pos / lastIndex.toFloat()
-                val stemTop = railY - 21.dp.toPx()
-                val baseY = railY - 12.dp.toPx()
+                val stemBottom = railY + 20.dp.toPx()
+                val baseY = railY + 11.dp.toPx()
                 val halfStem = 1.5.dp.toPx()
                 val halfBase = 8.dp.toPx()
                 val needle = Path().apply {
-                    moveTo(needleX - halfStem, stemTop)
-                    lineTo(needleX + halfStem, stemTop)
-                    lineTo(needleX + halfStem, baseY)
-                    lineTo(needleX + halfBase, baseY)
-                    lineTo(needleX, railY + 1.dp.toPx())
-                    lineTo(needleX - halfBase, baseY)
+                    moveTo(needleX - halfStem, stemBottom)
                     lineTo(needleX - halfStem, baseY)
+                    lineTo(needleX - halfBase, baseY)
+                    lineTo(needleX, railY + 1.dp.toPx())
+                    lineTo(needleX + halfBase, baseY)
+                    lineTo(needleX + halfStem, baseY)
+                    lineTo(needleX + halfStem, stemBottom)
                     close()
                 }
                 drawPath(needle, Color(0xFFE5484D))
