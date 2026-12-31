@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1865,7 +1866,63 @@ class FrontendScreenshotTest {
         val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
         capture("discover-wheel-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool)
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {})
+            }
+        }
+    }
+
+    @Test
+    fun discoverWheelLandedLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-wheel-landed-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewLandedIndex = 3)
+            }
+        }
+    }
+
+    @Test
+    fun discoverWheelSpinningLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-wheel-spinning-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool, previewRotationDegrees = 140f, previewSpinning = true)
+            }
+        }
+    }
+
+    @Test
+    fun discoverFindPageLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-findpage-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            val c = IdjThemeColors
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("‹", color = c.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("找片", color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+                    Text("榜单", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text("wabi红果 ▾", color = c.text, fontSize = 13.sp, modifier = Modifier.padding(end = 10.dp))
+                    Text("搜索", color = c.text, fontSize = 13.sp)
+                }
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {})
+                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("全部影片", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("筛选", color = c.text, fontSize = 13.sp)
+                }
+                pool.take(3).chunked(3).forEach { rowItems ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowItems.forEach { item ->
+                            PosterCell(item, null, item.tags.take(2).joinToString(" · ").ifEmpty { null }, onOpen = {}, modifier = Modifier.weight(1f).padding(bottom = 16.dp))
+                        }
+                    }
+                }
             }
         }
     }
@@ -1904,7 +1961,7 @@ class FrontendScreenshotTest {
     fun searchLandingHotLight() {
         seedShotData()
         val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
-        HotCache.hot = (1..24).map { i -> shotSeries("hot-$i", "热搜剧目 $i", covers[i % covers.size], 60 + i, 90_000_000L - i * 1_000_000L) }
+        HotCache.hot = (1..20).map { i -> shotSeries("hot-$i", "热搜剧目 $i", covers[i % covers.size], 60 + i, 90_000_000L - i * 1_000_000L) }
         try {
             capture("search-hot-landing-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 2) {
                 SearchScreen(onOpenDetail = {}, initialQuery = "", onBack = {})

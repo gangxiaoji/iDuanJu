@@ -44,9 +44,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.rounded.FormatListBulleted
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -117,7 +125,7 @@ private object AndroidPinyinMatcher {
     }
 }
 
-internal const val SEARCH_HOT_LIMIT = 24
+internal const val SEARCH_HOT_LIMIT = 20
 
 internal object HotCache { var hot: List<HGSeries> = emptyList() }
 internal fun clearSearchHotCache() { HotCache.hot = emptyList() }
@@ -1082,6 +1090,157 @@ private fun SectionTitle(title: String, modifier: Modifier = Modifier, trailing:
     }
 }
 
+private fun hotEpisodeText(s: HGSeries): String? = HomeFmt.progress(s)
+
+private fun hotMetaLine(s: HGSeries): String =
+    listOfNotNull(s.tags.firstOrNull(), hotEpisodeText(s)).joinToString(" · ")
+
+/** 热搜榜堆叠轮播: centre poster upright, neighbours tilted and stacked
+ *  behind; horizontal drag (and the ruler below) moves the selection, the
+ *  selected row follows, and 搜同名 submits the selected title as a search. */
+@Composable
+private fun HotCarousel(
+    hot: List<HGSeries>,
+    onOpenDetail: (String) -> Unit,
+    onSearchTitle: (String) -> Unit,
+) {
+    val c = IdjThemeColors
+    var selected by remember(hot) { mutableIntStateOf(0) }
+    var dragPx by remember { mutableFloatStateOf(0f) }
+    var rulerWidthPx by remember { mutableIntStateOf(1) }
+    val density = LocalDensity.current
+    val stepDp = 96.dp
+    val stepPx = with(density) { stepDp.toPx() }
+    val item = hot.getOrNull(selected) ?: return
+    fun selectFromX(x: Float) {
+        if (hot.lastIndex <= 0) { selected = 0; return }
+        val idx = Math.round(x / rulerWidthPx.coerceAtLeast(1).toFloat() * hot.lastIndex)
+        selected = idx.coerceIn(0, hot.lastIndex)
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().height(212.dp).testTag("search.hot.carousel")
+                .pointerInput(hot.size) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragPx = 0f },
+                        onHorizontalDrag = { change, amount ->
+                            dragPx = (dragPx + amount).coerceIn(-stepPx, stepPx)
+                            change.consume()
+                        },
+                        onDragCancel = { dragPx = 0f },
+                        onDragEnd = {
+                            val shift = when {
+                                dragPx < -stepPx * 0.35f -> 1
+                                dragPx > stepPx * 0.35f -> -1
+                                else -> 0
+                            }
+                            selected = (selected + shift).coerceIn(0, hot.lastIndex)
+                            dragPx = 0f
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val dragDp = with(density) { dragPx.toDp() }
+            for (rel in listOf(-1, 0, 1)) {
+                val idx = selected + rel
+                if (idx !in hot.indices) continue
+                val s = hot[idx]
+                val isCenter = rel == 0
+                Box(
+                    Modifier.zIndex(if (isCenter) 2f else 1f)
+                        .offset(x = stepDp * rel.toFloat() - dragDp)
+                        .width(132.dp).aspectRatio(3f / 4f)
+                        .graphicsLayer {
+                            rotationZ = if (isCenter) 0f else if (rel < 0) -8f else 8f
+                            val sc = if (isCenter) 1f else 0.92f
+                            scaleX = sc; scaleY = sc
+                            alpha = if (isCenter) 1f else 0.92f
+                        }
+                        .clip(RoundedCornerShape(12.dp))
+                        .testTag(if (isCenter) "search.hot.center" else "search.hot.side")
+                        .pressClick(0.98f, label = s.title) {
+                            if (isCenter) {
+                                app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
+                                onOpenDetail(s.seriesId)
+                            } else selected = idx
+                        },
+                ) {
+                    PosterArt(s.cover, Modifier.fillMaxSize())
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).border(1.5.dp, c.secondary, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("%02d".format(selected + 1), color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(item.title, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val meta = hotMetaLine(item)
+                if (meta.isNotEmpty()) {
+                    Text(meta, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+            GlassButton("搜同名", Modifier.testTag("search.hot.sameName"), tone = ButtonTone.Primary, size = ButtonSize.Small) {
+                onSearchTitle(item.title)
+            }
+        }
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(top = 16.dp).testTag("search.hot.ruler")
+                .onSizeChanged { rulerWidthPx = it.width }
+                .pointerInput(hot.size) {
+                    detectTapGestures { off -> selectFromX(off.x) }
+                }
+                .pointerInput(hot.size) {
+                    detectHorizontalDragGestures { change, _ ->
+                        selectFromX(change.position.x)
+                        change.consume()
+                    }
+                },
+        ) {
+            val rulerMaxWidth = maxWidth
+            Box(Modifier.fillMaxWidth().height(46.dp)) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(c.glass))
+                Row(Modifier.fillMaxSize().padding(bottom = 2.dp)) {
+                    hot.forEachIndexed { i, _ ->
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (i % 2 == 0) {
+                                Text(
+                                    "%02d".format(i + 1),
+                                    color = if (i == selected) c.text else c.tertiary,
+                                    fontSize = 10.sp, maxLines = 1,
+                                )
+                            } else {
+                                Spacer(Modifier.height(14.dp))
+                            }
+                            Box(
+                                Modifier.width(1.5.dp).height(if (i == selected) 12.dp else 8.dp)
+                                    .background(if (i == selected) c.text else c.secondary),
+                            )
+                        }
+                    }
+                }
+                val usable = rulerMaxWidth - 18.dp
+                val needleX = if (hot.lastIndex <= 0) 0.dp else usable * (selected.toFloat() / hot.lastIndex.toFloat())
+                Canvas(Modifier.align(Alignment.TopStart).offset(x = needleX).size(18.dp, 14.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val path = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(w, 0f)
+                        lineTo(w / 2f, h)
+                        close()
+                    }
+                    drawPath(path, Color(0xFFE5484D))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SearchLandingContent(
     history: List<String>,
@@ -1105,13 +1264,6 @@ private fun SearchLandingContent(
     val discover = remember(hot, seed) {
         if (hot.size > 3) hot.drop(3).map { it.title }.shuffled(java.util.Random(seed + 1L)).take(8) else emptyList()
     }
-    val topCount = when (metrics.tier) {
-        SizeTier.Compact -> 3
-        SizeTier.Medium -> 4
-        SizeTier.Expanded -> 5
-    }
-    val gap = if (metrics.tier == SizeTier.Compact) 8.dp else 12.dp
-    val rest = remember(hot, topCount) { hot.drop(topCount) }
     val full: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
 
     LazyVerticalGrid(
@@ -1142,38 +1294,57 @@ private fun SearchLandingContent(
             }
         }
 
-        if (discover.isNotEmpty()) {
-            item("discover", full, "chips") {
+        if (hot.isNotEmpty() || hotErr != null) {
+            item("hotHeader", full, "hot") {
                 Column {
-                    SectionTitle("搜索发现") { PlainIconButton(Icons.Rounded.Sync, "换一批", tint = c.secondary, iconSize = 20.dp, onClick = onRefreshSeed) }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(discover, contentType = { _, _ -> "chip" }) { i, title ->
-                            SearchChip(title, badge = when (i) { 0 -> "热"; 1 -> "荐"; else -> null }, removable = false) { onPick(title) }
-                        }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("✦ ", color = c.accent, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text("热搜榜", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        Text("全部${hot.size}部", color = c.secondary, fontSize = 12.sp)
+                        Icon(Icons.Rounded.FormatListBulleted, null, tint = c.secondary, modifier = Modifier.padding(start = 6.dp).size(20.dp))
+                    }
+                    when {
+                        hot.isEmpty() && hotErr != null -> ErrorState("加载失败", note = hotErr, onRetry = onRetryHot)
+                        hot.isNotEmpty() -> HotCarousel(hot, onOpenDetail, onPick)
                     }
                 }
             }
         }
 
-        if (hot.isNotEmpty() || hotErr != null) {
-            item("hotHeader", full, "hot") {
+        if (discover.isNotEmpty()) {
+            item("discover", full, "chips") {
                 Column {
-                    SectionTitle("搜索实时排行")
-                    when {
-                        hot.isEmpty() && hotErr != null -> ErrorState("加载失败", note = hotErr, onRetry = onRetryHot)
-                        else -> Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                            hot.take(topCount).forEachIndexed { i, s ->
-                                Box(Modifier.weight(1f)) {
-                                    TopRankCard(s, i + 1, onOpenDetail)
+                    SectionTitle("搜索发现") { GlassTextButton("换一批", color = c.secondary) { onRefreshSeed } }
+                    discover.withIndex().chunked(2).forEachIndexed { rowIdx, pair ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = if (rowIdx == 0) 0.dp else 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair.forEach { (idx, title) ->
+                                Row(
+                                    Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(c.card)
+                                        .pressClick(0.98f, label = title) { onPick(title) }
+                                        .padding(horizontal = 12.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(title, color = c.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    when (idx) {
+                                        0 -> Box(
+                                            Modifier.clip(RoundedCornerShape(6.dp)).background(Color(0xFFE5484D)).padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) { Text("热", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                        1 -> Box(
+                                            Modifier.clip(RoundedCornerShape(6.dp)).background(c.accent).padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) { Text("荐", color = c.onAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                    Icon(Icons.Filled.Search, null, tint = c.secondary, modifier = Modifier.padding(start = 8.dp).size(16.dp))
                                 }
                             }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
             }
-        }
-        items(rest.size, key = { i -> "rank_${rest[i].seriesId}_$i" }, contentType = { "rank" }) { i ->
-            CompactRankRow(rest[i], i + topCount + 1, onOpenDetail)
         }
     }
 }

@@ -35,7 +35,33 @@ class CategoryWheelTest {
     }
 
     @Test
-    fun searchHotLimitIs24() {
-        assertEquals(24, SEARCH_HOT_LIMIT)
+    fun spinRotationLandsOnTarget() {
+        for (size in listOf(2, 6, 8, 24)) {
+            for (target in 0 until size) {
+                assertEquals(target, wheelIndexForRotation(wheelRotationForIndex(target, size), size))
+                val from = 1 % size
+                val total = wheelSpinTotalDegrees(size, from, target)
+                assertTrue(total >= 720f)
+                assertEquals(target, wheelIndexForRotation(wheelRotationForIndex(from, size) + total, size))
+            }
+        }
+        assertEquals(720f, wheelSpinTotalDegrees(1, 0, 0), 0.001f)
+        assertEquals(720f, wheelSpinTotalDegrees(0, 0, 0), 0.001f)
+    }
+
+    @Test
+    fun indexForRotationWraps() {
+        assertEquals(0, wheelIndexForRotation(0f, 6))
+        assertEquals(5, wheelIndexForRotation(60f, 6))
+        assertEquals(0, wheelIndexForRotation(360f, 6))
+        assertEquals(3, wheelIndexForRotation(180f, 6))
+        assertEquals(-1, wheelIndexForRotation(0f, 0))
+        assertEquals(0f, wheelRotationForIndex(0, 6), 0.001f)
+        assertEquals(300f, wheelRotationForIndex(1, 6), 0.001f)
+    }
+
+    @Test
+    fun searchHotLimitIs20() {
+        assertEquals(20, SEARCH_HOT_LIMIT)
     }
 }
