@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1899,8 +1900,8 @@ class FrontendScreenshotTest {
         seedShotData()
         val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
         val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
-        val c = IdjThemeColors
         capture("discover-findpage-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            val c = IdjThemeColors
             Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("‹", color = c.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)

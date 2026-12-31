@@ -503,6 +503,14 @@ internal fun wheelPickIndex(size: Int, lastIndex: Int, random: Random = Random.D
     return if (pick == lastIndex) (lastIndex + 1) % size else pick
 }
 
+internal fun wheelStepCount(size: Int, from: Int, target: Int, minSteps: Int = 18): Int {
+    if (size == 0) return 0
+    val start = from.coerceIn(0, size - 1)
+    val goal = target.coerceIn(0, size - 1)
+    val extra = ((goal - start - minSteps) % size + size) % size
+    return minSteps + extra
+}
+
 /** Pool index whose tick sits at the top pointer when the disc is rotated
  *  by [rotationDegrees] clockwise. Ticks start at the top and go clockwise,
  *  so increasing rotation brings decreasing indices to the top. */
