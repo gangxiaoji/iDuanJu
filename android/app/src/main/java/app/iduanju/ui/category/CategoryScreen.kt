@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -850,7 +851,7 @@ internal fun DiscoverWheel(
                 Modifier.size(176.dp).testTag("discover.wheel.disc")
                     .pointerInput(poolSize) {
                         if (poolSize <= 1) return@pointerInput
-                        androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                        detectHorizontalDragGestures(
                             onDragStart = {
                                 job?.cancel(); settleJob?.cancel()
                                 spinning = false; landedIndex = null
