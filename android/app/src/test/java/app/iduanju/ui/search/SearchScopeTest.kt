@@ -127,4 +127,35 @@ class SearchScopeTest {
         assertEquals("plugin:a", token)
         assertEquals("搜索 A源", searchPlaceholderText(token, "A源"))
     }
+
+    @Test
+    fun hotDragFollowsFingerLeftwards() {
+        // Left swipe (negative px) advances the fractional position.
+        assertEquals(2.5f, hotDragPosition(2f, -140f, 280f, 19), 0.001f)
+        assertEquals(1.5f, hotDragPosition(2f, 140f, 280f, 19), 0.001f)
+        assertEquals(19f, hotDragPosition(18f, -9999f, 280f, 19), 0.001f)
+        assertEquals(0f, hotDragPosition(1f, 9999f, 280f, 19), 0.001f)
+        assertEquals(0f, hotDragPosition(0f, -100f, 280f, 0), 0.001f)
+    }
+
+    @Test
+    fun hotSettleCommitsPastThirdOfStep() {
+        assertEquals(3, hotSettleTarget(2, -100f, 280f, 19))
+        assertEquals(1, hotSettleTarget(2, 100f, 280f, 19))
+        assertEquals(2, hotSettleTarget(2, -50f, 280f, 19))
+        assertEquals(19, hotSettleTarget(19, -500f, 280f, 19))
+        assertEquals(0, hotSettleTarget(0, 500f, 280f, 19))
+    }
+
+    @Test
+    fun hotRulerMappingHonoursInsets() {
+        // Width 210, inset 10 each side: ticks span x=10..200 for 0..19.
+        assertEquals(0f, hotFractionForRulerX(10f, 210f, 19, 10f), 0.001f)
+        assertEquals(19f, hotFractionForRulerX(200f, 210f, 19, 10f), 0.001f)
+        assertEquals(9.5f, hotFractionForRulerX(105f, 210f, 19, 10f), 0.001f)
+        assertEquals(0f, hotFractionForRulerX(-50f, 210f, 19, 10f), 0.001f)
+        assertEquals(19f, hotFractionForRulerX(999f, 210f, 19, 10f), 0.001f)
+        assertEquals(10, hotIndexForRulerX(105f, 210f, 19, 10f))
+        assertEquals(0, hotIndexForRulerX(105f, 210f, 0, 10f))
+    }
 }

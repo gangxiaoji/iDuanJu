@@ -64,4 +64,64 @@ class CategoryWheelTest {
     fun searchHotLimitIs20() {
         assertEquals(20, SEARCH_HOT_LIMIT)
     }
+
+    @Test
+    fun nearestRotationSnapsToTick() {
+        assertEquals(240f, wheelNearestRotation(235f, 6), 0.001f)
+        assertEquals(240f, wheelNearestRotation(260f, 6), 0.001f)
+        assertEquals(300f, wheelNearestRotation(275f, 6), 0.001f)
+        assertEquals(360f, wheelNearestRotation(350f, 6), 0.001f)
+        assertEquals(-60f, wheelNearestRotation(-40f, 6), 0.001f)
+        for (size in listOf(2, 6, 24)) {
+            for (rot in listOf(-500f, -13f, 0f, 44f, 179f, 721f)) {
+                val snapped = wheelNearestRotation(rot, size)
+                assertEquals(snapped, wheelNearestRotation(snapped, size), 0.001f)
+            }
+        }
+        assertEquals(30f, wheelNearestRotation(30f, 0), 0.001f)
+    }
+
+    @Test
+    fun dragRotationMovesWithFinger() {
+        // Full-width drag = one loop; leftward (negative) drag advances.
+        assertEquals(360f, wheelDragRotation(0f, 200f, 200f), 0.001f)
+        assertEquals(-90f, wheelDragRotation(0f, -50f, 200f), 0.001f)
+        assertEquals(10f, wheelDragRotation(10f, 0f, 0f), 0.001f)
+        // A leftward swipe crossing one step lands on the next index.
+        val step = 360f / 24
+        val rot = wheelDragRotation(0f, -step * 200f / 360f * 2f, 200f)
+        assertEquals(1, wheelIndexForRotation(wheelNearestRotation(rot, 24), 24))
+    }
+
+    @Test
+    fun initialPickIsRandomNotAlwaysFirst() {
+        val picks = (1..40).map { wheelPickIndex(24, -1, Random(it * 7919)) }
+        assertTrue(picks.any { it != 0 })
+    }
+
+    @Test
+    fun shuffledBatchKeepsFilmsButChangesOrder() {
+        val pool = (1..8).map { "film-$it" }
+        val batch = wheelShuffledBatch(pool.map { id ->
+            app.iduanju.core.hongguo.HGSeries(seriesId = id, title = id)
+        }, Random(42))
+        assertEquals(pool.toSet(), batch.map { it.seriesId }.toSet())
+        assertTrue(batch.map { it.seriesId } != pool)
+        assertEquals(1, wheelShuffledBatch(pool.take(1).map { id ->
+            app.iduanju.core.hongguo.HGSeries(seriesId = id, title = id)
+        }).size)
+    }
+
+    @Test
+    fun preferredPluginComesFromLastHomeKey() {
+        val ids = listOf("com.gangxiaoji.wabihongguo", "com.example.duoduo")
+        assertEquals(
+            "com.gangxiaoji.wabihongguo",
+            discoverPreferredPluginId("plugin:com.gangxiaoji.wabihongguo", ids),
+        )
+        assertEquals(null, discoverPreferredPluginId("plugin:missing", ids))
+        assertEquals(null, discoverPreferredPluginId("folder:abc", ids))
+        assertEquals(null, discoverPreferredPluginId(null, ids))
+        assertEquals(null, discoverPreferredPluginId("", ids))
+    }
 }
