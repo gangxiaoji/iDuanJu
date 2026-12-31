@@ -573,7 +573,7 @@ internal const val WHEEL_WAIT_SPIN_MS_PER_TURN = 1050
 /** Final settle spin after the new batch replaces the old one. */
 internal const val WHEEL_SETTLE_DURATION_MS = 950
 /** Brief pause after landing, before the state counts as at rest. */
-internal const val WHEEL_SETTLE_PAUSE_MS = 280
+internal const val WHEEL_SETTLE_PAUSE_MS = 280L
 
 /** Tick radii as fractions of the disc radius. The rotating ticks and the
  *  static top pointer share these, so both are drawn on one coordinate
