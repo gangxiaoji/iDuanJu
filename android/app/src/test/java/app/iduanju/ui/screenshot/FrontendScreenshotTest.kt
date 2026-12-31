@@ -51,6 +51,8 @@ import app.iduanju.core.hongguo.HGSeriesDetail
 import app.iduanju.data.Catalog
 import app.iduanju.data.WatchProgress
 import app.iduanju.ui.category.PosterCell
+import app.iduanju.ui.category.RankRow
+import app.iduanju.ui.category.DiscoverWheel
 import app.iduanju.ui.components.GlassStyle
 import app.iduanju.ui.components.GlassStylePref
 import app.iduanju.ui.components.LayoutMetrics
@@ -110,6 +112,8 @@ import app.iduanju.ui.profile.ProfileScreen
 import app.iduanju.ui.downloads.DownloadSettingsGroup
 import app.iduanju.ui.profile.SourcesScreen
 import app.iduanju.ui.search.SearchScreen
+import app.iduanju.ui.search.HotCache
+import app.iduanju.ui.search.clearSearchHotCache
 import app.iduanju.core.tool.ToolDescriptor
 import app.iduanju.core.tool.ToolMode
 import app.iduanju.ui.tool.ToolEntry
@@ -1851,6 +1855,62 @@ class FrontendScreenshotTest {
         seedShotData()
         capture("discover-full-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
             CategoryScreen(onOpenDetail = {}, onSearch = {})
+        }
+    }
+
+    @Test
+    fun discoverWheelLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val pool = (1..6).map { i -> shotSeries("wheel-$i", "转盘剧目 $i", covers[i % covers.size], 40 + i * 5, 50_000_000L) }
+        capture("discover-wheel-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                DiscoverWheel(loadPool = { pool }, poolKey = "shot", onOpen = {}, initialPool = pool)
+            }
+        }
+    }
+
+    @Test
+    fun discoverRank24TopLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        val items = (1..8).map { i -> shotSeries("rank24-$i", "榜单剧目 $i", covers[i % covers.size], 40 + i * 7, 90_000_000L - i * 4_000_000L) }
+        capture("discover-rank24-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items.take(3).forEachIndexed { i, s ->
+                        PosterCell(s, rank = i + 1, subtitle = "8850 万热度", onOpen = {}, modifier = Modifier.weight(1f))
+                    }
+                }
+                items.drop(3).forEachIndexed { j, s -> RankRow(s, j + 4, onOpen = {}) }
+            }
+        }
+    }
+
+    @Test
+    fun discoverRank24TailLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        capture("discover-rank24-tail-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), dockTab = 1) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                (19..24).forEach { rank ->
+                    RankRow(shotSeries("rank24-$rank", "榜单剧目 $rank", covers[rank % covers.size], 40 + rank * 7, 90_000_000L - rank * 4_000_000L), rank, onOpen = {})
+                }
+            }
+        }
+    }
+
+    @Test
+    fun searchLandingHotLight() {
+        seedShotData()
+        val covers = listOf(redPoster(), bluePoster(), pinkPoster(), earthPoster())
+        HotCache.hot = (1..24).map { i -> shotSeries("hot-$i", "热搜剧目 $i", covers[i % covers.size], 60 + i, 90_000_000L - i * 1_000_000L) }
+        try {
+            capture("search-hot-landing-light", dark = false, bgArgb = 0xFFF5F5F6.toInt(), scrollUpSwipes = 2) {
+                SearchScreen(onOpenDetail = {}, initialQuery = "", onBack = {})
+            }
+        } finally {
+            clearSearchHotCache()
         }
     }
 

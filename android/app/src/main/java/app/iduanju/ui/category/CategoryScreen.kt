@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -50,9 +51,13 @@ import app.iduanju.ui.home.rootBottomInset
 import app.iduanju.ui.profile.SettingsListTokens
 import app.iduanju.ui.theme.IdjThemeColors
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 import androidx.lifecycle.viewModelScope
 
 /** ui-redesign 01–03 (iOS CategoryView twin): 榜单 = segmented 剧种 + chips + top-3 posters + ranked rows;
@@ -314,7 +319,7 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                 val currentPlugin = if (filterMode) activeFilterPlugin else activeRankPlugin
                 var menuOpen by remember { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UnderlineTabs(listOf(false, true), filterMode, { if (it) "筛选找片" else "榜单" }, onSelect = { if (it != filterMode) filterMode = it },
+                    UnderlineTabs(listOf(true, false), filterMode, { if (it) "筛选找片" else "榜单" }, onSelect = { if (it != filterMode) filterMode = it },
                         modifier = Modifier.padding(start = 4.dp).weight(1f))
                     if (switcherPlugins.size > 1 && currentPlugin != null) {
                         Box {
@@ -392,6 +397,17 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
                         }
                     }
                 } else {
+                    item("wheel", full, "wheel") {
+                        val wheelPid = activeFilterPlugin?.id
+                        val wheelIds = selected.values.filter { it.isNotEmpty() }.sorted()
+                        Column(Modifier.padding(top = 22.dp)) {
+                            DiscoverWheel(
+                                loadPool = { if (wheelPid == null) emptyList() else fetchWheelPool(wheelPid, wheelIds) },
+                                poolKey = wheelPid.orEmpty() + "|" + wheelIds.joinToString(","),
+                                onOpen = onOpenDetail,
+                            )
+                        }
+                    }
                     item("panel", full, "panel") {
                         Column(Modifier.padding(top = 22.dp, bottom = 16.dp)) {
                             val p = panel
@@ -427,6 +443,130 @@ fun CategoryScreen(onOpenDetail: (String) -> Unit, onSearch: (() -> Unit)? = nul
             enter = slideInVertically(DS.panel()) { -it } + fadeIn(Motion.fade()), exit = slideOutVertically(DS.panel()) { -it } + fadeOut(Motion.fade())) {
             StickyStrip(picks.map { it.second }, gridBackdrop) { scope.launch { grid.animateScrollToItem(0) } }
         }
+    }
+}
+
+internal const val WHEEL_POOL_LIMIT = 24
+
+internal fun wheelPickIndex(size: Int, lastIndex: Int, random: Random = Random.Default): Int {
+    if (size <= 0) return -1
+    if (size == 1) return 0
+    val pick = random.nextInt(size)
+    return if (pick == lastIndex) (lastIndex + 1) % size else pick
+}
+
+internal fun wheelStepCount(size: Int, from: Int, target: Int, minSteps: Int = 18): Int {
+    if (size <= 0) return 0
+    val start = from.coerceIn(0, size - 1)
+    val goal = target.coerceIn(0, size - 1)
+    val extra = ((goal - start - minSteps) % size + size) % size
+    return minSteps + extra
+}
+
+internal fun rankTwoDigitLabel(rank: Int): String? = if (rank in 1..24) "%02d".format(rank) else null
+
+private suspend fun fetchWheelPool(pid: String, filterIds: List<String>): List<HGSeries> = withContext(Dispatchers.IO) {
+    val prov = IdjApp.instance.plugins.video(pid)
+    val out = ArrayList<HGSeries>()
+    var offset = 0
+    var session: String? = null
+    repeat(3) {
+        if (out.size >= WHEEL_POOL_LIMIT) return@withContext out
+        val page = prov.filteredList(filterIds, offset, session, out.mapNotNull { app.iduanju.core.plugin.PluginVideo.parseSid(it.seriesId)?.second })
+        val known = out.mapTo(HashSet()) { it.seriesId }
+        val fresh = page.items.filter { known.add(it.seriesId) }
+        out.addAll(fresh)
+        if (!page.hasMore || fresh.isEmpty()) return@withContext out
+        val next = page.nextOffset ?: (offset + fresh.size)
+        if (next <= offset) return@withContext out
+        offset = next
+        session = page.sessionId
+    }
+    out
+}
+
+/** 抽一部封面转盘: independent pool fetch (never touches the grid paging state),
+ *  covers cycle with deceleration and land on a random pick; tap result opens detail. */
+@Composable
+internal fun DiscoverWheel(
+    loadPool: suspend () -> List<HGSeries>,
+    poolKey: String,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    initialPool: List<HGSeries> = emptyList(),
+) {
+    val c = IdjThemeColors
+    val scope = rememberCoroutineScope()
+    var pool by remember { mutableStateOf(initialPool) }
+    var currentIndex by remember { mutableIntStateOf(0) }
+    var spinning by remember { mutableStateOf(false) }
+    var landed by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var lastIndex by remember { mutableIntStateOf(-1) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(poolKey) {
+        job?.cancel(); job = null; spinning = false; landed = false; message = null
+        pool = initialPool; currentIndex = 0; lastIndex = -1
+    }
+    fun draw() {
+        if (spinning) { job?.cancel(); job = null; spinning = false; return }
+        job = scope.launch {
+            spinning = true; landed = false; message = null
+            try {
+                var p = pool
+                if (p.isEmpty()) { p = withContext(Dispatchers.IO) { loadPool() }; pool = p }
+                if (p.isEmpty()) { message = "这个片源暂无可抽影片，换个筛选再试"; spinning = false; return@launch }
+                val target = wheelPickIndex(p.size, lastIndex)
+                val from = currentIndex.coerceIn(p.indices)
+                val steps = wheelStepCount(p.size, from, target)
+                for (step in 1..steps) {
+                    currentIndex = (from + step) % p.size
+                    delay((45L + step.toLong() * step.toLong()).coerceAtMost(340L))
+                }
+                lastIndex = target; landed = true
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = "抽取失败，检查网络后重试" }
+            spinning = false
+        }
+    }
+    val safeIndex = if (pool.isEmpty()) 0 else currentIndex.coerceIn(pool.indices)
+    val current = pool.getOrNull(safeIndex)
+    val prev = if (pool.size > 1) pool[(safeIndex - 1 + pool.size) % pool.size] else null
+    val next = if (pool.size > 1) pool[(safeIndex + 1) % pool.size] else null
+    Column(
+        modifier.fillMaxWidth().dsCard(SettingsListTokens.cardCorner).padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("抽一部", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("随机推荐", color = c.secondary, fontSize = 12.sp)
+        }
+        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (prev != null) PosterArt(prev.cover, Modifier.width(56.dp).aspectRatio(3f / 4f).graphicsLayer { alpha = 0.5f })
+            Box(
+                Modifier.width(118.dp).aspectRatio(3f / 4f).testTag("discover.wheel.cover")
+                    .pressClick(0.97f, label = current?.title ?: "抽一部") {
+                        if (landed && current != null) {
+                            app.iduanju.data.Catalog.rememberPreview(current.seriesId, current.title, current.cover)
+                            onOpen(current.seriesId)
+                        }
+                    },
+            ) {
+                if (current != null) PosterArt(current.cover, Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize().background(c.accentSoft), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Movie, null, tint = c.accent, modifier = Modifier.size(30.dp))
+                }
+            }
+            if (next != null) PosterArt(next.cover, Modifier.width(56.dp).aspectRatio(3f / 4f).graphicsLayer { alpha = 0.5f })
+        }
+        if (current != null) Text(current.title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
+        else Text("按当前筛选随机抽一部", color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        if (message != null) Text(message!!, color = c.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        GlassButton(
+            if (spinning) "停止" else if (landed) "再抽一部" else "抽一部",
+            Modifier.padding(top = 12.dp).testTag("discover.wheel.draw"),
+            tone = ButtonTone.Primary, size = ButtonSize.Regular,
+        ) { draw() }
     }
 }
 
@@ -536,7 +676,7 @@ internal fun PosterCell(s: HGSeries, rank: Int?, subtitle: String? = null, onOpe
         app.iduanju.data.Catalog.rememberPreview(s.seriesId, s.title, s.cover)
         onOpen(s.seriesId)
     }) {
-        PosterArt(s.cover, Modifier.fillMaxWidth().aspectRatio(3f / 4f), rank = rank, badge = HomeFmt.progress(s)?.let { DS.spaced(it) })
+        PosterArt(s.cover, Modifier.fillMaxWidth().aspectRatio(3f / 4f), rank = rank, rankLabel = rank?.let { rankTwoDigitLabel(it) }, badge = HomeFmt.progress(s)?.let { DS.spaced(it) })
         Text(s.title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp))
         val sub = subtitle ?: if (s.playCount > 0) DS.count(s.playCount) + "热度" else HomeFmt.meta(s)
         if (sub.isNotEmpty()) Text(sub, color = c.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -552,7 +692,7 @@ internal fun RankRow(s: HGSeries, rank: Int, onOpen: (String) -> Unit) {
         onOpen(s.seriesId)
     }.padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) { RankNumeral(rank) }
+        Box(Modifier.width(if (rank in 1..24) 30.dp else 26.dp), contentAlignment = Alignment.Center) { RankNumeral(rank, size = if (rank in 1..24) 18 else 20, twoDigit = rank in 1..24) }
         Box(Modifier.size(62.dp, 84.dp).clip(RoundedCornerShape(9.dp)).background(c.glass)) {
             AsyncImage(s.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
@@ -578,7 +718,7 @@ internal fun NumberedPosterCell(s: HGSeries, rank: Int?, onOpen: (String) -> Uni
 
 class CategoryState : androidx.lifecycle.ViewModel() {
     val scope get() = viewModelScope
-    val filterMode = mutableStateOf(app.iduanju.BuildConfig.DEBUG && app.iduanju.ui.UiEvidence.page == "filter")
+    val filterMode = mutableStateOf(!(app.iduanju.BuildConfig.DEBUG && app.iduanju.ui.UiEvidence.page == "rank"))
     val rankPluginId = mutableStateOf("")
     val filterPluginId = mutableStateOf("")
     val selectedGroup = mutableStateOf("")
